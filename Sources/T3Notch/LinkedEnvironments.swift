@@ -177,8 +177,9 @@ final class LinkedEnvironment {
                 else { unavailable(Self.describe(unsupported: reason)) }
                 return
             }
-            guard let base = await firstAddressAnswering(urls) else {
-                fail("no address of \(label) answers from this Mac")
+            let (found, why) = await firstAddressAnswering(urls)
+            guard let base = found else {
+                fail("no address of \(label) answers from this Mac" + (why.map { ": \($0)" } ?? ""))
                 return
             }
             let token = try await redeem(credential, at: base)
@@ -222,23 +223,37 @@ final class LinkedEnvironment {
     }
 
     /// The first address, in the link's order of preference, that answers as this environment.
-    private func firstAddressAnswering(_ urls: [String]) async -> URL? {
+    /// With none, why the first one did not, for the settings card.
+    private func firstAddressAnswering(_ urls: [String]) async -> (URL?, String?) {
         let id = self.id
         let probes = urls.compactMap(URL.init(string:)).map { base in
-            Task { () -> URL? in
+            Task { () -> Result<URL, ProbeError> in
                 var request = URLRequest(url: base.appendingPathComponent(".well-known/t3/environment"))
                 request.timeoutInterval = 6
-                guard let (data, response) = try? await URLSession.shared.data(for: request),
-                      (response as? HTTPURLResponse)?.statusCode == 200,
-                      let json = try? JSON.parse(data), json["environmentId"].string == id else { return nil }
-                return base
+                do {
+                    let (data, response) = try await URLSession.shared.data(for: request)
+                    let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+                    guard status == 200 else { return .failure(ProbeError("\(base.host() ?? "") answered \(status)")) }
+                    guard (try? JSON.parse(data))?["environmentId"].string == id else {
+                        return .failure(ProbeError("\(base.host() ?? "") is another environment"))
+                    }
+                    return .success(base)
+                } catch {
+                    return .failure(ProbeError("\(base.host() ?? ""): \(error.localizedDescription)"))
+                }
             }
         }
+        var first: String?
         for probe in probes {
-            if let base = await probe.value { return base }
+            switch await probe.value {
+            case .success(let base): return (base, nil)
+            case .failure(let error): first = first ?? error.reason
+            }
         }
-        return nil
+        return (nil, first)
     }
+
+    private struct ProbeError: Error { let reason: String; init(_ reason: String) { self.reason = reason } }
 
     /// Redeems a one-time pairing for a bearer token with only the scopes the overlay needs.
     private func redeem(_ credential: String, at base: URL) async throws -> String {
