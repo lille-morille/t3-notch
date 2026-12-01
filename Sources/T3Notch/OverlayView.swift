@@ -180,6 +180,8 @@ final class OverlayUIState {
     /// Set at launch; shows the update button when a newer release exists.
     var updater: Updater?
     var onOpenInT3: (() -> Void)?
+    /// Opens the settings window, from the header's gear.
+    var onOpenSettings: (() -> Void)?
     var onRequestFocus: (() -> Void)?
     /// Typing started or stopped; the controller shows or hides the text cursor.
     var onTypingChange: ((Bool) -> Void)?
@@ -406,6 +408,9 @@ struct OverlayView: View {
                             if let updater = ui.updater, updater.availableVersion != nil {
                                 updateButton(updater).transition(.blurReplace.combined(with: .scale(0.6)))
                             }
+                            // Settings, for those who don't know ⌘, or have the status dot hidden.
+                            headerButton("gearshape") { ui.onOpenSettings?() }
+                                .help("Settings  ⌘,")
                             headerButton(ui.pinned ? "pin.fill" : "pin") { ui.pinned.toggle() }
                                 .help(ui.pinned ? "Close when you click outside" : "Keep open")
                             headerButton("minus") { ui.onClose?() }

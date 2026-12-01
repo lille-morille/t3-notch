@@ -127,6 +127,7 @@ final class PanelController {
         self.ui = OverlayUIState()
         ui.onClose = { [weak self] in self?.hide() }
         ui.onOpenInT3 = { [weak self] in self?.openInT3() }
+        ui.onOpenSettings = { [weak self] in self?.onOpenSettings?() }
         ui.onOpenPermission = { [weak self] permission in self?.grantPermissions(startingWith: permission) }
         ui.onRequestFocus = { [weak self] in self?.focusTextField() }
         ui.onSend = { [weak self] in self?.sendDraft(steer: Settings.enterSteers) }
@@ -426,7 +427,7 @@ final class PanelController {
 
     /// The app that had keyboard focus before the island took it.
     private var previousApp: NSRunningApplication?
-    /// Set by the app delegate: opens the settings card.
+    /// Set by the app delegate: opens the settings window.
     var onOpenSettings: (() -> Void)?
 
     private func rememberFrontApp() {
