@@ -728,7 +728,7 @@ struct Keycap: View {
         }
     }
 
-    private nonisolated static func face(_ shape: RoundedRectangle, lit: Bool, flash: Double, down: Double) -> some View {
+    nonisolated static func face(_ shape: RoundedRectangle, lit: Bool, flash: Double, down: Double) -> some View {
         let top = 0.21 - 0.05 * min(1, max(0, down))
         return shape.fill(LinearGradient(colors: [Color(white: top), Color(white: top - 0.07)], startPoint: .top, endPoint: .bottom))
             .overlay(shape.fill(Color.green.opacity(lit ? 0.2 : 0)))

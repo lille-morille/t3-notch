@@ -18,7 +18,7 @@ final class SelectTrigger {
         (.control, "⌃", "control"), (.option, "⌥", "option"), (.shift, "⇧", "shift"), (.command, "⌘", "command"),
     ]
 
-    /// The keys to hold, set in the settings card. ⌃⌥ by default.
+    /// The keys to hold, set in the settings window. ⌃⌥ by default.
     static var keys: NSEvent.ModifierFlags { Settings.selectHoldKeys }
 
     /// Two or more of the candidates. One key alone is down on its way to every shortcut.
@@ -47,7 +47,7 @@ final class SelectTrigger {
         named.filter { keys.contains($0.0) }.map { KeyCap(symbol: $0.1, name: $0.2) }
     }
 
-    /// The settings card is recording new keys: holding them must not show select mode.
+    /// The settings window is recording new keys: holding them must not show select mode.
     static var paused = false
 
     /// A tap is ⌃⌥ down and up again within this time, with nothing else pressed.
@@ -133,7 +133,7 @@ final class SelectTrigger {
         onHold(held)
     }
 
-    /// Off by setting, while the settings card records new keys, under VoiceOver, and while
+    /// Off by setting, while the settings window records new keys, under VoiceOver, and while
     /// secure input is on.
     static var enabled: Bool {
         Settings.controlOptionSelect && !paused && !NSWorkspace.shared.isVoiceOverEnabled && !IsSecureEventInputEnabled()

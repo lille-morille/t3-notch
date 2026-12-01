@@ -65,9 +65,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             showWelcome: { [weak self] in
                 self?.settings.close()
                 self?.panel.startOnboarding()
-            }))
+            },
+            grantPermissions: { [weak self] first in self?.panel.grantPermissions(startingWith: first) }))
         panel.onOpenSettings = { [weak self] in self?.settings.toggle() }
-        // `--open-settings` shows the card at launch, for checking its design.
+        // `--open-settings` shows the settings window at launch, for checking its design.
         if CommandLine.arguments.contains("--open-settings") {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in self?.settings.open() }
         }
