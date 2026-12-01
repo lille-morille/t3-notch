@@ -6,6 +6,10 @@ A Swift Package with no dependencies. The UI is SwiftUI inside an AppKit `NSPane
 run together: the one that starts last quits the other (`quitOtherCopy` in `main.swift`). `make install`
 replaces only the dev copy.
 
+When the work is pushed and done, ask the user whether to go back to the release. On a yes, quit the
+dev copy (`pkill -f "/T3 Notch Dev.app/Contents/MacOS/"`) and start the release
+(`open "/Applications/T3 Notch.app"`).
+
 ## Files
 
 - `Sources/T3Notch/RPCClient.swift`: T3's Effect RPC over WebSocket, with JSON serialization.
