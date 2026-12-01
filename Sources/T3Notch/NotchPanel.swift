@@ -858,8 +858,8 @@ final class PanelController {
             scrollReply(by: 4); return true
         case 43 where cmd: // ⌘, opens settings
             onOpenSettings?(); return true
-        case 35 where cmd: // ⌘P enters clipping mode
-            startClipping(); return true
+        case 35 where cmd: // ⌘P starts select mode, as a tap of the select keys does
+            selectTap(); return true
         case 47 where cmd: // ⌘.
             Task { await store.interruptRun() }; return true
         case 36 where cmd && answers: // ⌘⏎
@@ -965,9 +965,9 @@ final class PanelController {
 
     private var clipper: ClipController?
 
-    /// ⌘P: hide the island at once (so it is not in the frozen frame), clip, then come back.
-    /// ⌘P. Without Screen Recording, show the permission buttons and start on its own once
-    /// it is granted. Without Accessibility, clip anyway (hover picks whole windows) and
+    /// The scripted demo's clip mode (⌘P in the island now starts select mode): hide the
+    /// island at once (so it is not in the frozen frame), clip, then come back. Without
+    /// Screen Recording, show the permission buttons and start on its own once it is granted. Without Accessibility, clip anyway (hover picks whole windows) and
     /// offer that button afterwards.
     func startClipping() {
         guard clipper == nil else { return }
@@ -1048,7 +1048,7 @@ final class PanelController {
             return // the hold trigger knows: it reported the end, or gets the same key event
         case .cancelled:
             ui.landing = false
-        case let .send(clip, comment, steer, to):
+        case let .send(clip, comment, now, to):
             let size = clip.thumbnail.size
             selectLog.notice("""
                 send \(Int(size.width), privacy: .public)x\(Int(size.height), privacy: .public) \
@@ -1056,9 +1056,22 @@ final class PanelController {
                 element=\(clip.context?.element?.role ?? "none", privacy: .public) \
                 page=\(clip.context?.page != nil, privacy: .public) comment=\(comment.count, privacy: .public)
                 """)
-            // The selection is context for the chat: it sits in the island as a chip, and the
-            // island's input has the keyboard. `land` opened the island when the click came.
-            _ = (steer, to)
+            // Sent now: the selection and its comment go to the chat as one message, the way
+            // the island sends (steered or queued by its ⏎ setting). With no chat, in the
+            // welcome tour or with `--select-dry`, it goes to the island instead: a first try
+            // must not start an agent. Not sent: it comes back to the island with the reason.
+            if now, !selectSendsNothing, ui.onboarding != .select, let to, Store.clipPlan([clip]) != nil {
+                ui.landing = false
+                Task { [weak self] in
+                    guard let self else { return }
+                    if await !self.store.send(comment, steer: Settings.enterSteers, clips: [clip], to: to) { self.keep(clip, comment) }
+                }
+                onSelectEnded?()
+                return
+            }
+            // Added: the selection is context for the chat's next message. It sits in the
+            // island as a chip, and the island's input has the keyboard. `land` opened the
+            // island when the click came.
             // The comment stays with its selection: a click on the chip shows and edits it.
             var clip = clip
             clip.comment = comment.trimmingCharacters(in: .whitespacesAndNewlines)

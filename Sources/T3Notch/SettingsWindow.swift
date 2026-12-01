@@ -146,7 +146,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
 enum SettingsItem: Hashable {
     case launchAtLogin, expandOnHover, statusDot, dotKey, welcomeTour
     case islandKey, enterSteers, syncDraft, showWhenFinished, showThinking
-    case holdSelect, holdKeys, selectKey, permissions, browserExtension
+    case holdSelect, holdKeys, selectFreeze, selectComment, selectSends, permissions, browserExtension
     case chatsKey, openInT3Key
     case t3, environment(String), newToken, logs
     case updates, quit
@@ -163,15 +163,13 @@ final class SettingsModel {
         var openLogs: () -> Void
         var quit: () -> Void
         var rebind: (Shortcut, KeyBinding) -> Bool
-        /// Sets or clears (nil) the shortcut for select mode.
-        var setSelectKey: (KeyBinding?) -> Bool
         var pauseShortcuts: (Bool) -> Void
         var showWelcome: () -> Void
         var grantPermissions: (Permission) -> Void
     }
 
     /// `selectHold` is the modifiers held for select mode; the others are key shortcuts.
-    enum Shortcut { case showIsland, toggleDot, showChats, openInT3, selectMode, selectHold }
+    enum Shortcut { case showIsland, toggleDot, showChats, openInT3, selectHold }
 
     var tab: SettingsTab = SettingsTab(rawValue: UserDefaults.standard.string(forKey: "settingsTab") ?? "") ?? .general {
         didSet { UserDefaults.standard.set(tab.rawValue, forKey: "settingsTab"); focus = nil }
@@ -194,7 +192,6 @@ final class SettingsModel {
     var toggleDotKey = Settings.toggleDotKey
     var showChatsKey = Settings.showChatsKey
     var openInT3Key = Settings.openInT3Key
-    var selectModeKey = Settings.selectModeKey
     var selectHoldKeys = Settings.selectHoldKeys
     /// While recording the select keys: every modifier pressed since the first went down.
     var holdPeak: NSEvent.ModifierFlags = []
@@ -251,27 +248,16 @@ final class SettingsModel {
     /// Applies a recorded key press. Returns false when it is not a usable shortcut.
     @discardableResult
     func record(_ event: NSEvent) -> Bool {
-        // ⌫ alone clears the one shortcut that may be empty.
-        if recording == .selectMode, event.keyCode == 51,
-           event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty {
-            cancelRecording()
-            if actions.setSelectKey(nil) { selectModeKey = nil }
-            return true
-        }
         // The select keys take modifiers only; other keys are ignored while they record.
         guard let shortcut = recording, shortcut != .selectHold, let binding = KeyBinding(event: event) else { return false }
         cancelRecording()
-        if shortcut == .selectMode {
-            if actions.setSelectKey(binding) { selectModeKey = binding; didSet(shortcut) } else { taken = shortcut }
-            return true
-        }
         if actions.rebind(shortcut, binding) {
             switch shortcut {
             case .showIsland: showIslandKey = binding
             case .toggleDot: toggleDotKey = binding
             case .showChats: showChatsKey = binding
             case .openInT3: openInT3Key = binding
-            case .selectMode, .selectHold: break
+            case .selectHold: break
             }
             didSet(shortcut)
         } else {
@@ -287,7 +273,6 @@ final class SettingsModel {
         case .toggleDot: return toggleDotKey.keycaps
         case .showChats: return showChatsKey.keycaps
         case .openInT3: return openInT3Key.keycaps
-        case .selectMode: return selectModeKey?.keycaps ?? []
         case .selectHold: return SelectTrigger.keycaps
         }
     }
@@ -310,6 +295,15 @@ final class SettingsModel {
     }
     var syncDraft = Settings.syncDraft {
         didSet { Settings.syncDraft = syncDraft }
+    }
+    var selectFreeze = Settings.selectFreeze {
+        didSet { Settings.selectFreeze = selectFreeze }
+    }
+    var selectComment = Settings.selectComment {
+        didSet { Settings.selectComment = selectComment }
+    }
+    var selectSends = Settings.selectSends {
+        didSet { Settings.selectSends = selectSends }
     }
     var enterSteers = Settings.enterSteers {
         didSet { Settings.enterSteers = enterSteers }
@@ -336,6 +330,9 @@ final class SettingsModel {
         controlOptionSelect = Settings.controlOptionSelect
         selectHoldKeys = Settings.selectHoldKeys
         enterSteers = Settings.enterSteers
+        selectFreeze = Settings.selectFreeze
+        selectComment = Settings.selectComment
+        selectSends = Settings.selectSends
         syncDraft = Settings.syncDraft
         upToDate = false
         refreshLive()
@@ -543,9 +540,9 @@ private struct SelectPage: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
-            SettingsGroup(title: "Hold to select") {
-                SettingRow(model: model, item: .holdSelect, title: "Select by holding \(SelectTrigger.label(model.selectHoldKeys))",
-                           caption: "Hold the keys in any app, point at something, click.") {
+            SettingsGroup(title: "Start") {
+                SettingRow(model: model, item: .holdSelect, title: "Hold \(SelectTrigger.label(model.selectHoldKeys)) to select",
+                           caption: "Hold them in any app, point, click. Press them once and it stays on.") {
                     Switch(isOn: $model.controlOptionSelect)
                 }
                 if model.controlOptionSelect {
@@ -556,13 +553,26 @@ private struct SelectPage: View {
                     }
                     .transition(.opacity)
                 }
-                RowDivider()
-                SettingRow(model: model, item: .selectKey, title: "Start with a shortcut",
-                           caption: "Optional. Select mode stays on until Esc.") {
-                    ShortcutButton(model: model, shortcut: .selectMode, current: model.selectModeKey?.label)
-                }
             }
             .animation(Motion.snappy, value: model.controlOptionSelect)
+            SettingsGroup(title: "Picking") {
+                SettingRow(model: model, item: .selectFreeze, title: "Freeze the screen",
+                           caption: model.selectFreeze ? "What is on screen holds still while you pick."
+                                                       : "The screen stays live while you pick.") {
+                    Switch(isOn: $model.selectFreeze)
+                }
+                RowDivider()
+                SettingRow(model: model, item: .selectComment, title: "Ask for a comment",
+                           caption: model.selectComment ? "A click opens a field to say what you mean."
+                                                        : "A click is enough: the pick goes at once.") {
+                    Switch(isOn: $model.selectComment)
+                }
+                RowDivider()
+                SettingRow(model: model, item: .selectSends, title: "A pick goes to",
+                           caption: pickCaption) {
+                    Choice(selection: $model.selectSends, options: [(false, "Island"), (true, "Chat")])
+                }
+            }
             SettingsGroup(title: "Setup") {
                 SettingRow(model: model, item: .permissions, title: "Permissions",
                            caption: model.missingPermissions.isEmpty
@@ -586,6 +596,18 @@ private struct SelectPage: View {
     }
 }
 
+extension SelectPage {
+    /// What a pick does, in one line, with the key for the other way when there is one.
+    fileprivate var pickCaption: String {
+        switch (model.selectSends, model.selectComment) {
+        case (false, true): return "⏎ adds it to your next message. ⌘⏎ sends it now."
+        case (true, true): return "⏎ sends it to the chat now. ⌘⏎ adds it to your next message."
+        case (false, false): return "A click adds it to your next message in the island."
+        case (true, false): return "A click sends it to the chat at once."
+        }
+    }
+}
+
 private struct ShortcutsPage: View {
     @Bindable var model: SettingsModel
 
@@ -598,10 +620,6 @@ private struct ShortcutsPage: View {
                 RowDivider()
                 SettingRow(model: model, item: .dotKey, title: "Show or hide the dot") {
                     ShortcutButton(model: model, shortcut: .toggleDot, current: model.toggleDotKey.label)
-                }
-                RowDivider()
-                SettingRow(model: model, item: .selectKey, title: "Start select mode") {
-                    ShortcutButton(model: model, shortcut: .selectMode, current: model.selectModeKey?.label)
                 }
                 if model.controlOptionSelect {
                     RowDivider()
@@ -814,7 +832,7 @@ private struct ExplainerPanel: View {
                         note: "Point at a setting to see what it does.")
         case .select:
             return Info(hero: .keys(.selectHold), title: "Select mode",
-                        text: "Show your agent what you mean: point at anything on screen, a button, a paragraph, a whole window, and add a comment. The agent gets a picture of it and a description of what it is.",
+                        text: "Show your agent what you mean: point at anything on screen, a button, a paragraph, a whole window, and click. The agent gets a picture of it and a description of what it is, with your comment. Here you choose how select mode starts and what a pick does.",
                         note: "Point at a setting to see what it does.")
         case .shortcuts:
             return Info(hero: .symbol("command"), title: "Shortcuts",
@@ -870,16 +888,24 @@ private struct ExplainerPanel: View {
                         text: "What the island shows while the agent is busy. Thinking shows its reasoning as it streams, in place of the last reply. Step shows one short line, such as the file it is reading or the command it runs.")
         case .holdSelect:
             return Info(hero: .keys(.selectHold), title: "Select by holding \(hold)",
-                        text: "Hold the keys in any app and what is under the pointer lights up. Scroll to take more or less of it, or drag across a region. Click to comment on it; ⏎ puts it in the island, ready to send.",
+                        text: "Hold the keys in any app and what is under the pointer lights up. Scroll to take more or less of it, or drag across a region. Click to pick it; Picking, below, sets what happens next.",
                         note: "Tap the keys instead of holding them, and select mode stays on until Esc.")
         case .holdKeys:
             return Info(hero: .keys(.selectHold), title: "Keys to hold",
                         text: "Click the button, then press the keys together and let go. Any two or more of Control, Option, Shift and Command.",
                         note: "Pick keys your other apps do not hold down on their own.")
-        case .selectKey:
-            return Info(hero: .keys(.selectMode), title: "Start select mode with a shortcut",
-                        text: "Another way into select mode: press the shortcut and it stays on, no keys held, until you press Esc or send.",
-                        note: "Optional. While recording, ⌫ clears it.")
+        case .selectFreeze:
+            return Info(hero: .symbol("snowflake"), title: "Freeze the screen",
+                        text: "With this on, the screen turns into a still picture the moment select mode starts, so nothing moves while you pick: an open menu, a tooltip, a playing video, a log that scrolls. You can still point at anything in it.",
+                        note: "Off, the screen stays live until you click, and the picture is taken then.")
+        case .selectComment:
+            return Info(hero: .symbol("text.bubble"), title: "Ask for a comment",
+                        text: "After a click, a small field opens beside what you picked, to tell the agent what you mean: \"make this blue\", \"why is this empty?\". The comment goes with the picture.",
+                        note: "Off, a click is the whole gesture: the pick goes straight to the island or the chat.")
+        case .selectSends:
+            return Info(hero: .symbol("paperplane"), title: "Where a pick goes",
+                        text: "Island: the pick waits as a chip in the island's message field, so you can add more picks and text, then send it all together. Chat: the pick and its comment go to the agent at once, as their own message.",
+                        note: model.selectComment ? "In the comment field, ⏎ does what you pick here and ⌘⏎ the other." : nil)
         case .permissions:
             return Info(hero: .symbol("lock.shield"), title: "Permissions",
                         text: "To see what is under the pointer, select mode needs \(Permission.accessibility.title). To take the picture your agent gets, it needs Screen Recording. Both are in System Settings → Privacy & Security.",
@@ -1006,6 +1032,7 @@ private struct Choice<Value: Hashable>: View {
                 let on = value == selection
                 Button { withAnimation(Motion.snappy) { selection = value } } label: {
                     Text(label).font(.system(size: 12, weight: on ? .semibold : .medium))
+                        .lineLimit(1).fixedSize()
                         .foregroundStyle(on ? .primary : .secondary)
                         .padding(.horizontal, 11).frame(height: 24)
                         .background {

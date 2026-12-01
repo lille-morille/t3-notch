@@ -127,8 +127,9 @@ enum ScreenCapture {
 
 // MARK: - Comment field
 
-/// Select mode's comment field: what you write goes to the chat with the selection. It looks
-/// like a piece of the island, and shows the chat it goes to.
+/// Select mode's comment field: what you write goes with the selection, to the island or
+/// straight to the chat. It looks like a piece of the island, and shows the chat it goes to
+/// and what ⏎ and ⌘⏎ do.
 struct CommentCard: View {
     @Bindable var state: ClipState
 
@@ -145,6 +146,10 @@ struct CommentCard: View {
                 Image(systemName: "arrow.turn.down.right")
                 Text(state.destination.isEmpty ? "No chat" : state.destination).lineLimit(1)
                     .contentTransition(.opacity)
+                Spacer(minLength: 8)
+                // What the two keys do, as set in Settings → Select.
+                Text(state.enterSends ? "⏎ send  ⌘⏎ add" : "⏎ add  ⌘⏎ send")
+                    .foregroundStyle(.tertiary).fixedSize()
             }
             .font(.system(size: 11))
             .foregroundStyle(.secondary)

@@ -1539,13 +1539,6 @@ enum Settings {
         set { setBinding(newValue, "toggleDotKey") }
     }
 
-    /// Global shortcut that turns select mode on and off. None by default: a tap of ⌃⌥ does it.
-    static var selectModeKey: KeyBinding? {
-        get { binding("selectModeKey") }
-        set {
-            if let newValue { setBinding(newValue, "selectModeKey") } else { UserDefaults.standard.removeObject(forKey: "selectModeKey") }
-        }
-    }
 
     /// The island's shortcut for the chat list. ⌘K by default.
     static var showChatsKey: KeyBinding {
@@ -1605,6 +1598,27 @@ enum Settings {
             return SelectTrigger.usable(keys) ? keys : [.control, .option]
         }
         set { UserDefaults.standard.set(newValue.intersection(SelectTrigger.candidates).rawValue, forKey: "selectHoldKeys") }
+    }
+
+    /// Select mode freezes the screens as it starts, so what you pick holds still (a menu, a
+    /// tooltip, a video). Off by default: the screen stays live.
+    static var selectFreeze: Bool {
+        get { UserDefaults.standard.bool(forKey: "selectFreeze") }
+        set { UserDefaults.standard.set(newValue, forKey: "selectFreeze") }
+    }
+
+    /// A pick opens a comment field before it goes anywhere. On by default. Off: the click
+    /// does the default action at once.
+    static var selectComment: Bool {
+        get { UserDefaults.standard.object(forKey: "selectComment") as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: "selectComment") }
+    }
+
+    /// ⏎ on a pick sends it to the chat at once; ⌘⏎ adds it to the island's next message.
+    /// Off (the default): the other way round.
+    static var selectSends: Bool {
+        get { UserDefaults.standard.bool(forKey: "selectSends") }
+        set { UserDefaults.standard.set(newValue, forKey: "selectSends") }
     }
 
     /// Holding the select keys (⌃⌥ by default) in any app shows select mode. On by default.

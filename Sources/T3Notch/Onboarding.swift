@@ -94,7 +94,7 @@ enum OnboardingTip: CaseIterable {
 
     var text: String {
         switch self {
-        case .clip: return "Clip part of the screen into your message"
+        case .clip: return "Select something on screen"
         case .openInT3: return "Open the chat in T3 Code"
         case .toggleDot: return "Hide or show the status dot"
         }
