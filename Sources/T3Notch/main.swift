@@ -68,6 +68,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             },
             grantPermissions: { [weak self] first in self?.panel.grantPermissions(startingWith: first) }))
         panel.onOpenSettings = { [weak self] in self?.settings.toggle() }
+        // The island and the settings window would overlap: the island folds away. The window
+        // takes the keyboard, so the island leaves the focus where it is.
+        settings.onOpen = { [weak self] in
+            guard let self, self.panel.mode != .hidden else { return }
+            self.panel.hide(returnFocus: false)
+        }
         // `--open-settings` shows the settings window at launch, for checking its design.
         if CommandLine.arguments.contains("--open-settings") {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in self?.settings.open() }

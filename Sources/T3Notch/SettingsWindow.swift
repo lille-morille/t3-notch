@@ -12,6 +12,8 @@ final class SettingsController: NSObject, NSWindowDelegate {
     private var monitors: [Any] = []
     /// The app in front before the window opened; it gets the focus back on close.
     private var previousApp: NSRunningApplication?
+    /// Called as the window opens. The app delegate folds the island away, so the two don't overlap.
+    var onOpen: () -> Void = {}
     static let size = CGSize(width: 800, height: 560)
 
     init(store: Store, updater: Updater, ui: OverlayUIState, actions: SettingsModel.Actions) {
@@ -35,6 +37,7 @@ final class SettingsController: NSObject, NSWindowDelegate {
     func toggle() { isOpen && window?.isKeyWindow == true ? close() : open() }
 
     func open(tab: SettingsTab? = nil) {
+        onOpen()
         let window = self.window ?? makeWindow()
         if let tab { model.tab = tab }
         model.refresh()
