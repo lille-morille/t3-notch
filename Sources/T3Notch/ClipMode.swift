@@ -485,7 +485,7 @@ final class ClipController {
     func holdEnded() {
         guard select != nil, state.phase == .hover, !finished else { return }
         let flags = NSEvent.modifierFlags
-        if flags.contains(.control), flags.contains(.option) {
+        if SelectTrigger.isHeld(flags) {
             // The keys are still down, so something else was pressed.
             release()
             return
@@ -527,7 +527,7 @@ final class ClipController {
         pressAt = nil
         state.drag = nil
         let flags = NSEvent.modifierFlags
-        if !flags.contains(.control) || !flags.contains(.option) { release() }
+        if !SelectTrigger.isHeld(flags) { release() }
     }
 
     /// An event the tap saw. Returns true to keep it from the app under the pointer.
@@ -555,7 +555,7 @@ final class ClipController {
         let p = event.location
         switch type {
         case .flagsChanged:
-            if !event.flags.contains(.maskControl) || !event.flags.contains(.maskAlternate) { release() }
+            if !SelectTrigger.isHeld(event.flags) { release() }
             return false
         case .mouseMoved:
             hover(p)
@@ -591,12 +591,12 @@ final class ClipController {
                     self.state.setProbe(result)
                     if let h = self.state.highlight { self.annotate(h, region: false) }
                     let flags = NSEvent.modifierFlags
-                    if !flags.contains(.control) || !flags.contains(.option) { self.release() }
+                    if !SelectTrigger.isHeld(flags) { self.release() }
                 }
                 return true
             }
             // Nothing to comment on, and the keys went up during the click: the hold is over.
-            if !event.flags.contains(.maskControl) || !event.flags.contains(.maskAlternate) { release() }
+            if !SelectTrigger.isHeld(event.flags) { release() }
             return true
         case .scrollWheel:
             if state.preset != nil { _ = leavePreset() } else if let e = NSEvent(cgEvent: event) { state.scroll(e) }
@@ -655,7 +655,7 @@ final class ClipController {
         // A scroll still changes the level while ⌃⌥ is held, as before the click.
         monitors.append(NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] e in
             MainActor.assumeIsolated {
-                guard let self, self.isLatched || e.modifierFlags.isSuperset(of: [.control, .option]),
+                guard let self, self.isLatched || SelectTrigger.isHeld(e.modifierFlags),
                       self.state.region == nil else { return }
                 if self.state.preset != nil { _ = self.leavePreset() } else { self.state.scroll(e) }
             }
@@ -715,8 +715,8 @@ final class ClipController {
         // An input method is composing: ⏎ and Esc are its keys.
         if editor?.hasMarkedText() == true { return false }
         let mods = e.modifierFlags.intersection([.command, .shift, .control, .option])
-        // ⌃ alone, or with ⌥ still held from the click.
-        let control = mods == .control || mods == [.control, .option]
+        // ⌃ alone, or with the select keys still held from the click.
+        let control = mods == .control || mods == SelectTrigger.keys.union(.control)
         switch Int(e.keyCode) {
         case kVK_Escape:
             finish()

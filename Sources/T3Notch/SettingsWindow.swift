@@ -11,7 +11,8 @@ final class SettingsController {
     private var resignObserver: Any?
     private var keyMonitor: Any?
     private var closeTask: Task<Void, Never>?
-    private static let size = CGSize(width: 340, height: 600)
+    private var flagsMonitor: Any?
+    private static let size = CGSize(width: 340, height: 680)
 
     init(store: Store, updater: Updater, ui: OverlayUIState, actions: SettingsModel.Actions) {
         model = SettingsModel(store: store, updater: updater, ui: ui, actions: actions)
@@ -37,6 +38,12 @@ final class SettingsController {
                 MainActor.assumeIsolated { self.close() }
                 return nil
             }
+            return e
+        }
+        // The select keys are recorded from the modifiers alone: pressed, then let go.
+        flagsMonitor = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { [weak self] e in
+            guard let self, self.panel.isKeyWindow else { return e }
+            MainActor.assumeIsolated { if self.model.recording == .selectHold { self.model.recordHold(e.modifierFlags) } }
             return e
         }
     }
@@ -92,7 +99,8 @@ final class SettingsModel {
         var showWelcome: () -> Void
     }
 
-    enum Shortcut { case showIsland, toggleDot, showChats, openInT3, selectMode }
+    /// `selectHold` is the modifiers held for select mode; the others are key shortcuts.
+    enum Shortcut { case showIsland, toggleDot, showChats, openInT3, selectMode, selectHold }
 
     /// The shortcut being recorded, if any; the next key press sets it.
     var recording: Shortcut?
@@ -103,16 +111,39 @@ final class SettingsModel {
     var showChatsKey = Settings.showChatsKey
     var openInT3Key = Settings.openInT3Key
     var selectModeKey = Settings.selectModeKey
+    var selectHoldKeys = Settings.selectHoldKeys
+    /// While recording the select keys: every modifier pressed since the first went down.
+    var holdPeak: NSEvent.ModifierFlags = []
 
     func startRecording(_ shortcut: Shortcut) {
         taken = nil
+        holdPeak = []
         recording = shortcut
+        SelectTrigger.paused = shortcut == .selectHold
         actions.pauseShortcuts(true)
     }
 
     func cancelRecording() {
         recording = nil
+        holdPeak = []
+        SelectTrigger.paused = false
         actions.pauseShortcuts(false)
+    }
+
+    /// The modifiers changed while recording the select keys. They are set when all go up:
+    /// the ones that were down together, if two or more.
+    func recordHold(_ flags: NSEvent.ModifierFlags) {
+        let down = flags.intersection(SelectTrigger.candidates)
+        guard down.isEmpty else { holdPeak.formUnion(down); return }
+        guard !holdPeak.isEmpty else { return }
+        let keys = holdPeak
+        cancelRecording()
+        if SelectTrigger.usable(keys) {
+            Settings.selectHoldKeys = keys
+            selectHoldKeys = keys
+        } else {
+            taken = .selectHold
+        }
     }
 
     /// Applies a recorded key press. Returns false when it is not a usable shortcut.
@@ -126,7 +157,8 @@ final class SettingsModel {
             if actions.setSelectKey(nil) { selectModeKey = nil }
             return true
         }
-        guard let shortcut = recording, let binding = KeyBinding(event: event) else { return false }
+        // The select keys take modifiers only; other keys are ignored while they record.
+        guard let shortcut = recording, shortcut != .selectHold, let binding = KeyBinding(event: event) else { return false }
         recording = nil
         actions.pauseShortcuts(false)
         if shortcut == .selectMode {
@@ -139,7 +171,7 @@ final class SettingsModel {
             case .toggleDot: toggleDotKey = binding
             case .showChats: showChatsKey = binding
             case .openInT3: openInT3Key = binding
-            case .selectMode: break
+            case .selectMode, .selectHold: break
             }
         } else {
             taken = shortcut
@@ -188,6 +220,7 @@ final class SettingsModel {
         showThinking = Settings.showThinking
         expandOnHover = Settings.expandOnHover
         controlOptionSelect = Settings.controlOptionSelect
+        selectHoldKeys = Settings.selectHoldKeys
         enterSteers = Settings.enterSteers
         syncDraft = Settings.syncDraft
         browserConnected = BrowserBridge.shared.isConnected
@@ -326,24 +359,27 @@ private struct SettingsView: View {
             divider
             row("Show thinking while working", caption: "In place of the last reply. Off: one line names the step", isOn: $model.showThinking)
             divider
-            row("Select with ⌃⌥", caption: "Hold Control and Option in any app, then click to comment on what is under the pointer. Tap them and select mode stays on until Esc",
+            row("Select with \(SelectTrigger.label(model.selectHoldKeys))",
+                caption: "Hold \(SelectTrigger.names(model.selectHoldKeys)) in any app, then click to comment on what is under the pointer. Tap them and select mode stays on until Esc",
                 isOn: $model.controlOptionSelect)
-            divider
-            extensionRow
-            divider
-            row("Hide status dot", isOn: Binding(get: { model.ui.dotHiddenByUser }, set: { model.ui.dotHiddenByUser = $0 }))
+            if model.controlOptionSelect {
+                divider
+                shortcutRow("Keys to hold", .selectHold, SelectTrigger.label(model.selectHoldKeys))
+            }
             divider
             row("Launch at login", isOn: Binding(get: { model.launchAtLogin }, set: { model.setLaunchAtLogin($0) }))
             divider
-            shortcutRow("Show island", .showIsland, model.showIslandKey)
+            row("Hide status dot", isOn: Binding(get: { model.ui.dotHiddenByUser }, set: { model.ui.dotHiddenByUser = $0 }))
             divider
-            shortcutRow("Toggle dot", .toggleDot, model.toggleDotKey)
+            shortcutRow("Toggle dot", .toggleDot, model.toggleDotKey.label)
             divider
-            shortcutRow("Show chats", .showChats, model.showChatsKey)
+            shortcutRow("Show island", .showIsland, model.showIslandKey.label)
             divider
-            shortcutRow("Open in T3", .openInT3, model.openInT3Key)
+            shortcutRow("Show chats", .showChats, model.showChatsKey.label)
             divider
-            shortcutRow("Select mode", .selectMode, model.selectModeKey)
+            shortcutRow("Open in T3", .openInT3, model.openInT3Key.label)
+            divider
+            shortcutRow("Select mode", .selectMode, model.selectModeKey?.label)
             divider
             HStack {
                 Text("Welcome tour").font(.system(size: 13))
@@ -356,7 +392,10 @@ private struct SettingsView: View {
                 .glassEffect(.regular.interactive(), in: .capsule)
             }
             .padding(.vertical, 6)
+            divider
+            extensionRow
         }
+        .animation(Motion.snappy, value: model.controlOptionSelect)
         .padding(.horizontal, 14).padding(.vertical, 4)
         .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(.white.opacity(0.06)))
     }
@@ -439,10 +478,13 @@ private struct SettingsView: View {
         .padding(.vertical, 8)
     }
 
-    /// A shortcut and its recorder: click it, press the new keys.
-    private func shortcutRow(_ title: String, _ shortcut: SettingsModel.Shortcut, _ binding: KeyBinding?) -> some View {
+    /// A shortcut and its recorder: click it, press the new keys. The select keys are held
+    /// down together and let go.
+    private func shortcutRow(_ title: String, _ shortcut: SettingsModel.Shortcut, _ current: String?) -> some View {
         let recording = model.recording == shortcut
-        let label = recording ? "Press keys" : model.taken == shortcut ? "Taken" : binding?.label ?? "None"
+        let hold = shortcut == .selectHold
+        let label = recording ? (hold ? (model.holdPeak.isEmpty ? "Hold keys" : SelectTrigger.label(model.holdPeak)) : "Press keys")
+            : model.taken == shortcut ? (hold ? "Two or more" : "Taken") : current ?? "None"
         return HStack {
             Text(title).font(.system(size: 13))
             Spacer(minLength: 12)
@@ -452,7 +494,7 @@ private struct SettingsView: View {
                 Text(label)
                     .font(.system(size: 12, weight: .medium, design: .rounded))
                     .foregroundStyle(recording ? Color.accentColor : model.taken == shortcut ? .red
-                                     : binding == nil ? .secondary : .primary)
+                                     : current == nil ? .secondary : .primary)
                     .contentTransition(.opacity)
                     .padding(.horizontal, 10).padding(.vertical, 5)
                     .frame(minWidth: 70)

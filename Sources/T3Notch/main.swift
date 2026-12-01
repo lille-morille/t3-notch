@@ -154,6 +154,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             Settings.openInT3Key = binding
         case .selectMode:
             return setSelectKey(binding)
+        case .selectHold:
+            return false // modifiers only, set by `SettingsModel.recordHold`
         }
         return true
     }

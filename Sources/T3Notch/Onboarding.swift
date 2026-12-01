@@ -448,7 +448,7 @@ struct OnboardingView: View {
         return keyStep(SelectTrigger.keycaps,
                        title: !lit ? "Comment on anything on screen"
                            : real ? "Now point at something" : "That shows select mode",
-                       caption: !lit ? "Hold both keys, in any app."
+                       caption: !lit ? (SelectTrigger.keycaps.count == 2 ? "Hold both keys, in any app." : "Hold all the keys, in any app.")
                            : !real ? "It asks for its permissions when you first use it."
                            : ui.onboardingScrolled ? "Click it to comment."
                            : "Scroll to select more or less. Click it to comment.")

@@ -27,7 +27,8 @@ self-update. `make install` quits and replaces only the dev copy.
   the hold is off.
 - `Sources/T3Notch/ClipMode.swift`: clip mode (⌘P) and select mode (hold ⌃⌥), the element probe, and the
   overlay that draws both.
-- `Sources/T3Notch/SelectTrigger.swift`: reports while ⌃⌥ is held in any app.
+- `Sources/T3Notch/SelectTrigger.swift`: reports while the select keys are held in any app. They are ⌃⌥ by
+  default; the settings card records others (two or more of ⌃⌥⇧⌘, `Settings.selectHoldKeys`).
 - `Sources/T3Notch/SelectMode.swift`: select mode's event tap, screen capture and comment field.
 - `Sources/T3Notch/BuildInfo.swift`: the T3 version and commit the client was last fixed against.
 

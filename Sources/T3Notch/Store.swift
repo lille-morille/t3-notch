@@ -1596,7 +1596,18 @@ enum Settings {
         set { UserDefaults.standard.set(newValue, forKey: "expandOnHover") }
     }
 
-    /// Holding ⌃⌥ in any app shows select mode. On by default.
+    /// The modifiers to hold for select mode (`SelectTrigger.keys`): two or more of ⌃⌥⇧⌘.
+    /// ⌃⌥ by default.
+    static var selectHoldKeys: NSEvent.ModifierFlags {
+        get {
+            let raw = UserDefaults.standard.object(forKey: "selectHoldKeys") as? UInt
+            let keys = NSEvent.ModifierFlags(rawValue: raw ?? 0).intersection(SelectTrigger.candidates)
+            return SelectTrigger.usable(keys) ? keys : [.control, .option]
+        }
+        set { UserDefaults.standard.set(newValue.intersection(SelectTrigger.candidates).rawValue, forKey: "selectHoldKeys") }
+    }
+
+    /// Holding the select keys (⌃⌥ by default) in any app shows select mode. On by default.
     static var controlOptionSelect: Bool {
         get { UserDefaults.standard.object(forKey: "controlOptionSelect") as? Bool ?? true }
         set { UserDefaults.standard.set(newValue, forKey: "controlOptionSelect") }
