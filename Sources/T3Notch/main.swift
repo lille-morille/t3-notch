@@ -17,6 +17,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var demo: DemoController?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        quitOtherCopy()
         panel = PanelController(store: store)
         hotkey = Hotkey(Settings.showIslandKey, id: 1) { [weak self] in self?.panel.toggle() }
         // Hides or shows the status dot, e.g. while watching a film.
@@ -199,6 +200,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
     @objc private func quit() { NSApp.terminate(nil) }
+
+    /// The release and the dev copy never run together: both would take the notch, the
+    /// shortcuts and the ⌃⌥ hold. The one that starts last quits the other.
+    private func quitOtherCopy() {
+        guard let me = Bundle.main.bundleIdentifier else { return } // the bare binary (`--demo`)
+        let dev = BuildInfo.bundleId + ".dev"
+        guard me == BuildInfo.bundleId || me == dev else { return }
+        let other = me == dev ? BuildInfo.bundleId : dev
+        for app in NSRunningApplication.runningApplications(withBundleIdentifier: other) {
+            app.terminate()
+            // It may be busy, or stuck: then it goes anyway.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3) { if !app.isTerminated { app.forceTerminate() } }
+        }
+    }
 }
 
 

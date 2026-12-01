@@ -10,6 +10,6 @@ enum BuildInfo {
     static let bundleId = "dev.t3notch.app"
 
     /// A local `make` build ("T3 Notch Dev", bundle id `dev.t3notch.app.dev`). It keeps its own
-    /// logs and never updates itself, so it can run beside the installed release.
+    /// logs and never updates itself. It and the release quit each other at launch.
     static let isDev = Bundle.main.bundleIdentifier == bundleId + ".dev"
 }

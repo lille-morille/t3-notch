@@ -2,8 +2,9 @@
 
 A Swift Package with no dependencies. The UI is SwiftUI inside an AppKit `NSPanel`. Build it with
 `make app`, or install and run it with `make install`. Both make **T3 Notch Dev** (bundle id
-`dev.t3notch.app.dev`, `BuildInfo.isDev`), which runs beside the release in /Applications and does not
-self-update. `make install` quits and replaces only the dev copy.
+`dev.t3notch.app.dev`, `BuildInfo.isDev`), which does not self-update. The dev copy and the release never
+run together: the one that starts last quits the other (`quitOtherCopy` in `main.swift`). `make install`
+replaces only the dev copy.
 
 ## Files
 
