@@ -828,7 +828,7 @@ final class PanelController {
         if Settings.showChatsKey.matches(event) {
             setPicker(!ui.pickerOpen); return true
         }
-        if Settings.openInT3Key.matches(event) { // ⌘O by default: open in T3, hide the island
+        if Settings.openInT3Key?.matches(event) == true { // ⌘O by default: open in T3, hide the island
             openInT3(); return true
         }
         // A selection's comment is open: ⏎ is that field's key, not the approval's.

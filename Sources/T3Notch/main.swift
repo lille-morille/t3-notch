@@ -8,7 +8,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let updater = Updater()
     private var panel: PanelController!
     private var hotkey: Hotkey!
-    private var dotHotkey: Hotkey!
+    /// Nil while its shortcut is unbound.
+    private var dotHotkey: Hotkey?
     private var selectTrigger: SelectTrigger!
     private var settings: SettingsController!
     private var statusDot: StatusDotController!
@@ -19,7 +20,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         panel = PanelController(store: store)
         hotkey = Hotkey(Settings.showIslandKey, id: 1) { [weak self] in self?.panel.toggle() }
         // Hides or shows the status dot, e.g. while watching a film.
-        dotHotkey = Hotkey(Settings.toggleDotKey, id: 2) { [weak self] in self?.toggleDot() }
+        if let key = Settings.toggleDotKey { dotHotkey = makeDotHotkey(key) }
         selectTrigger = SelectTrigger(onHold: { [weak self] held in self?.panel.selectHold(held) },
                                       onTap: { [weak self] in self?.panel.selectTap() })
         panel.onSelectEnded = { [weak self] in self?.selectTrigger.resume() }
@@ -55,6 +56,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             openLogs: { [weak self] in self?.openLogs() },
             quit: { NSApp.terminate(nil) },
             rebind: { [weak self] shortcut, binding in self?.rebind(shortcut, to: binding) ?? false },
+            unbind: { [weak self] shortcut in self?.unbind(shortcut) },
             pauseShortcuts: { [weak self] paused in
                 for h in [self?.hotkey, self?.dotHotkey] { paused ? h?.suspend() : h?.resume() }
             },
@@ -147,7 +149,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard hotkey.rebind(binding) else { return false }
             Settings.showIslandKey = binding
         case .toggleDot:
-            guard dotHotkey.rebind(binding) else { return false }
+            if let dotHotkey {
+                guard dotHotkey.rebind(binding) else { return false }
+            } else {
+                let made = makeDotHotkey(binding)
+                guard made.isRegistered else { made.suspend(); return false }
+                dotHotkey = made
+            }
             Settings.toggleDotKey = binding
         case .showChats:
             // Only inside the island: just not one of its other shortcuts.
@@ -163,8 +171,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     /// An island shortcut must not be one of its fixed ones or its other rebindable one.
-    private func islandKeyFree(_ binding: KeyBinding, besides other: KeyBinding) -> Bool {
-        !KeyBinding.islandReserved.contains { $0.sameKeys(as: binding) } && !other.sameKeys(as: binding)
+    private func islandKeyFree(_ binding: KeyBinding, besides other: KeyBinding?) -> Bool {
+        !KeyBinding.islandReserved.contains { $0.sameKeys(as: binding) } && other?.sameKeys(as: binding) != true
+    }
+
+    private func makeDotHotkey(_ binding: KeyBinding) -> Hotkey {
+        Hotkey(binding, id: 2) { [weak self] in self?.toggleDot() }
+    }
+
+    /// Removes a shortcut that has another way in (see `SettingsModel.Shortcut.canUnbind`).
+    private func unbind(_ shortcut: SettingsModel.Shortcut) {
+        switch shortcut {
+        case .toggleDot:
+            dotHotkey?.suspend()
+            dotHotkey = nil
+            Settings.toggleDotKey = nil
+        case .openInT3:
+            Settings.openInT3Key = nil
+        case .showIsland, .showChats, .selectHold:
+            break
+        }
     }
 
     @objc private func toggleDot() {

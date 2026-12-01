@@ -1533,10 +1533,11 @@ enum Settings {
         set { setBinding(newValue, "showIslandKey") }
     }
 
-    /// Global shortcut that hides or shows the status dot. ⌥⇧Space by default.
-    static var toggleDotKey: KeyBinding {
-        get { binding("toggleDotKey") ?? .toggleDot }
-        set { setBinding(newValue, "toggleDotKey") }
+    /// Global shortcut that hides or shows the status dot. ⌥⇧Space by default; nil when
+    /// unbound (the Status dot switch in settings does the same).
+    static var toggleDotKey: KeyBinding? {
+        get { optionalBinding("toggleDotKey", default: .toggleDot) }
+        set { setOptionalBinding(newValue, "toggleDotKey") }
     }
 
 
@@ -1546,10 +1547,22 @@ enum Settings {
         set { setBinding(newValue, "showChatsKey") }
     }
 
-    /// The island's shortcut for opening the chat in T3. ⌘O by default.
-    static var openInT3Key: KeyBinding {
-        get { binding("openInT3Key") ?? .openInT3 }
-        set { setBinding(newValue, "openInT3Key") }
+    /// The island's shortcut for opening the chat in T3. ⌘O by default; nil when unbound
+    /// (the arrow in the island's header does the same).
+    static var openInT3Key: KeyBinding? {
+        get { optionalBinding("openInT3Key", default: .openInT3) }
+        set { setOptionalBinding(newValue, "openInT3Key") }
+    }
+
+    /// Stored for a shortcut that was unbound, so it is not the default again.
+    private static let unbound = "none"
+
+    private static func optionalBinding(_ key: String, default fallback: KeyBinding) -> KeyBinding? {
+        UserDefaults.standard.string(forKey: key) == unbound ? nil : binding(key) ?? fallback
+    }
+
+    private static func setOptionalBinding(_ b: KeyBinding?, _ key: String) {
+        if let b { setBinding(b, key) } else { UserDefaults.standard.set(unbound, forKey: key) }
     }
 
     private static func binding(_ key: String) -> KeyBinding? {

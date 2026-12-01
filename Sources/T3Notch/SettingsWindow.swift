@@ -163,13 +163,21 @@ final class SettingsModel {
         var openLogs: () -> Void
         var quit: () -> Void
         var rebind: (Shortcut, KeyBinding) -> Bool
+        /// Removes a shortcut that has another way in.
+        var unbind: (Shortcut) -> Void
         var pauseShortcuts: (Bool) -> Void
         var showWelcome: () -> Void
         var grantPermissions: (Permission) -> Void
     }
 
     /// `selectHold` is the modifiers held for select mode; the others are key shortcuts.
-    enum Shortcut { case showIsland, toggleDot, showChats, openInT3, selectHold }
+    enum Shortcut {
+        case showIsland, toggleDot, showChats, openInT3, selectHold
+
+        /// The shortcuts with another way to do the same, which may be left unbound: the dot
+        /// has its switch, Open in T3 its arrow in the island's header.
+        var canUnbind: Bool { self == .toggleDot || self == .openInT3 }
+    }
 
     var tab: SettingsTab = SettingsTab(rawValue: UserDefaults.standard.string(forKey: "settingsTab") ?? "") ?? .general {
         didSet { UserDefaults.standard.set(tab.rawValue, forKey: "settingsTab"); focus = nil }
@@ -245,6 +253,20 @@ final class SettingsModel {
         }
     }
 
+    /// Removes the shortcut being recorded, if it may be left unbound.
+    func unbind(_ shortcut: Shortcut) {
+        guard shortcut.canUnbind else { return }
+        cancelRecording()
+        actions.unbind(shortcut)
+        withAnimation(Motion.snappy) {
+            switch shortcut {
+            case .toggleDot: toggleDotKey = nil
+            case .openInT3: openInT3Key = nil
+            default: break
+            }
+        }
+    }
+
     /// Applies a recorded key press. Returns false when it is not a usable shortcut.
     @discardableResult
     func record(_ event: NSEvent) -> Bool {
@@ -270,9 +292,9 @@ final class SettingsModel {
     func keycaps(_ shortcut: Shortcut) -> [KeyCap] {
         switch shortcut {
         case .showIsland: return showIslandKey.keycaps
-        case .toggleDot: return toggleDotKey.keycaps
+        case .toggleDot: return toggleDotKey?.keycaps ?? []
         case .showChats: return showChatsKey.keycaps
-        case .openInT3: return openInT3Key.keycaps
+        case .openInT3: return openInT3Key?.keycaps ?? []
         case .selectHold: return SelectTrigger.keycaps
         }
     }
@@ -483,7 +505,7 @@ private struct GeneralPage: View {
                 RowDivider()
                 SettingRow(model: model, item: .dotKey, title: "Show or hide the dot",
                            caption: "Works in any app.") {
-                    ShortcutButton(model: model, shortcut: .toggleDot, current: model.toggleDotKey.label)
+                    ShortcutButton(model: model, shortcut: .toggleDot, current: model.toggleDotKey?.label)
                 }
             }
             SettingsGroup(title: "Help") {
@@ -619,7 +641,7 @@ private struct ShortcutsPage: View {
                 }
                 RowDivider()
                 SettingRow(model: model, item: .dotKey, title: "Show or hide the dot") {
-                    ShortcutButton(model: model, shortcut: .toggleDot, current: model.toggleDotKey.label)
+                    ShortcutButton(model: model, shortcut: .toggleDot, current: model.toggleDotKey?.label)
                 }
                 if model.controlOptionSelect {
                     RowDivider()
@@ -634,10 +656,10 @@ private struct ShortcutsPage: View {
                 }
                 RowDivider()
                 SettingRow(model: model, item: .openInT3Key, title: "Open the chat in T3 Code") {
-                    ShortcutButton(model: model, shortcut: .openInT3, current: model.openInT3Key.label)
+                    ShortcutButton(model: model, shortcut: .openInT3, current: model.openInT3Key?.label)
                 }
             }
-            Text("Click a shortcut, then press the new keys. Esc cancels.")
+            Text("Click a shortcut, then press the new keys. Esc cancels. The dot and Open in T3 can be unbound.")
                 .font(.system(size: 11)).foregroundStyle(.tertiary).padding(.leading, 4)
         }
     }
@@ -865,7 +887,8 @@ private struct ExplainerPanel: View {
                         note: "Hide it during a film or a screen share.")
         case .dotKey:
             return Info(hero: .keys(.toggleDot), title: "Show or hide the dot",
-                        text: "Hides the status dot, or brings it back, from any app. Handy before you share your screen.")
+                        text: "Hides the status dot, or brings it back, from any app. Handy before you share your screen.",
+                        note: "Optional: the Status dot switch does the same. To remove the shortcut, click it, then Unbind.")
         case .welcomeTour:
             return Info(hero: .symbol("sparkles"), title: "Welcome tour",
                         text: "The short tour from your first launch, in the island. It walks you through opening the island, picking a chat and select mode, with your real keys.")
@@ -920,7 +943,8 @@ private struct ExplainerPanel: View {
                         text: "In the open island, lists your chats in T3 Code's order. Pick one and the island follows it.")
         case .openInT3Key:
             return Info(hero: .keys(.openInT3), title: "Open the chat in T3 Code",
-                        text: "In the open island, brings T3 Code forward on the chat you are looking at.")
+                        text: "In the open island, brings T3 Code forward on the chat you are looking at.",
+                        note: "Optional: the arrow at the top right of the island does the same. To remove the shortcut, click it, then Unbind.")
         case .t3:
             return Info(hero: .symbol("macwindow"), title: "T3 Code",
                         text: "T3 Notch connects to the T3 Code app on this Mac on its own, and connects again if T3 Code restarts. Reconnect starts over at once.")
@@ -1083,6 +1107,26 @@ private struct ShortcutButton: View {
         let label = recording
             ? (model.held.isEmpty ? (hold ? "Hold keys" : "Press keys") : SelectTrigger.label(heldFlags) + (hold ? "" : "…"))
             : taken ? (hold ? "Two or more" : "Taken") : current ?? "None"
+        HStack(spacing: 6) {
+            // While it records, a shortcut with another way in can be removed.
+            if recording, shortcut.canUnbind, current != nil {
+                Button { model.unbind(shortcut) } label: {
+                    Text("Unbind").font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 11).frame(height: 28)
+                        .background(Capsule().fill(Color.red.opacity(0.85)))
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .help("Remove this shortcut")
+                .transition(.move(edge: .trailing).combined(with: .opacity))
+            }
+            box(recording: recording, taken: taken, label: label)
+        }
+        .animation(Motion.snappy, value: recording)
+    }
+
+    private func box(recording: Bool, taken: Bool, label: String) -> some View {
         Button {
             recording ? model.cancelRecording() : model.startRecording(shortcut)
         } label: {

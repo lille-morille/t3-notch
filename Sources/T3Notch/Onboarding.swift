@@ -84,7 +84,11 @@ enum Onboarding {
 enum OnboardingTip: CaseIterable {
     case clip, openInT3, toggleDot
 
-    var binding: KeyBinding {
+    /// The tips whose shortcut is bound.
+    static var available: [OnboardingTip] { allCases.filter { $0.binding != nil } }
+
+    /// Nil when the shortcut is unbound: the card leaves it out.
+    var binding: KeyBinding? {
         switch self {
         case .clip: return KeyBinding(keyCode: UInt32(kVK_ANSI_P), modifiers: UInt32(cmdKey), key: "P")
         case .openInT3: return Settings.openInT3Key
@@ -279,7 +283,7 @@ extension PanelController {
         guard ui.onboarding == .tips, !ui.onboardingTried.contains(tip) else { return }
         withAnimation(Motion.snappy) { _ = ui.onboardingTried.insert(tip) }
         playSuccessNote()
-        guard ui.onboardingTried.count == OnboardingTip.allCases.count else { return }
+        guard ui.onboardingTried.count == OnboardingTip.available.count else { return }
         onboardingTask?.cancel()
         onboardingTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(0.9))
@@ -310,7 +314,7 @@ extension PanelController {
         }
         // Shortcuts first: a rebound one may use Return or another key the tour handles.
         if step == .chats && Settings.showChatsKey.matches(event) { onboardingShowChats(); return true }
-        if step == .tips, let tip = OnboardingTip.allCases.first(where: { $0.binding.matches(event) }) {
+        if step == .tips, let tip = OnboardingTip.available.first(where: { $0.binding?.matches(event) == true }) {
             triedTip(tip)
             return true
         }
@@ -461,7 +465,7 @@ struct OnboardingView: View {
                 caption("Try each one.")
             }
             VStack(spacing: 0) {
-                ForEach(OnboardingTip.allCases, id: \.self) { tip in
+                ForEach(OnboardingTip.available, id: \.self) { tip in
                     tipRow(tip)
                     divider
                 }
@@ -609,7 +613,7 @@ struct OnboardingView: View {
     private func tipRow(_ tip: OnboardingTip) -> some View {
         let tried = ui.onboardingTried.contains(tip)
         return HStack(spacing: 12) {
-            KeycapRow(caps: tip.binding.keycaps, lit: tried, held: tried ? [] : ui.onboardingHeld, size: 26,
+            KeycapRow(caps: tip.binding?.keycaps ?? [], lit: tried, held: tried ? [] : ui.onboardingHeld, size: 26,
                       click: tried ? 1 : 0)
                 .frame(width: 128, alignment: .leading)
             Text(tip.text).font(.system(size: 13)).foregroundStyle(tried ? .secondary : .primary)
