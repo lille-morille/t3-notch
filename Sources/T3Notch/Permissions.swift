@@ -95,15 +95,32 @@ enum Permission: String, CaseIterable, Identifiable {
     static var missing: [Permission] { allCases.filter { !$0.isGranted } }
 
     /// `CGPreflightScreenCaptureAccess` can keep answering "no" until the app restarts,
-    /// even after the toggle is on. ScreenCaptureKit sees the grant live, so a successful
-    /// content query also counts.
+    /// even after the toggle is on, so a live check also counts.
     nonisolated(unsafe) private static var screenRecordingConfirmed = false
 
     /// A capture came back empty: the grant may be gone. The next check asks macOS again.
     static func screenCaptureFailed() { screenRecordingConfirmed = false }
 
+    /// Sees the grant live, without asking for it: the permission guide and the island poll
+    /// this. Never ScreenCaptureKit here: without the grant, each query shows macOS's
+    /// "would like to record this computer's screen" alert again, so a poll repeats it.
     static func confirmScreenRecordingLive() async {
         guard !screenRecordingConfirmed, !CGPreflightScreenCaptureAccess() else { return }
-        if (try? await SCShareableContent.current) != nil { screenRecordingConfirmed = true }
+        if otherWindowTitlesVisible() { screenRecordingConfirmed = true }
+    }
+
+    /// Other apps' window titles are hidden without Screen Recording, and reading them never
+    /// prompts. Some other app has a titled window on screen nearly always (System Settings
+    /// does while the grant is made).
+    private static func otherWindowTitlesVisible() -> Bool {
+        let me = ProcessInfo.processInfo.processIdentifier
+        guard let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
+            as? [[String: Any]] else { return false }
+        return windows.contains { w in
+            guard let pid = w[kCGWindowOwnerPID as String] as? Int32, pid != me,
+                  let owner = w[kCGWindowOwnerName as String] as? String, owner != "Window Server", owner != "Dock",
+                  let title = w[kCGWindowName as String] as? String else { return false }
+            return !title.isEmpty
+        }
     }
 }
