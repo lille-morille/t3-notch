@@ -182,6 +182,8 @@ final class OverlayUIState {
     var onOpenInT3: (() -> Void)?
     /// Opens the settings window, from the header's gear.
     var onOpenSettings: (() -> Void)?
+    /// The chat's title was clicked: opens or closes the list of chats.
+    var onTitleTap: (() -> Void)?
     var onRequestFocus: (() -> Void)?
     /// Typing started or stopped; the controller shows or hides the text cursor.
     var onTypingChange: ((Bool) -> Void)?
@@ -208,6 +210,8 @@ struct OverlayView: View {
     let store: Store
     @Bindable var ui: OverlayUIState
     @Namespace private var glass
+    /// The pointer is on the chat's title, which opens the list of chats.
+    @State private var titleHovered = false
     /// The clip thumbnail under the pointer, which shows a preview and a remove mark.
 
     private var shown: Bool { ui.mode != .hidden }
@@ -391,12 +395,29 @@ struct OverlayView: View {
                         .id(store.targetThreadId) // a new thread blurs in instead of morphing letters
                         .transition(.blurReplace)
                         .layoutPriority(1)
+                    if ui.mode == .expanded {
+                        // The title opens the list of chats: a way in without ⌘K.
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 9, weight: .bold))
+                            .foregroundStyle(titleHovered ? .primary : .secondary)
+                            .rotationEffect(.degrees(ui.pickerOpen ? 180 : 0))
+                            .transition(.blurReplace)
+                    }
                     if ui.mode == .expanded, !project.isEmpty {
                         Text(project).font(.callout).foregroundStyle(.secondary).lineLimit(1)
                             .transition(.blurReplace)
                     }
                 }
             }
+            .contentShape(Rectangle())
+            .onTapGesture { ui.onTitleTap?() }
+            .onHover { inside in
+                withAnimation(Motion.snappy) { titleHovered = inside }
+                // A click here is the title's: it must not also count as a click on the peek.
+                ui.overHeaderButton = inside
+            }
+            .help("Switch chat  \(Settings.showChatsKey.label)")
+            .animation(Motion.snappy, value: ui.pickerOpen)
             .frame(width: wingWidth, alignment: .leading)
             Spacer(minLength: 0)
             Group {
@@ -860,16 +881,20 @@ struct MessageChange: Transition {
 }
 
 /// "Thinking", gently pulsing, while a run has started but has no step or reply yet.
+/// "Thinking", pulsing softly. The pulse is read off the clock, not a repeating animation:
+/// one started on appear also took the label's position change with it while the open island
+/// laid out, so the label slid and faded in a loop, once a pulse.
 private struct ThinkingLabel: View {
-    @State private var dim = false
-
     var body: some View {
-        Text("Thinking")
-            .font(.system(size: 12.5))
-            .foregroundStyle(.secondary)
-            .opacity(dim ? 0.45 : 0.9)
-            .animation(.easeInOut(duration: 1.1).repeatForever(autoreverses: true), value: dim)
-            .onAppear { dim = true }
+        TimelineView(.animation) { context in
+            // 0…1 and back, 2.2 s a cycle, eased as the old pulse was.
+            let t = context.date.timeIntervalSinceReferenceDate
+            let phase = (1 - cos(t * .pi / 1.1)) / 2
+            Text("Thinking")
+                .font(.system(size: 12.5))
+                .foregroundStyle(.secondary)
+                .opacity(0.9 - 0.45 * phase)
+        }
     }
 }
 

@@ -128,6 +128,15 @@ final class PanelController {
         ui.onClose = { [weak self] in self?.hide() }
         ui.onOpenInT3 = { [weak self] in self?.openInT3() }
         ui.onOpenSettings = { [weak self] in self?.onOpenSettings?() }
+        ui.onTitleTap = { [weak self] in
+            guard let self, self.ui.onboarding == nil else { return }
+            if self.ui.mode != .expanded {
+                self.expand()
+                if !self.ui.pickerOpen { self.setPicker(true) }
+            } else {
+                self.setPicker(!self.ui.pickerOpen)
+            }
+        }
         ui.onOpenPermission = { [weak self] permission in self?.grantPermissions(startingWith: permission) }
         ui.onRequestFocus = { [weak self] in self?.focusTextField() }
         ui.onSend = { [weak self] in self?.sendDraft(steer: Settings.enterSteers) }
