@@ -54,11 +54,39 @@ final class Store {
     private func setRow(_ key: String, _ row: JSON?) {
         rows[key] = row
         if key == focusedThreadId { targetRevision &+= 1 }
+        let waits = row.map(Self.waits) ?? false
+        if waits != waitingKeys.contains(key) {
+            if waits { waitingKeys.insert(key) } else { waitingKeys.remove(key) }
+            waitingRevision &+= 1
+        }
+        if lastOpenedKnown {
+            let at = row.flatMap(Self.openedAt)
+            if let at, at > lastOpened?.at ?? .distantPast { lastOpened = (key, at) }
+            // The newest one went back or away: look through all again when asked.
+            else if lastOpened?.id == key, at != lastOpened?.at { lastOpenedKnown = false }
+        }
     }
 
     private func setRows(_ new: [String: JSON]) {
         rows = new
         targetRevision &+= 1
+        let waits = Set(new.compactMap { Self.waits($0.value) ? $0.key : nil })
+        if waits != waitingKeys {
+            waitingKeys = waits
+            waitingRevision &+= 1
+        }
+        lastOpenedKnown = false
+    }
+
+    /// The chats that wait for an approval or an answer, kept with each change to `rows`.
+    @ObservationIgnored private var waitingKeys: Set<String> = []
+    /// Bumped when `waitingKeys` changes, so its readers do not depend on every other chat.
+    private var waitingRevision = 0
+
+    /// A chat of the list that waits for a blocking approval or answer.
+    private static func waits(_ t: JSON) -> Bool {
+        let request = t["pendingRuntimeRequest"]
+        return request["id"].string != nil && (request["blocking"].bool ?? true) && listed(t)
     }
 
     /// Projects of every environment, by `key(env, id)`.
@@ -98,14 +126,25 @@ final class Store {
     }
 
     /// The chat opened most recently in T3 (`opens.openedAt`, epoch ms), if T3 reports it.
+    /// Kept with each change to `rows`, as T3 sends a shell for each change to any chat.
     private var lastOpenedInT3: (id: String, at: Date)? {
-        var best: (id: String, at: Date)?
-        for (id, t) in threads where t["archivedAt"].isNull && t["deletedAt"].isNull {
-            guard case .number(let ms) = t["opens"]["openedAt"] else { continue }
-            let at = Date(timeIntervalSince1970: ms / 1000)
-            if best.map({ at > $0.at }) ?? true { best = (id, at) }
+        if !lastOpenedKnown {
+            lastOpened = nil
+            for (id, t) in rows {
+                guard let at = Self.openedAt(t) else { continue }
+                if lastOpened.map({ at > $0.at }) ?? true { lastOpened = (id, at) }
+            }
+            lastOpenedKnown = true
         }
-        return best
+        return lastOpened
+    }
+    @ObservationIgnored private var lastOpened: (id: String, at: Date)?
+    @ObservationIgnored private var lastOpenedKnown = false
+
+    /// When T3 last opened this chat, for a chat that is not archived or deleted.
+    private static func openedAt(_ t: JSON) -> Date? {
+        guard t["archivedAt"].isNull, t["deletedAt"].isNull, case .number(let ms) = t["opens"]["openedAt"] else { return nil }
+        return Date(timeIntervalSince1970: ms / 1000)
     }
 
     /// The focused chat and the chat opened last in T3 are one and the same. This is the T3
@@ -142,6 +181,8 @@ final class Store {
     /// The chat T3's window shows now, as far as its title says.
     var chatShownInT3: String? { shownInT3?.id }
     private var t3WindowTitle: String?
+    /// The last title that named no chat, and the chats' version it was looked up in.
+    @ObservationIgnored private var unmatchedT3Title: (title: String, version: Int)?
     private var t3WindowTimer: Timer?
     private var readingT3Window = false
 
@@ -234,9 +275,14 @@ final class Store {
     /// so a chat picked in the island is not undone before T3 shows it.
     private func noticeT3Window(_ title: String) {
         guard title != t3WindowTitle else { return }
-        // A title that names no chat yet is read again: the chats may still be loading.
-        guard let key = Self.chat(named: title, in: threads, projectTitle: { [self] in projectTitle(for: $0) })
-        else { return }
+        // A title that names no chat yet is looked up again once the chats change: they may
+        // still be loading. Not on each read: the lookup goes through every chat.
+        if let miss = unmatchedT3Title, miss.title == title, miss.version == shellVersion { return }
+        guard let key = Self.chat(named: title, in: threads, projectTitle: { [self] in projectTitle(for: $0) }) else {
+            unmatchedT3Title = (title, shellVersion)
+            return
+        }
+        unmatchedT3Title = nil
         t3WindowTitle = title
         shownInT3 = (key, Date())
         focusLastOpened()
@@ -248,8 +294,12 @@ final class Store {
     static func chat(named title: String, in threads: [String: JSON], projectTitle: (JSON) -> String?) -> String? {
         var best: (key: String, score: Int)?
         var tied = false
-        for (key, t) in threads where t["archivedAt"].isNull && t["deletedAt"].isNull {
-            guard let name = t["title"].string?.trimmingCharacters(in: .whitespaces), !name.isEmpty else { continue }
+        for (key, t) in threads {
+            // Most chats fail this cheap test: the window title ends in the chat's title.
+            guard let raw = t["title"].string, let last = raw.last(where: { !$0.unicodeScalars.allSatisfy(CharacterSet.whitespaces.contains) }), title.last == last,
+                  t["archivedAt"].isNull, t["deletedAt"].isNull else { continue }
+            let name = raw.trimmingCharacters(in: .whitespaces)
+            guard !name.isEmpty, title.hasSuffix(name) else { continue }
             let project = projectTitle(t)?.trimmingCharacters(in: .whitespaces) ?? ""
             let score: Int
             if !project.isEmpty, title == "\(project) / \(name)" { score = 2 }
@@ -428,16 +478,9 @@ final class Store {
     /// The chats of the chat list (`sidebarThreads`) that wait for an approval or an answer.
     /// It needs no sort, so it costs little on each change.
     var waiting: [String] {
-        if let cached = waitingCache, cached.version == shellVersion { return cached.keys }
-        let keys = threads.compactMap { key, t -> String? in
-            let request = t["pendingRuntimeRequest"]
-            guard request["id"].string != nil, request["blocking"].bool ?? true, Self.listed(t) else { return nil }
-            return key
-        }
-        waitingCache = (shellVersion, keys)
-        return keys
+        _ = waitingRevision
+        return Array(waitingKeys)
     }
-    @ObservationIgnored private var waitingCache: (version: Int, keys: [String])?
 
     /// Other chats that got a message from the island and have finished since.
     private(set) var doneElsewhere: Set<String> = []

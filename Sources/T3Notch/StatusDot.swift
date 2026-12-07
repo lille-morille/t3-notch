@@ -186,10 +186,13 @@ final class StatusDotController {
         fullscreenTimer?.invalidate()
         fullscreenTimer = nil
         guard on else { return }
-        let timer = Timer(timeInterval: 2, repeats: true) { [weak self] _ in
+        // A fallback for an app that fills the screen with no new space and no change of the
+        // front app (a slideshow that starts). Spaces and app changes are checked at once.
+        // Each check reads the window list from the window server, a few ms.
+        let timer = Timer(timeInterval: 5, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.checkFullscreen() }
         }
-        timer.tolerance = 0.5
+        timer.tolerance = 1
         RunLoop.main.add(timer, forMode: .common)
         fullscreenTimer = timer
     }

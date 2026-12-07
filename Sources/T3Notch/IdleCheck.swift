@@ -7,16 +7,25 @@ import Darwin
 /// installed copy keeps running) in two parts:
 ///
 /// - quiet: nothing changes;
-/// - busy: other chats change four times a second, as busy agents in T3 make them do.
+/// - busy: other chats change four times a second, as busy agents in T3 make them do;
+/// - pointer: the pointer moves 60 times a second away from the notch, as it does while you
+///   work in other apps. A helper process posts the moves at the pointer's own place, so the
+///   pointer stays where it is and the posting costs this process nothing.
+///
+/// `--idle-hover` adds a test of "Open on hover" at the end: it moves the real pointer onto the
+/// notch and back.
 ///
 /// For each part it prints the CPU time, the wake-ups and how often the closed island and the
 /// dot drew their views. It fails (status 1) when the closed island or the dot draws at all
-/// while only other chats change, or when the CPU use goes over the limits below.
+/// while only other chats change, when a moved pointer reaches the app, or when the CPU use
+/// goes over the limits below.
 @MainActor
 enum IdleCheck {
     /// How often each view's body ran. Read only by this check.
     nonisolated(unsafe) static var islandBodies = 0
     nonisolated(unsafe) static var dotBodies = 0
+    /// Pointer events that a global monitor brought to the app.
+    nonisolated(unsafe) static var globalMouseEvents = 0
 
     /// CPU limits in percent of one core, for each part.
     static let quietLimit = 0.3
@@ -38,6 +47,9 @@ enum IdleCheck {
 
     /// Starts the check when asked. True when it runs in place of the app.
     static func startIfAsked() -> Bool {
+        if let i = CommandLine.arguments.firstIndex(of: "--idle-post-moves"), CommandLine.arguments.count > i + 1 {
+            postMoves(for: Double(CommandLine.arguments[i + 1]) ?? 10)
+        }
         guard asked else { return false }
         Store.demo = true
         DispatchQueue.main.async { Task { await run() } }
@@ -71,17 +83,36 @@ enum IdleCheck {
                 try? await Task.sleep(for: .milliseconds(250))
             }
         }
+        let pointer = await measure(for: length) {
+            let helper = Process()
+            helper.executableURL = URL(fileURLWithPath: CommandLine.arguments[0]).standardizedFileURL
+            helper.arguments = ["--idle-post-moves", String(length)]
+            try? helper.run()
+            while helper.isRunning { try? await Task.sleep(for: .milliseconds(250)) }
+        }
         var failures: [String] = []
-        print(String(format: "visible: dot %@, island %@", dot.visibleForCheck ? "showing" : "hidden",
-                     panel.mode == .hidden ? "closed" : "open"))
-        for (name, m, limit) in [("quiet", quiet, quietLimit), ("busy", busy, busyLimit)] {
-            print(String(format: "%@: cpu %.2f%% (%.1f ms/s), wake-ups %.1f/s, island bodies %d, dot bodies %d",
-                         name, m.cpu, m.cpu * 10, m.wakeups, m.island, m.dot))
+        print(String(format: "visible: dot %@ (%d waiting), island %@", dot.visibleForCheck ? "showing" : "hidden",
+                     store.waitingCount, panel.mode == .hidden ? "closed" : "open"))
+        if store.waitingCount != 2 { failures.append("the dot counts \(store.waitingCount) waiting chats, not 2") }
+        let sensors = panel.hoverSensor.rectsForCheck
+        print("hover: sensors over \(sensors.count) notches \(sensors.map { NSStringFromRect($0) }), global mouse monitor \(panel.mouseMonitorForCheck ? "on" : "off")")
+        if Settings.expandOnHover, sensors.isEmpty, NSScreen.screens.contains(where: { NotchHoverSensor.rect(for: $0) != nil }) {
+            failures.append("open on hover is on, but no notch has a sensor")
+        }
+        if panel.mouseMonitorForCheck { failures.append("a global mouse monitor runs while the island is closed") }
+        for (name, m, limit) in [("quiet", quiet, quietLimit), ("busy", busy, busyLimit), ("pointer", pointer, quietLimit)] {
+            print(String(format: "%@: cpu %.2f%% (%.1f ms/s), wake-ups %.1f/s, island bodies %d, dot bodies %d, pointer events %d",
+                         name, m.cpu, m.cpu * 10, m.wakeups, m.island, m.dot, m.mouse))
             if m.cpu > limit { failures.append(String(format: "%@ cpu %.2f%% > %.2f%%", name, m.cpu, limit)) }
             if m.island > 0 { failures.append("\(name): the closed island drew \(m.island) times") }
             if m.dot > 0 { failures.append("\(name): the dot drew \(m.dot) times") }
+            if m.mouse > 0 { failures.append("\(name): \(m.mouse) pointer moves reached the app") }
         }
         if !dot.visibleForCheck { failures.append("the dot did not show") }
+        // Last: the island peeks, and the dot makes way for it.
+        if CommandLine.arguments.contains("--idle-hover"), let rect = sensors.first {
+            if let failure = await hoverTest(rect, panel: panel) { failures.append(failure) }
+        }
         if failures.isEmpty {
             print("idle check passed")
             exit(0)
@@ -90,21 +121,56 @@ enum IdleCheck {
         exit(1)
     }
 
-    private struct Measure { var cpu: Double; var wakeups: Double; var island: Int; var dot: Int }
+    /// `--idle-hover`: puts the pointer on the notch, waits for the island's peek, and puts the
+    /// pointer back. It moves the real pointer, so it runs only when asked.
+    private static func hoverTest(_ rect: NSRect, panel: PanelController) async -> String? {
+        guard let primary = NSScreen.screens.first, let back = CGEvent(source: nil)?.location else { return "no pointer" }
+        func move(_ p: CGPoint) {
+            CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: p, mouseButton: .left)?
+                .post(tap: .cghidEventTap)
+        }
+        // From the side of the notch onto it, as a hand moves; CoreGraphics counts y down from the top.
+        let y = primary.frame.maxY - rect.midY
+        move(CGPoint(x: rect.minX - 40, y: y))
+        try? await Task.sleep(for: .milliseconds(100))
+        move(CGPoint(x: rect.midX, y: y))
+        try? await Task.sleep(for: .milliseconds(800))
+        let peeked = panel.mode == .peek
+        move(back)
+        print("hover: the pointer rested on the notch, island \(peeked ? "peeked" : "stayed closed")")
+        return peeked ? nil : "a rest on the notch did not open the island"
+    }
+
+    private struct Measure { var cpu: Double; var wakeups: Double; var island: Int; var dot: Int; var mouse: Int }
 
     /// Runs `step` again and again for `length` seconds and measures the time.
     private static func measure(for length: Double, step: () async -> Void) async -> Measure {
-        let start = (Date(), cpuSeconds(), wakeups(), islandBodies, dotBodies)
+        let start = (Date(), cpuSeconds(), wakeups(), islandBodies, dotBodies, globalMouseEvents)
         let end = start.0.addingTimeInterval(length)
         while Date() < end { await step() }
         let elapsed = Date().timeIntervalSince(start.0)
         return Measure(cpu: (cpuSeconds() - start.1) / elapsed * 100, wakeups: Double(wakeups() - start.2) / elapsed,
-                       island: islandBodies - start.3, dot: dotBodies - start.4)
+                       island: islandBodies - start.3, dot: dotBodies - start.4, mouse: globalMouseEvents - start.5)
+    }
+
+    /// The helper: posts a pointer move 60 times a second for `length` seconds, each at the
+    /// pointer's place now, so nothing on the screen moves. Then quits.
+    private static func postMoves(for length: Double) -> Never {
+        let end = Date().addingTimeInterval(length)
+        while Date() < end {
+            if let at = CGEvent(source: nil)?.location,
+               let move = CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: at, mouseButton: .left) {
+                move.post(tap: .cghidEventTap)
+            }
+            usleep(16_667)
+        }
+        exit(0)
     }
 
     private static let stamps = ISO8601DateFormatter()
 
-    /// A chat row as T3's shell stream sends it. Its times move with `tick`.
+    /// A chat row as T3's shell stream sends it. Its times move with `tick`. Two chats wait for
+    /// an approval all the time, so the dot shows a count.
     private static func thread(_ i: Int, tick: Int) -> JSON {
         let base = Date().addingTimeInterval(Double(-i * 600 + tick))
         let stamp = stamps.string(from: base)
@@ -116,7 +182,9 @@ enum IdleCheck {
             "status": i == 0 ? "idle" : (tick % 2 == 0 ? "idle" : "running"),
             "activityRunStatus": i == 0 ? "idle" : (tick % 2 == 0 ? "idle" : "running"),
             "deletedAt": .null, "archivedAt": .null, "settledAt": i > 40 ? .string(stamp) : .null, "pinnedAt": .null,
-            "branch": .null, "pendingRuntimeRequest": .null,
+            "branch": .null, "opens": ["openedAt": .number(base.timeIntervalSince1970 * 1000)],
+            "pendingRuntimeRequest": i == 5 || i == 7
+                ? ["id": .string("r\(i)"), "kind": "approval", "blocking": true] : .null,
         ])
     }
 

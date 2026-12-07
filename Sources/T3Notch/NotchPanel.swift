@@ -104,6 +104,8 @@ final class PanelController {
     let store: Store
     private var geometry: NotchGeometry
     private var globalMouseMonitor: Any?
+    /// Hears the pointer on a notch while the island is closed, in place of a global monitor.
+    let hoverSensor = NotchHoverSensor()
     private var localMouseMonitor: Any?
     private var localKeyMonitor: Any?
     private var scrollMonitor: Any?
@@ -1235,7 +1237,7 @@ final class PanelController {
     private func updateMouse() {
         let p = NSEvent.mouseLocation
         if ui.mode == .hidden {
-            // Runs for each move of the pointer in any app: only what changes reaches AppKit.
+            // Runs often (the island's own monitors and timer): only what changes reaches AppKit.
             if IslandWindow.current != nil { publishIsland() }
             if !panel.ignoresMouseEvents { panel.ignoresMouseEvents = true }
             setHovering(false)
@@ -1251,25 +1253,41 @@ final class PanelController {
     // MARK: - Global monitors
 
     /// A global monitor wakes the app for each event of its kinds in every app: each move of
-    /// the pointer, each click. So each runs only while it can matter. Moves: while the island
-    /// shows, and while it is closed only when a rest on the notch may open it. Clicks: while
-    /// the island shows (a click elsewhere closes it).
+    /// the pointer, each click. So each runs only while the island shows: moves for its hover,
+    /// clicks because a click elsewhere closes it. While it is closed, the hover sensor hears a
+    /// pointer that rests on the notch (`NotchHoverSensor`).
     private func watchMouseMonitors() {
+        hoverSensor.onPointer = { [weak self] in
+            guard let self, self.ui.mode == .hidden else { return }
+            self.checkNotchHover(NSEvent.mouseLocation)
+        }
+        hoverSensor.onClick = { [weak self] in
+            guard let self, self.ui.mode == .hidden else { return }
+            self.expand()
+        }
+        observeMouseMonitors()
+    }
+
+    private func observeMouseMonitors() {
         withObservationTracking { updateMouseMonitors() } onChange: { [weak self] in
-            Task { @MainActor in self?.watchMouseMonitors() }
+            Task { @MainActor in self?.observeMouseMonitors() }
         }
     }
 
     private var globalMouseMask: NSEvent.EventTypeMask = []
+    /// A global mouse monitor runs now (for `--idle-check`).
+    var mouseMonitorForCheck: Bool { globalMouseMonitor != nil }
     private var watchingSettings: NSObjectProtocol?
 
     private func updateMouseMonitors() {
         let open = ui.mode != .hidden
         let hover = !open && Settings.expandOnHover && store.targetThreadId != nil && !ui.notchScreenFullscreen
-        let mask: NSEvent.EventTypeMask = open ? [.mouseMoved, .leftMouseDragged] : hover ? .mouseMoved : []
+        let mask: NSEvent.EventTypeMask = open ? [.mouseMoved, .leftMouseDragged] : []
+        hoverSensor.setActive(hover)
         if mask != globalMouseMask {
             if let m = globalMouseMonitor { NSEvent.removeMonitor(m) }
             globalMouseMonitor = mask.isEmpty ? nil : NSEvent.addGlobalMonitorForEvents(matching: mask) { [weak self] _ in
+                IdleCheck.globalMouseEvents &+= 1
                 MainActor.assumeIsolated { self?.updateMouse() }
             }
             globalMouseMask = mask

@@ -29,13 +29,16 @@ dev copy (`pkill -f "/T3 Notch Dev.app/Contents/MacOS/"`) and start the release
   a finished chat's title (`DotLayout.notice`, cut at `NotchEarView.maxWidth`); the dot's window widens
   first and shrinks after the ear's animation. `--render-notch <dir>` draws the ear's states to PNG files and quits;
   `--render-dots <file>` draws the README's picture.
-- `Sources/T3Notch/IdleCheck.swift`: `--idle-check [--idle-seconds S]` runs the closed island and the dot on
-  300 fake chats (no T3, beside the installed copy), first quiet, then with other chats changing four times a
-  second, prints the CPU and wake-ups and fails when the closed island or the dot draws, or the CPU goes over
-  0.3 % (quiet) or 0.6 % (busy). Run it after a change to the store or the closed notch. Its rules: what shows
-  while the island is closed reads `store.targetThread` and the kept `store.indicator`, never `store.threads`
-  (each change to any chat reaches every reader of it); a global event monitor runs only while its events can
-  matter; a timer has a tolerance and stops while nothing can change.
+- `Sources/T3Notch/IdleCheck.swift`: `--idle-check [--idle-seconds S] [--idle-hover]` runs the closed island
+  and the dot on 300 fake chats (no T3, beside the installed copy): quiet, then other chats changing four times
+  a second, then the pointer moving 60 times a second. It prints the CPU and wake-ups and fails when the closed
+  island or the dot draws, a pointer move reaches the app, or the CPU goes over 0.3 % (quiet, pointer) or
+  0.6 % (busy). `--idle-hover` also moves the real pointer onto the notch and back, and checks that the island
+  peeks. Run it after a change to the store or the closed notch. Its rules: what shows while the island is
+  closed reads `store.targetThread` and the kept `store.indicator`, never `store.threads` (each change to any
+  chat reaches every reader of it); work for each shell update is kept with `setRow`, not a pass over all
+  chats; a global event monitor runs only while the island shows (`NotchHoverSensor` hears the pointer on the
+  notch while it is closed); a timer has a tolerance and stops while nothing can change.
 - `Sources/T3Notch/SettingsWindow.swift`: the settings window: tabs on top, settings on the left, and on the
   right what the setting under the pointer does (`ExplainerPanel`). Check it with `--open-settings`
   (`-settingsTab routing` opens a tab). It is a standard resizable window (window managers move and
