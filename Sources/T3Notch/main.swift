@@ -17,6 +17,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var demo: DemoController?
     private var questionCheck: QuestionCheck?
     private var settingsObserver: NSObjectProtocol?
+    private var composerCheck: ComposerCheck?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         quitOtherCopy()
@@ -107,7 +108,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in self?.panel.selectHold(true) }
         }
         SelectRouteCheck.showNoticeIfAsked(panel)
-        if let kind = QuestionCheck.kind {
+        if let kind = ComposerCheck.kind {
+            composerCheck = ComposerCheck(panel: panel, store: store, kind: kind)
+            composerCheck?.run()
+        } else if let kind = QuestionCheck.kind {
             questionCheck = QuestionCheck(panel: panel, store: store, kind: kind)
             questionCheck?.run()
         } else if SelectRouteCheck.kind != nil || SelectRouteCheck.notice != nil {
@@ -293,6 +297,9 @@ if CommandLine.arguments.contains("--demo") { Store.demo = true }
 QuestionCheck.parseArguments()
 // `--select-route routed|suggested` forces routing's answer on the comment card.
 MainActor.assumeIsolated { SelectRouteCheck.parseArguments() }
+// `--composer-menu [kind]` shows the composer's list on fake chats; `--composer-payload` prints
+// the message for a draft with references and quits. Neither sends anything (see ComposerCheck.swift).
+ComposerCheck.parseArguments()
 
 // AppKit's password AutoFill check walks the key views when a text field takes focus. With
 // several SwiftUI text fields in the island (composer, chat search, question answers) that

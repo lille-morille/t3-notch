@@ -1,0 +1,233 @@
+import AppKit
+
+/// Checks for the composer's references. Neither connects to T3 or sends anything.
+///
+/// `T3Notch --composer-menu [at|skill|slash] [--composer-pick] [--composer-shot <png>]` opens the
+/// island on fake chats, types a trigger into the message field, and prints the rows the list
+/// shows. The rows come from the real matching code: chats and projects from the fake store,
+/// skills, commands and models from a fake provider list, files from git in this checkout.
+/// `--composer-pick` takes the highlighted row a moment later and prints the draft and the
+/// message the island would send. `--composer-keys` instead presses keys through the app's
+/// event queue (↓, ⌃N, ↑, Esc, then `$re`, Tab, ⌫ twice and ⌘Z twice) and prints the list
+/// and the draft after each.
+/// `--composer-shot` saves a picture of the island (as it draws itself: no glass).
+///
+/// `T3Notch --composer-payload` prints, and quits: the message command for a draft with one
+/// reference of each kind, and the formats for some hard cases (to compare with T3's code).
+@MainActor
+final class ComposerCheck {
+    enum Kind: String { case at, skill, slash }
+
+    nonisolated(unsafe) static var kind: Kind?
+    static let pick = CommandLine.arguments.contains("--composer-pick")
+    static let keys = CommandLine.arguments.contains("--composer-keys")
+    static var shot: String? {
+        let args = CommandLine.arguments
+        return args.firstIndex(of: "--composer-shot").flatMap { args.indices.contains($0 + 1) ? args[$0 + 1] : nil }
+    }
+
+    static func parseArguments() {
+        let args = CommandLine.arguments
+        if args.contains("--composer-payload") {
+            Store.demo = true
+            MainActor.assumeIsolated { printPayload() }
+            exit(0)
+        }
+        guard let i = args.firstIndex(of: "--composer-menu") else { return }
+        kind = args.indices.contains(i + 1) ? Kind(rawValue: args[i + 1]) ?? .at : .at
+        Store.demo = true
+    }
+
+    private let panel: PanelController
+    private let store: Store
+    private let kind: Kind
+
+    init(panel: PanelController, store: Store, kind: Kind) {
+        self.panel = panel
+        self.store = store
+        self.kind = kind
+    }
+
+    // MARK: The fake world
+
+    static let threadId = "check"
+    /// This checkout, so the file rows are real files.
+    static var checkout: String { FileManager.default.currentDirectoryPath }
+
+    static func fill(_ store: Store) {
+        store.demoConnect()
+        let now = ISO8601DateFormatter().string(from: Date())
+        func thread(_ id: String, _ title: String, project: String = "p-check") -> JSON {
+            .object(["id": .string(id), "title": .string(title), "projectId": .string(project), "providerInstanceId": "claudeAgent",
+                     "lineage": ["parentThreadId": .null], "createdAt": .string(now), "updatedAt": .string(now),
+                     "status": "idle", "activityRunStatus": "idle", "deletedAt": .null, "archivedAt": .null,
+                     "settledAt": .null, "pinnedAt": .null, "branch": .null, "pendingRuntimeRequest": .null])
+        }
+        store.demoApply(["kind": "snapshot", "snapshot": [
+            "snapshotSequence": .number(1),
+            "threads": [thread(threadId, "Plan the release"), thread("check-store", "Store refactor"),
+                        thread("check-docs", "Write the release notes"),
+                        thread("check/odd id", "Stories for the onboarding", project: "p-stories")],
+            "projects": [["id": "p-check", "title": "t3-notch", "workspaceRoot": .string(checkout)],
+                         ["id": "p-stories", "title": "storybook", "workspaceRoot": "/tmp/storybook"]],
+        ]])
+        store.focusedThreadId = Store.key("demo", threadId)
+    }
+
+    static let providers: [JSON] = [
+        ["instanceId": "claudeAgent", "driver": "claudeAgent", "displayName": "Claude", "enabled": true, "status": "ready",
+         "models": [["slug": "claude-opus-5-5", "name": "Opus 5.5"], ["slug": "claude-sonnet-5-5", "name": "Sonnet 5.5"]],
+         "slashCommands": [["name": "compact", "description": "Summarize the conversation"],
+                           ["name": "review", "description": "Review the current changes"],
+                           ["name": "code-review", "description": "Same name as a skill, so hidden"]],
+         "skills": [["name": "code-review", "description": "Review a diff for bugs", "path": "/x", "enabled": true],
+                    ["name": "ui-design", "displayName": "UI design", "description": "Henrik's UI method", "path": "/y", "enabled": true],
+                    ["name": "hidden", "description": "Not yours to call", "path": "/z", "enabled": true, "userInvocable": false]],
+         "workspaceSnapshots": []],
+        ["instanceId": "codex", "driver": "codex", "displayName": "Codex", "enabled": true, "status": "ready",
+         "models": [["slug": "gpt-6.2-sol", "name": "GPT-6.2-Sol"]], "slashCommands": [], "skills": [], "workspaceSnapshots": []],
+    ]
+
+    // MARK: --composer-menu
+
+    func run() {
+        Self.fill(store)
+        panel.composerCandidates.demoConfig(environmentId: "demo", providers: Self.providers, label: "This Mac")
+        store.onDemoSend = { text, steer, clips in Self.log("sent (demo, nothing left the app): \(text) steer=\(steer) clips=\(clips)") }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
+            self?.panel.expand()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { self?.type() }
+        }
+    }
+
+    private func type() {
+        // A check started from a shell may not make the island key: put the caret in the field.
+        func find(_ view: NSView) -> DraftTextView? {
+            view as? DraftTextView ?? view.subviews.lazy.compactMap(find).first
+        }
+        guard let content = panel.panel.contentView, let field = find(content) else { Self.log("no message field"); return }
+        if panel.panel.firstResponder !== field { panel.panel.makeFirstResponder(field) }
+        guard panel.panel.firstResponder === field else { Self.log("the message field takes no focus"); return }
+        let text = switch kind {
+        case .at: "Look at @sto"
+        case .skill: "Use $re"
+        case .slash: "/re"
+        }
+        field.insertText(text, replacementRange: field.selectedRange())
+        Self.log("typed \(text)")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in self?.report() }
+    }
+
+    private func report() {
+        let menu = panel.ui.composer
+        Self.log("list open: \(menu.isOpen), \(menu.items.count) rows")
+        for (i, item) in menu.items.enumerated() {
+            Self.log("  \(i == menu.picker.index ? ">" : " ") \(item.kind) \(item.label) | \(item.detail ?? "") | \(item.insert)")
+        }
+        if let shot = Self.shot { save(to: shot) }
+        if Self.keys { pressKeys(); return }
+        guard Self.pick else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
+            guard let self else { return }
+            menu.accept()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                Self.log("draft: \(self.panel.ui.draft)")
+                Self.log("list open after the pick: \(menu.isOpen)")
+                let command = self.store.messageCommand(self.panel.ui.draft.trimmingCharacters(in: .whitespacesAndNewlines),
+                                                        steer: false, threadId: Self.threadId, id: "check")
+                Self.log("would send: " + String(decoding: JSON.object(command).encoded(), as: UTF8.self))
+                if let shot = Self.shot { self.save(to: shot.replacingOccurrences(of: ".png", with: "-picked.png")) }
+            }
+        }
+    }
+
+    /// Each step: a key (code, characters, modifiers) or text to type, then what to print.
+    private func pressKeys() {
+        let menu = panel.ui.composer
+        let steps: [(String, () -> Void)] = [
+            ("↓", { self.post(125, "\u{F701}") }),
+            ("⌃N", { self.post(45, "n", .control) }),
+            ("↑", { self.post(126, "\u{F700}") }),
+            ("Esc", { self.post(53, "\u{1B}") }),
+            ("type \" $re\"", { (self.panel.panel.firstResponder as? NSTextView)?.insertText(" $re", replacementRange: NSRange(location: NSNotFound, length: 0)) }),
+            ("Tab", { self.post(48, "\t") }),
+            ("⌫", { self.post(51, "\u{7F}") }),
+            ("⌫", { self.post(51, "\u{7F}") }),
+            ("⌘Z", { self.post(6, "z", .command) }),
+            ("⌘Z", { self.post(6, "z", .command) }),
+        ]
+        func run(_ i: Int) {
+            guard i < steps.count else { return }
+            steps[i].1()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                Self.log("after \(steps[i].0): list open \(menu.isOpen), row \(menu.picker.index) of \(menu.items.count)"
+                         + (menu.items.indices.contains(menu.picker.index) ? " (\(menu.items[menu.picker.index].label))" : "")
+                         + ", island \(self.panel.ui.mode), draft \(self.panel.ui.draft)")
+                run(i + 1)
+            }
+        }
+        run(0)
+    }
+
+    private func post(_ code: UInt16, _ characters: String, _ flags: NSEvent.ModifierFlags = []) {
+        guard let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime,
+                                           windowNumber: panel.panel.windowNumber, context: nil, characters: characters,
+                                           charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code) else { return }
+        NSApp.postEvent(event, atStart: false)
+    }
+
+    /// The island as it draws itself, without the screen: no screen recording needed.
+    private func save(to path: String) {
+        guard let view = panel.panel.contentView, let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
+        view.cacheDisplay(in: view.bounds, to: rep)
+        guard let png = rep.representation(using: .png, properties: [:]) else { return }
+        do {
+            try png.write(to: URL(fileURLWithPath: path))
+            Self.log("saved \(path)")
+        } catch {
+            Self.log("could not save \(path): \(error.localizedDescription)")
+        }
+    }
+
+    static func log(_ line: String) {
+        print("composer-check: \(line)")
+        fflush(stdout)
+    }
+
+    // MARK: --composer-payload
+
+    private static func printPayload() {
+        let store = Store()
+        fill(store)
+        let thread = "check-store", odd = "check/odd id"
+        let draft = [
+            "Compare", ComposerSyntax.fileLink("Sources/T3Notch/Store.swift"),
+            "with", ComposerSyntax.contextLink(kind: "thread", contextId: ComposerSyntax.contextId(kind: "thread", id: thread), label: "Store refactor"),
+            "and", ComposerSyntax.contextLink(kind: "thread", contextId: ComposerSyntax.contextId(kind: "thread", id: odd), label: "Stories [for] the\nonboarding"),
+            "on", ComposerSyntax.contextLink(kind: "environment", contextId: ComposerSyntax.contextId(kind: "environment", id: "demo"), label: "This Mac"),
+            "using $code-review and", ComposerSyntax.modelMention(instance: "claudeAgent", slug: "claude-opus-5-5"),
+            "in", ComposerSyntax.fileLink(checkout), "",
+        ].joined(separator: " ")
+        log("draft: \(draft)")
+        var vocabulary = ComposerSyntax.Vocabulary()
+        vocabulary.skills = ["code-review": "code-review"]
+        vocabulary.models = ["claudeAgent/claude-opus-5-5": "Opus 5.5"]
+        for token in ComposerSyntax.tokens(in: draft, vocabulary: vocabulary) {
+            log("chip: \(token.kind) \"\(token.label)\" at \(token.range.location)+\(token.range.length)")
+        }
+        let command = store.messageCommand(draft.trimmingCharacters(in: .whitespacesAndNewlines), steer: false,
+                                           threadId: threadId, id: "check")
+        log("command: " + String(decoding: JSON.object(command).encoded(), as: UTF8.self))
+        // Hard cases, to compare with T3's own functions.
+        for path in ["src", "README", "Makefile", "a b/c (1).ts", "notes/x#1?.md", "http:/odd", "docs/", "_x*y.md", "日本/語.md", "/Users/me/My Project"] {
+            log("fileLink \(path) -> \(ComposerSyntax.fileLink(path))")
+        }
+        for id in ["abc-123", "check/odd id", String(repeating: "x", count: 130), "ünï"] {
+            log("contextId thread \(id) -> \(ComposerSyntax.contextId(kind: "thread", id: id))")
+        }
+        log("label -> \(ComposerSyntax.contextLabel("  a [b]\\c\r\nd  ", kind: "thread"))")
+        for (text, caret) in [("hi @sto", 7), ("$5 off", 2), ("$code", 5), ("/src/a", 6), ("x /re", 5), ("a@b", 3)] {
+            log("trigger \"\(text)\"@\(caret) -> \(String(describing: ComposerSyntax.trigger(in: text, caret: caret)))")
+        }
+    }
+}
