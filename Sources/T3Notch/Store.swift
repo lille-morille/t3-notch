@@ -387,13 +387,21 @@ final class Store {
     /// on every change to any chat (`trackIndicator`).
     private(set) var indicator: Indicator = .idle
 
-    /// Works the indicator out again after each change to what it reads.
+    /// How many chats wait for your answer or approval, the focused one too. Kept as
+    /// `indicator` is.
+    private(set) var waitingCount = 0
+
+    /// Works the indicator and the count out again after each change to what they read.
     private func trackIndicator() {
-        let now = withObservationTracking { computeIndicator() } onChange: { [weak self] in
+        let (now, count) = withObservationTracking { (computeIndicator(), waiting.count) } onChange: { [weak self] in
             Task { @MainActor in self?.trackIndicator() }
         }
         if now != indicator { indicator = now }
+        if count != waitingCount { waitingCount = count }
     }
+
+    /// A chat of the list finished a run (it ended or was stopped, not failed). Its key.
+    var onChatFinished: ((String) -> Void)?
 
     private func computeIndicator() -> Indicator {
         // Always at least a grey dot, so the overlay can be opened with the mouse.
@@ -888,7 +896,7 @@ final class Store {
     @ObservationIgnored private var pickerCache: (version: Int, query: String, rows: [JSON])?
 
     /// A top-level chat that is not deleted or archived: one the chat list shows.
-    private static func listed(_ t: JSON) -> Bool {
+    static func listed(_ t: JSON) -> Bool {
         t["lineage"]["parentThreadId"].isNull && t["deletedAt"].isNull && t["archivedAt"].isNull
     }
 
@@ -1300,6 +1308,13 @@ final class Store {
 
     private func noticeTransition(id: String, old: JSON?, new: JSON?) {
         guard let new else { return }
+        // A run ended well. A failed one is no news to show with a check.
+        let runs: Set<String> = ["preparing", "queued", "starting", "running", "waiting"]
+        let ended = new["activityRunStatus"].string ?? new["status"].string ?? ""
+        if runs.contains(old?["activityRunStatus"].string ?? old?["status"].string ?? ""), !runs.contains(ended),
+           ended != "failed", Self.listed(new) {
+            onChatFinished?(id)
+        }
         let wasRequest = old?["pendingRuntimeRequest"]["id"].string
         let request = new["pendingRuntimeRequest"]
         guard id == targetThreadId else {
@@ -1839,6 +1854,12 @@ enum Settings {
     static var controlOptionSelect: Bool {
         get { UserDefaults.standard.object(forKey: "controlOptionSelect") as? Bool ?? true }
         set { UserDefaults.standard.set(newValue, forKey: "controlOptionSelect") }
+    }
+
+    /// The ear beside the notch shows a chat's title for a moment when its run ends. On by default.
+    static var showFinishedChats: Bool {
+        get { UserDefaults.standard.object(forKey: "showFinishedChats") as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: "showFinishedChats") }
     }
 
     /// Pop the island open when the focused chat's run ends. On by default.

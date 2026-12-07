@@ -88,6 +88,8 @@ final class OverlayUIState {
     var islandFrame: CGRect = .zero
     /// An app is fullscreen on the notch screen; the status dot hides.
     var notchScreenFullscreen = false
+    /// Select mode runs (the hold, or a selection being made).
+    var selecting = false
     /// Hidden with ⌥⇧Space (or the menu); remembered across launches.
     var dotHiddenByUser = UserDefaults.standard.bool(forKey: "statusDotHidden") {
         didSet { UserDefaults.standard.set(dotHiddenByUser, forKey: "statusDotHidden") }

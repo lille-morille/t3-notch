@@ -165,7 +165,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
 
 /// One setting, for the panel that explains it.
 enum SettingsItem: Hashable {
-    case launchAtLogin, expandOnHover, statusDot, dotKey, welcomeTour, commandLine
+    case launchAtLogin, expandOnHover, statusDot, finishedChats, dotKey, welcomeTour, commandLine
     case islandKey, enterSteers, syncDraft, showWhenFinished, showThinking
     case holdSelect, holdKeys, selectFreeze, selectComment, selectSends, permissions, browserExtension
     case routeSelections, routeKey, routeEndpoint, routeModel, routeRules, routeReads
@@ -334,6 +334,9 @@ final class SettingsModel {
     var expandOnHover = Settings.expandOnHover {
         didSet { Settings.expandOnHover = expandOnHover }
     }
+    var showFinishedChats = Settings.showFinishedChats {
+        didSet { Settings.showFinishedChats = showFinishedChats }
+    }
     var controlOptionSelect = Settings.controlOptionSelect {
         didSet { Settings.controlOptionSelect = controlOptionSelect }
     }
@@ -446,6 +449,7 @@ final class SettingsModel {
         showWhenChatFinishes = Settings.showWhenChatFinishes
         showThinking = Settings.showThinking
         expandOnHover = Settings.expandOnHover
+        showFinishedChats = Settings.showFinishedChats
         controlOptionSelect = Settings.controlOptionSelect
         selectHoldKeys = Settings.selectHoldKeys
         enterSteers = Settings.enterSteers
@@ -626,6 +630,12 @@ private struct GeneralPage: View {
                            caption: "A light beside the notch that shows what your agents are doing.") {
                     Switch(isOn: Binding(get: { !model.ui.dotHiddenByUser }, set: { model.ui.dotHiddenByUser = !$0 }))
                 }
+                RowDivider()
+                SettingRow(model: model, item: .finishedChats, title: "Show finished chats",
+                           caption: "The dot shows a chat's title for a moment when it finishes.") {
+                    Switch(isOn: $model.showFinishedChats)
+                }
+                .opacity(model.ui.dotHiddenByUser ? 0.5 : 1)
                 RowDivider()
                 SettingRow(model: model, item: .dotKey, title: "Show or hide the dot",
                            caption: "Works in any app.") {
@@ -1153,6 +1163,10 @@ private struct ExplainerPanel: View {
             return Info(hero: .symbol("circle.fill"), title: "Status dot",
                         text: "A small light just right of the notch. It shows when an agent is working, when a chat has finished, and when one is waiting for your answer. Click it to open the island; right-click it for these settings.",
                         note: "Hide it during a film or a screen share.")
+        case .finishedChats:
+            return Info(hero: .symbol("checkmark.circle"), title: "Show finished chats",
+                        text: "When an agent finishes, the dot makes room for the chat's title for a few seconds, then goes back. Click the title to open that chat in the island.",
+                        note: "It does not show while the island is open, or when the chat is already in front in T3 Code.")
         case .dotKey:
             return Info(hero: .keys(.toggleDot), title: "Show or hide the dot",
                         text: "Hides the status dot, or brings it back, from any app. Handy before you share your screen.",

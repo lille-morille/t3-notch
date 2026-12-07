@@ -25,7 +25,9 @@ dev copy (`pkill -f "/T3 Notch Dev.app/Contents/MacOS/"`) and start the release
 - `Sources/T3Notch/StatusDot.swift`: the status dot of the closed notch, in its own panel on the main
   display. On a hardware notch the notch grows a black ear that holds the dot (`NotchEarView`, `NotchEar`);
   the ear reaches 16pt into the notch to cover its round corner, so there is no seam. Without a hardware notch
-  the dot stands alone. `--render-notch <dir>` draws the ear's states to PNG files and quits;
+  the dot stands alone. The ear also holds the count of waiting chats (from two on) and, for a few seconds,
+  a finished chat's title (`DotLayout.notice`, cut at `NotchEarView.maxWidth`); the dot's window widens
+  first and shrinks after the ear's animation. `--render-notch <dir>` draws the ear's states to PNG files and quits;
   `--render-dots <file>` draws the README's picture.
 - `Sources/T3Notch/IdleCheck.swift`: `--idle-check [--idle-seconds S]` runs the closed island and the dot on
   300 fake chats (no T3, beside the installed copy), first quiet, then with other chats changing four times a

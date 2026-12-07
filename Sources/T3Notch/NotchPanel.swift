@@ -1611,7 +1611,7 @@ final class PanelController {
 
     // MARK: - Clipping
 
-    private var clipper: ClipController?
+    private var clipper: ClipController? { didSet { ui.selecting = clipper != nil } }
 
     /// The scripted demo's clip mode (⌘P in the island now starts select mode): hide the
     /// island at once (so it is not in the frozen frame), clip, then come back. Without

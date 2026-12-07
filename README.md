@@ -243,6 +243,10 @@ System Settings list, so only the toggle is left.
 | Red ✕ | The last run failed |
 | Blue ✓ | A reply you haven't opened yet |
 
+When two or more chats wait for you, a small number beside the dot says how many. When a chat finishes, the
+ear shows its title for a few seconds; click the title to open that chat. Turn the titles off with **Show
+finished chats** in settings.
+
 Click the dot to open the island. It hides while an app is fullscreen, and ⌥⇧Space (or the **Status dot**
 switch in settings) hides it until you show it again.
 
@@ -252,7 +256,7 @@ Right-click (or ⌃-click) the status dot, press ⌘, in the island, or click th
 Settings open in their own window, and the island folds away. Tabs along the top (⌘1 to ⌘7), the settings on
 the left, and on the right what the setting under the pointer does. Esc or ⌘W closes it.
 
-- **General**: launch at login, open on hover, the status dot and its shortcut, the welcome tour, and the
+- **General**: launch at login, open on hover, the status dot, finished chats and the dot's shortcut, the welcome tour, and the
   command line tool (`t3notch`, see "For agents").
 - **Island**: its shortcut, open when a chat finishes, steer or queue on ⏎, share the draft with T3, and
   thinking or step while an agent works.

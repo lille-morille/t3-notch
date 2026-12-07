@@ -71,6 +71,8 @@ enum SettingsTable {
         boolSpec("statusDotHidden", .general, .statusDot, "Hide the status dot beside the notch.", false,
                  { UserDefaults.standard.bool(forKey: "statusDotHidden") },
                  { UserDefaults.standard.set($0, forKey: "statusDotHidden") }),
+        boolSpec("showFinishedChats", .general, .finishedChats, "Show a finished chat's title beside the notch for a moment.", true,
+                 { Settings.showFinishedChats }, { Settings.showFinishedChats = $0 }),
         SettingSpec(key: "toggleDotKey", kind: .shortcut, tab: .general, item: .dotKey,
                     meaning: "Shortcut in any app that hides or shows the status dot.", optional: true,
                     defaultValue: KeyBinding.toggleDot.text,

@@ -10,22 +10,28 @@ import SwiftUI
 /// notch would end. The island itself still opens on whichever screen the pointer is on. The
 /// panel stays on screen so the dot can animate in and out; it ignores the mouse while there is
 /// no dot.
+///
+/// The ear says a little more, calmly: the number of chats that wait for you when more than one
+/// does, and for a few seconds the title of a chat that finished (`chatFinished`).
 @MainActor
 final class StatusDotController {
     private let panel: NotchPanel
     private let store: Store
     private let ui: OverlayUIState
-    /// Whether the dot's screen has a hardware notch for the ear to join.
+    /// Whether the dot's screen has a hardware notch for the ear to join, and the notice it shows.
     private let layout = DotLayout()
+    private let onClick: () -> Void
 
     init(store: Store, ui: OverlayUIState, onClick: @escaping () -> Void, onRightClick: @escaping () -> Void) {
         self.store = store
         self.ui = ui
+        self.onClick = onClick
         panel = NotchPanel()
         panel.allowsKey = false
         panel.level = .statusBar + 1
         var hover: (Bool) -> Void = { _ in }
-        let host = FirstClickHostingView(rootView: StatusDotView(store: store, ui: ui, layout: layout, onClick: onClick,
+        var click: () -> Void = {}
+        let host = FirstClickHostingView(rootView: StatusDotView(store: store, ui: ui, layout: layout, onClick: { click() },
                                                                  onHover: { hover($0) }))
         host.onRightClick = onRightClick // right-click (or ⌃-click) opens settings
         panel.contentView = host
@@ -39,6 +45,53 @@ final class StatusDotController {
         watchFullscreen()
         watchHover()
         hover = { [weak self] over in self?.pointerMoved(over: over) }
+        click = { [weak self] in self?.clicked() }
+        store.onChatFinished = { [weak self] key in
+            // After the island had its turn: the focused chat's finish can open it.
+            DispatchQueue.main.async { self?.chatFinished(key) }
+        }
+    }
+
+    /// A click on a finished chat's title opens that chat; else the island as it is.
+    private func clicked() {
+        if let notice = layout.notice {
+            endNotice()
+            store.focusedThreadId = notice.key
+        }
+        onClick()
+    }
+
+    // MARK: Finished chats
+
+    private var noticeTask: Task<Void, Never>?
+    /// How long a finished chat's title stays.
+    static let noticeSeconds = 4.0
+
+    /// Shows the chat's title in the ear for a few seconds. Not while the island is open, select
+    /// mode runs or the dot is hidden, not on a screen without a hardware notch (no ear to hold
+    /// it), and not for the chat that T3 Code shows in front of you.
+    private func chatFinished(_ key: String) {
+        guard Settings.showFinishedChats, layout.realNotch, StatusDotView.effective(store: store, ui: ui) != .hidden,
+              !ui.selecting, let title = store.threads[key]?["title"].string?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !title.isEmpty, !shownInT3(key) else { return }
+        layout.notice = DotLayout.Notice(key: key, title: title)
+        noticeTask?.cancel()
+        noticeTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(Self.noticeSeconds))
+            guard let self, !Task.isCancelled else { return }
+            self.layout.notice = nil
+        }
+    }
+
+    private func endNotice() {
+        noticeTask?.cancel()
+        if layout.notice != nil { layout.notice = nil }
+    }
+
+    /// T3 Code shows this chat, and its window is in view.
+    private func shownInT3(_ key: String) -> Bool {
+        guard store.chatShownInT3 == key, let pid = store.t3App?.processIdentifier else { return false }
+        return T3Visibility.isInView(pid: pid)
     }
 
     // MARK: Tooltip
@@ -196,17 +249,33 @@ final class StatusDotController {
         NSScreen.screens.first ?? NSScreen.main ?? NSScreen.screens[0]
     }
 
+    private var shrinkTask: Task<Void, Never>?
+
     /// The clickable area is the ear: the full notch height, from a little inside the notch
     /// (where the ear covers the notch's round corner) to the ear's outer end.
     private func place() {
         let g = NotchGeometry.forScreen(Self.dotScreen)
         if layout.realNotch != g.hasRealNotch { layout.realNotch = g.hasRealNotch }
         let notch = g.notchRect
-        let width = NotchEarView.panelWidth(marked: StatusDotView.marked(ui), realNotch: g.hasRealNotch)
+        let ear = StatusDotView.earWidth(store: store, ui: ui, layout: layout)
+        // Room for the widest ear: with no dot, the ear's room without its extras, so the dot
+        // grows back into a panel of the right size.
+        let width = NotchEarView.panelWidth(earWidth: max(ear, NotchEarView.earWidth), realNotch: g.hasRealNotch)
         let frame = NSRect(x: notch.maxX - NotchEarView.lead(realNotch: g.hasRealNotch), y: notch.minY,
                            width: width, height: notch.height)
         // Each frame set is a window server round trip: only when the frame changes.
-        if panel.frame != frame { panel.setFrame(frame, display: true) }
+        shrinkTask?.cancel()
+        guard panel.frame != frame else { return }
+        if frame.width < panel.frame.width, frame.origin == panel.frame.origin, frame.height == panel.frame.height {
+            // Narrower only once the ear has shrunk, so the panel's edge does not cut its animation.
+            shrinkTask = Task { [weak self] in
+                try? await Task.sleep(for: .milliseconds(600))
+                guard let self, !Task.isCancelled else { return }
+                self.panel.setFrame(frame, display: true)
+            }
+        } else {
+            panel.setFrame(frame, display: true)
+        }
     }
 
     /// The dot shows now (for `--idle-check`).
@@ -217,7 +286,9 @@ final class StatusDotController {
         withObservationTracking {
             let ignores = StatusDotView.effective(store: store, ui: ui) == .hidden
             if panel.ignoresMouseEvents != ignores { panel.ignoresMouseEvents = ignores }
-            // Room for the mark of waiting selections, only while it shows.
+            // The island opens, select mode starts or the dot hides: the title goes at once.
+            if layout.notice != nil, ignores || ui.selecting { endNotice() }
+            // Room for the count, a title and the mark of waiting selections, only while they show.
             place()
         } onChange: {
             Task { @MainActor [weak self] in self?.observe() }
@@ -245,6 +316,13 @@ final class FirstClickHostingView<Content: View>: NSHostingView<Content> {
 @MainActor
 final class DotLayout {
     var realNotch = true
+
+    /// A chat that finished, shown in the ear for a few seconds.
+    struct Notice: Equatable {
+        let key: String
+        let title: String
+    }
+    var notice: Notice?
 }
 
 private struct StatusDotView: View {
@@ -264,12 +342,18 @@ private struct StatusDotView: View {
     /// Selections wait in the island for the next message.
     static func marked(_ ui: OverlayUIState) -> Bool { ui.mode == .hidden && !ui.clips.isEmpty }
 
+    /// The ear's width right of the notch now.
+    static func earWidth(store: Store, ui: OverlayUIState, layout: DotLayout) -> CGFloat {
+        NotchEarView.width(indicator: effective(store: store, ui: ui), marked: marked(ui), count: store.waitingCount,
+                           notice: layout.notice?.title)
+    }
+
     @State private var hovering = false
 
     var body: some View {
         let _ = IdleCheck.dotBodies &+= 1
-        NotchEarView(indicator: Self.effective(store: store, ui: ui), marked: Self.marked(ui),
-                     realNotch: layout.realNotch, hovering: hovering)
+        NotchEarView(indicator: Self.effective(store: store, ui: ui), marked: Self.marked(ui), count: store.waitingCount,
+                     notice: layout.notice?.title, realNotch: layout.realNotch, hovering: hovering)
             .contentShape(Rectangle())
             .onHover { hovering = $0; onHover($0) }
             .onTapGesture(perform: onClick)
@@ -285,14 +369,22 @@ private struct StatusDotView: View {
 struct NotchEarView: View {
     let indicator: Store.Indicator
     var marked = false
+    /// Chats that wait for you. The ear shows the number from two on.
+    var count = 0
+    /// A finished chat's title, shown in place of the dot.
+    var notice: String?
     var realNotch = true
     var hovering = false
     var animate = true
+    /// Draws the ear at this part of its width, for `--render-notch`'s steps of its growth.
+    var reveal: CGFloat?
 
     /// The ear's width right of the notch, without the selections' mark.
     static let earWidth: CGFloat = 36
     /// Room for the mark of waiting selections, only while it shows.
     static let markWidth: CGFloat = 14
+    /// The widest the ear gets right of the notch. A longer title ends in "…".
+    static let maxWidth: CGFloat = 180
     /// How far the ear reaches into the notch: room for the notch's whole continuous corner.
     static let overlap: CGFloat = 16
     /// The concave curve where the ear meets the top of the screen, as the notch has.
@@ -302,32 +394,110 @@ struct NotchEarView: View {
 
     static func lead(realNotch: Bool) -> CGFloat { realNotch ? overlap : 0 }
 
-    static func panelWidth(marked: Bool, realNotch: Bool) -> CGFloat {
-        lead(realNotch: realNotch) + earWidth + (marked ? markWidth : 0) + (realNotch ? shoulder : 0)
+    static func panelWidth(earWidth: CGFloat, realNotch: Bool) -> CGFloat {
+        lead(realNotch: realNotch) + earWidth + (realNotch ? shoulder : 0)
+    }
+
+    /// The count shows for two or more chats that wait, while the dot says that one does.
+    static func showsCount(_ indicator: Store.Indicator, _ count: Int) -> Bool {
+        count >= 2 && (indicator == .needsYou || indicator == .awaitingInput)
+    }
+
+    /// The ear's width right of the notch for what it shows.
+    static func width(indicator: Store.Indicator, marked: Bool, count: Int, notice: String?) -> CGFloat {
+        guard indicator != .hidden else { return 0 }
+        if let notice { return noticeWidth(notice) }
+        return earWidth + (showsCount(indicator, count) ? countWidth(count) : 0) + (marked ? markWidth : 0)
+    }
+
+    // The count: small, in tabular digits, in the dot's colour, tucked in beside the dot.
+    static let countFont = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .semibold)
+    /// How far the count reaches back into the dot's room, which has air on both sides.
+    static let countTuck: CGFloat = 6
+    /// The air right of the count, as much as the dot has on its left.
+    static let countTrail: CGFloat = 6
+
+    static func countText(_ count: Int) -> String { count > 99 ? "99+" : "\(count)" }
+
+    static func countWidth(_ count: Int) -> CGFloat {
+        textWidth(countText(count), countFont) - countTuck + countTrail
+    }
+
+    // The notice: a check and the title, in the paperclip's white.
+    static let noticeFont = NSFont.systemFont(ofSize: 12, weight: .medium)
+    static let noticeLead: CGFloat = 10
+    static let checkWidth: CGFloat = 11
+    static let checkGap: CGFloat = 5
+    static let noticeTrail: CGFloat = 12
+
+    static func noticeWidth(_ title: String) -> CGFloat {
+        min(maxWidth, noticeLead + checkWidth + checkGap + textWidth(title, noticeFont) + noticeTrail)
+    }
+
+    private static func textWidth(_ text: String, _ font: NSFont) -> CGFloat {
+        ceil((text as NSString).size(withAttributes: [.font: font]).width)
     }
 
     var body: some View {
         let shown = indicator != .hidden
-        let mark = marked && shown
-        let width = shown ? Self.earWidth + (mark ? Self.markWidth : 0) : 0
-        let ear = NotchEar(lead: Self.lead(realNotch: realNotch), width: width,
+        let mark = marked && shown && notice == nil
+        let counted = Self.showsCount(indicator, count) && notice == nil
+        let note = shown ? notice : nil
+        let width = Self.width(indicator: indicator, marked: marked, count: count, notice: note)
+        let ear = NotchEar(lead: Self.lead(realNotch: realNotch), width: width * (reveal ?? 1),
                            radius: Self.radius, shoulder: realNotch ? Self.shoulder : 0)
-        HStack(spacing: 0) {
-            dot(shown).frame(width: Self.earWidth)
-            if mark {
-                Image(systemName: "paperclip")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(.white.opacity(0.7))
-                    .frame(width: Self.markWidth, alignment: .leading)
-                    .offset(x: -6)
-                    .transition(.blurReplace.combined(with: .scale(0.4)))
+        ZStack(alignment: .leading) {
+            // The dot stays in place under a title, so it does not pop in again after.
+            HStack(spacing: 0) {
+                dot(shown).frame(width: Self.earWidth)
+                if counted {
+                    Text(Self.countText(count))
+                        .font(Font(Self.countFont))
+                        .foregroundStyle(StatusDotGlyph.color(indicator))
+                        .contentTransition(.numericText())
+                        .fixedSize()
+                        .frame(width: Self.countWidth(count) + Self.countTuck, alignment: .leading)
+                        .padding(.leading, -Self.countTuck)
+                        .transition(.opacity)
+                }
+                if mark {
+                    Image(systemName: "paperclip")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.7))
+                        .frame(width: Self.markWidth, alignment: .leading)
+                        // Close to the dot, which has air on its right; the count has less.
+                        .offset(x: counted ? -1 : -6)
+                        .transition(.blurReplace.combined(with: .scale(0.4)))
+                }
+            }
+            .opacity(note == nil ? 1 : 0)
+            if let note {
+                HStack(spacing: Self.checkGap) {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(.white.opacity(0.6))
+                        .frame(width: Self.checkWidth)
+                    Text(note)
+                        .font(Font(Self.noticeFont))
+                        .foregroundStyle(.white.opacity(0.9))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+                .padding(.leading, Self.noticeLead)
+                .padding(.trailing, Self.noticeTrail)
+                .frame(width: width, alignment: .leading)
+                .frame(maxHeight: .infinity)
+                .transition(.opacity)
             }
         }
         .animation(Motion.snappy, value: mark)
+        .animation(Motion.snappy, value: counted)
+        .animation(Motion.snappy, value: count)
+        .animation(Motion.snappy, value: note)
         .padding(.leading, Self.lead(realNotch: realNotch))
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
         .background { if realNotch { ear.fill(.black) } }
-        // The dot goes into the notch with the ear, not over the menu bar.
+        // The dot and the text go into the notch with the ear, not over the menu bar.
         .clipShape(ear)
         // Grows after the island has shrunk into the notch, just before the dot pops in.
         .animation(shown ? Motion.snappy.delay(0.16) : Motion.snappy, value: width)
@@ -388,6 +558,11 @@ struct StatusDotGlyph: View {
     let indicator: Store.Indicator
     var animate = true
 
+    /// The state's one colour, for the count beside the dot too.
+    static func color(_ indicator: Store.Indicator) -> Color {
+        StatusDotGlyph(indicator: indicator).spec.color
+    }
+
     private var spec: (symbol: String, color: Color, scale: CGFloat) {
         switch indicator {
         case .hidden, .idle: return ("circle.fill", .gray.opacity(0.6), 0.5)
@@ -432,11 +607,13 @@ enum DotPreview {
 
     /// A menu bar with the hardware notch in its middle and the ear's panel where
     /// `StatusDotController.place` puts it.
-    private static func bar(_ indicator: Store.Indicator, marked: Bool = false, realNotch: Bool = true,
+    private static func bar(_ indicator: Store.Indicator, marked: Bool = false, count: Int = 0, notice: String? = nil,
+                            reveal: CGFloat? = nil, realNotch: Bool = true,
                             barColor: Color = Color(white: 0.16), notchColor: Color = .black,
-                            earWidth: CGFloat? = nil) -> some View {
+                            earWidth: CGFloat? = nil, barWidth: CGFloat = barWidth) -> some View {
         let height = realNotch ? notch.height : 24
         let notchMinX = (barWidth - notch.width) / 2
+        let ear = NotchEarView.width(indicator: indicator, marked: marked, count: count, notice: notice)
         let lead = NotchEarView.lead(realNotch: realNotch)
         return ZStack(alignment: .topLeading) {
             Rectangle().fill(barColor)
@@ -452,10 +629,12 @@ enum DotPreview {
                     NotchEar(lead: lead, width: earWidth, radius: NotchEarView.radius, shoulder: NotchEarView.shoulder)
                         .fill(.black)
                 } else {
-                    NotchEarView(indicator: indicator, marked: marked, realNotch: realNotch, animate: false)
+                    NotchEarView(indicator: indicator, marked: marked, count: count, notice: notice,
+                                 realNotch: realNotch, animate: false, reveal: reveal)
                 }
             }
-            .frame(width: NotchEarView.panelWidth(marked: marked, realNotch: realNotch), height: height)
+            .frame(width: NotchEarView.panelWidth(earWidth: max(ear, earWidth ?? 0, NotchEarView.earWidth),
+                                                  realNotch: realNotch), height: height)
             .offset(x: notchMinX + notch.width - lead)
         }
         .frame(width: barWidth, height: height)
@@ -520,7 +699,48 @@ enum DotPreview {
             ("No hardware notch: running", AnyView(bar(.running, realNotch: false, barColor: light))),
             ("No hardware notch: reply", AnyView(bar(.done, realNotch: false))),
             ("No hardware notch: hidden", AnyView(bar(.hidden, realNotch: false))),
+            ("No hardware notch: 3 wait", AnyView(bar(.needsYou, count: 3, realNotch: false))),
         ]), to: file("notch-no-notch.png"))
+        renderCounts(file)
+        renderNotices(file)
+    }
+
+    /// The count of chats that wait, next to the dot.
+    private static func renderCounts(_ file: (String) -> String) {
+        let light = Color(white: 0.86), grey = Color(white: 0.4)
+        write(sheet([
+            ("One waits: the dot alone", AnyView(bar(.needsYou, count: 1))),
+            ("2 wait", AnyView(bar(.needsYou, count: 2))),
+            ("12 wait", AnyView(bar(.needsYou, count: 12))),
+            ("140 wait", AnyView(bar(.needsYou, count: 140))),
+            ("3 wait, the front one asks", AnyView(bar(.awaitingInput, count: 3))),
+            ("2 wait, selections waiting", AnyView(bar(.needsYou, marked: true, count: 2))),
+            ("Running: no count", AnyView(bar(.running, count: 4))),
+        ]), to: file("notch-count-dark.png"))
+        write(sheet([
+            ("2 wait", AnyView(bar(.needsYou, count: 2, barColor: light))),
+            ("12 wait", AnyView(bar(.needsYou, count: 12, barColor: light))),
+            ("3 wait, the front one asks", AnyView(bar(.awaitingInput, count: 3, barColor: light))),
+            ("12 wait, outline", AnyView(bar(.needsYou, count: 12, barColor: light, notchColor: grey))),
+        ]), to: file("notch-count-light.png"))
+    }
+
+    /// A finished chat's title in the ear, and the ear's growth to hold it.
+    private static func renderNotices(_ file: (String) -> String) {
+        let light = Color(white: 0.86), grey = Color(white: 0.4), wide: CGFloat = 600
+        let short = "Fix the login"
+        let long = "Rewrite the sync layer so that offline edits merge cleanly"
+        write(sheet([
+            ("Short title", AnyView(bar(.done, notice: short, barWidth: wide))),
+            ("Long title, cut", AnyView(bar(.done, notice: long, barWidth: wide))),
+            ("Short title, light bar", AnyView(bar(.done, notice: short, barColor: light, barWidth: wide))),
+            ("Long title, light bar", AnyView(bar(.done, notice: long, barColor: light, barWidth: wide))),
+            ("Long title, outline", AnyView(bar(.done, notice: long, barColor: light, notchColor: grey, barWidth: wide))),
+        ]), to: file("notch-notice.png"))
+        let steps: [CGFloat] = [0.25, 0.5, 0.75, 1]
+        write(sheet([("Dot", AnyView(bar(.done, barColor: light, barWidth: wide)))] + steps.map { f in
+            ("Title at \(Int(f * 100))%", AnyView(bar(.done, notice: long, reveal: f, barColor: light, barWidth: wide)))
+        }), to: file("notch-notice-growth.png"))
     }
 }
 

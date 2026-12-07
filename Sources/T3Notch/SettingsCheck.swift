@@ -17,7 +17,7 @@ enum SettingsCheck {
 
     /// The rows of each tab, as the pointer finds them.
     static let rows: [SettingsTab: [SettingsItem]] = [
-        .general: [.launchAtLogin, .expandOnHover, .statusDot, .dotKey, .welcomeTour, .commandLine],
+        .general: [.launchAtLogin, .expandOnHover, .statusDot, .finishedChats, .dotKey, .welcomeTour, .commandLine],
         .island: [.islandKey, .showWhenFinished, .enterSteers, .syncDraft, .showThinking],
         .select: [.holdSelect, .holdKeys, .selectFreeze, .selectComment, .selectSends, .permissions, .browserExtension],
         .routing: [.routeSelections, .routeKey, .routeEndpoint, .routeModel, .routeRules, .routeReads],
