@@ -2,7 +2,7 @@ import AppKit
 
 /// Checks for the composer's references. Neither connects to T3 or sends anything.
 ///
-/// `T3Notch --composer-menu [at|skill|slash] [--composer-pick] [--composer-shot <png>]` opens the
+/// `T3Notch --composer-menu [at|skill|slash|mention] [--composer-pick] [--composer-shot <png>]` opens the
 /// island on fake chats, types a trigger into the message field, and prints the rows the list
 /// shows. The rows come from the real matching code: chats and projects from the fake store,
 /// skills, commands and models from a fake provider list, files from git in this checkout.
@@ -10,13 +10,16 @@ import AppKit
 /// message the island would send. `--composer-keys` instead presses keys through the app's
 /// event queue (↓, ⌃N, ↑, Esc, then `$re`, Tab, ⌫ twice and ⌘Z twice) and prints the list
 /// and the draft after each.
-/// `--composer-shot` saves a picture of the island (as it draws itself: no glass).
+/// `--composer-shot` saves a picture of the island once the list is at rest (no row has
+/// changed for a moment, so no row is mid-animation), from the screen with `screencapture`,
+/// glass and all. Without Screen Recording it saves the island as it draws itself, without
+/// the glass. `slash` also prints the rows mid-message and with T3's skills option off.
 ///
 /// `T3Notch --composer-payload` prints, and quits: the message command for a draft with one
 /// reference of each kind, and the formats for some hard cases (to compare with T3's code).
 @MainActor
 final class ComposerCheck {
-    enum Kind: String { case at, skill, slash }
+    enum Kind: String { case at, skill, slash, mention }
 
     nonisolated(unsafe) static var kind: Kind?
     static let pick = CommandLine.arguments.contains("--composer-pick")
@@ -79,9 +82,15 @@ final class ComposerCheck {
          "models": [["slug": "claude-opus-5-5", "name": "Opus 5.5"], ["slug": "claude-sonnet-5-5", "name": "Sonnet 5.5"]],
          "slashCommands": [["name": "compact", "description": "Summarize the conversation"],
                            ["name": "review", "description": "Review the current changes"],
+                           ["name": "init", "description": "Write an AGENTS.md for this project"],
+                           ["name": "memory", "description": "Edit what the agent remembers"],
                            ["name": "code-review", "description": "Same name as a skill, so hidden"]],
          "skills": [["name": "code-review", "description": "Review a diff for bugs", "path": "/x", "enabled": true],
-                    ["name": "ui-design", "displayName": "UI design", "description": "Henrik's UI method", "path": "/y", "enabled": true],
+                    ["name": "ui-design", "displayName": "UI design", "description": "A method for interfaces", "path": "/y", "enabled": true],
+                    ["name": "release-notes", "description": "Write the notes for a release", "path": "/r", "enabled": true],
+                    ["name": "swift-check", "shortDescription": "Build and test a Swift package", "path": "/s", "enabled": true],
+                    ["name": "refactor", "description": "Rename and move code safely", "path": "/f", "enabled": true],
+                    ["name": "off", "description": "Turned off", "path": "/o", "enabled": false],
                     ["name": "hidden", "description": "Not yours to call", "path": "/z", "enabled": true, "userInvocable": false]],
          "workspaceSnapshots": []],
         ["instanceId": "codex", "driver": "codex", "displayName": "Codex", "enabled": true, "status": "ready",
@@ -110,21 +119,47 @@ final class ComposerCheck {
         guard panel.panel.firstResponder === field else { Self.log("the message field takes no focus"); return }
         let text = switch kind {
         case .at: "Look at @sto"
-        case .skill: "Use $re"
-        case .slash: "/re"
+        case .skill: "Use $"
+        case .slash: "/"
+        case .mention: #"Read @AGENTS.md and @"docs/My File.md" "#
         }
         field.insertText(text, replacementRange: field.selectedRange())
         Self.log("typed \(text)")
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in self?.report() }
+        if kind == .mention { mentionChips(field); return }
+        atRest { [weak self] in self?.report() }
     }
 
-    private func report() {
+    /// Calls `then` once the list is open and its rows have not changed for longer than their
+    /// animation (`Motion.content`), so a picture shows no row mid-transition.
+    private func atRest(_ then: @escaping () -> Void) {
         let menu = panel.ui.composer
+        let start = Date()
+        func poll(_ last: [String], _ since: Date) {
+            let now = menu.isOpen ? menu.items.map(\.id) : []
+            let changed = now != last
+            let still = changed ? 0 : Date().timeIntervalSince(since)
+            if (!now.isEmpty && still > 0.8) || Date().timeIntervalSince(start) > 8 {
+                Self.log("at rest after \(String(format: "%.1f", Date().timeIntervalSince(start))) s")
+                then()
+                return
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { poll(now, changed ? Date() : since) }
+        }
+        poll([], start)
+    }
+
+    private func printRows(_ menu: ComposerMenu) {
         Self.log("list open: \(menu.isOpen), \(menu.items.count) rows")
         for (i, item) in menu.items.enumerated() {
             Self.log("  \(i == menu.picker.index ? ">" : " ") \(item.kind) \(item.label) | \(item.detail ?? "") | \(item.insert)")
         }
+    }
+
+    private func report() {
+        let menu = panel.ui.composer
+        printRows(menu)
         if let shot = Self.shot { save(to: shot) }
+        if kind == .slash, !Self.keys, !Self.pick { slashVariants(); return }
         if Self.keys { pressKeys(); return }
         guard Self.pick else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
@@ -176,14 +211,59 @@ final class ComposerCheck {
         NSApp.postEvent(event, atStart: false)
     }
 
-    /// The island as it draws itself, without the screen: no screen recording needed.
+    /// T3's older `@path` mentions in the field: they show as file chips, and no list opens.
+    private func mentionChips(_ field: NSTextView) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
+            guard let self else { return }
+            var chips = 0
+            field.textStorage?.enumerateAttribute(.attachment, in: NSRange(location: 0, length: field.textStorage?.length ?? 0)) { value, _, _ in
+                if value is ReferenceAttachment { chips += 1 }
+            }
+            Self.log("chips in the field: \(chips), list open: \(self.panel.ui.composer.isOpen), draft: \(self.panel.ui.draft)")
+            if let shot = Self.shot { self.save(to: shot) }
+        }
+    }
+
+    /// The `/` list mid-message (skills only), then with T3's skills option off (commands only).
+    private func slashVariants() {
+        let menu = panel.ui.composer
+        guard let field = panel.panel.firstResponder as? NSTextView else { return }
+        field.insertText("Use /", replacementRange: NSRange(location: 0, length: (field.string as NSString).length))
+        Self.log("typed Use / (mid-message)")
+        atRest { [weak self] in
+            guard let self else { return }
+            self.printRows(menu)
+            self.panel.composerCandidates.showSkillsInSlashMenu = { false }
+            field.insertText("/", replacementRange: NSRange(location: 0, length: (field.string as NSString).length))
+            Self.log("typed / with T3's skills option off")
+            self.atRest {
+                self.printRows(menu)
+                Self.log("typed Use / with the option off")
+                field.insertText("Use /", replacementRange: NSRange(location: 0, length: (field.string as NSString).length))
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { Self.log("list open: \(menu.isOpen), \(menu.items.count) rows") }
+            }
+        }
+    }
+
+    /// The island's window from the screen, glass and all. Without Screen Recording, the
+    /// island as it draws itself.
     private func save(to path: String) {
+        let capture = Process()
+        capture.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+        capture.arguments = ["-x", "-o", "-l", String(panel.panel.windowNumber), path]
+        if (try? capture.run()) != nil {
+            capture.waitUntilExit()
+            if capture.terminationStatus == 0, let image = NSImage(contentsOfFile: path), image.isValid {
+                Self.log("saved \(path) (screen)")
+                return
+            }
+        }
         guard let view = panel.panel.contentView, let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
         view.cacheDisplay(in: view.bounds, to: rep)
         guard let png = rep.representation(using: .png, properties: [:]) else { return }
         do {
             try png.write(to: URL(fileURLWithPath: path))
-            Self.log("saved \(path)")
+            Self.log("saved \(path) (drawn, no glass)")
         } catch {
             Self.log("could not save \(path): \(error.localizedDescription)")
         }
@@ -226,6 +306,12 @@ final class ComposerCheck {
             log("contextId thread \(id) -> \(ComposerSyntax.contextId(kind: "thread", id: id))")
         }
         log("label -> \(ComposerSyntax.contextLabel("  a [b]\\c\r\nd  ", kind: "thread"))")
+        // T3's older `@path` mentions, from its own tests, and what it leaves as text.
+        for text in ["Inspect @AGENTS.md please", #"Inspect @"My File.md" please"#, #"Inspect @"docs/My \"File\".md" please"#,
+                     "Use @angular/core here", "Add @Component(x) here", "Mail me@example.com now", "Path @src/a.ts end", "Ends @AGENTS.md"] {
+            let chips = ComposerSyntax.tokens(in: text, vocabulary: vocabulary).map { "\($0.kind) \"\($0.label)\"" }
+            log("mention \(text) -> \(chips.isEmpty ? "text" : chips.joined(separator: ", "))")
+        }
         for (text, caret) in [("hi @sto", 7), ("$5 off", 2), ("$code", 5), ("/src/a", 6), ("x /re", 5), ("a@b", 3)] {
             log("trigger \"\(text)\"@\(caret) -> \(String(describing: ComposerSyntax.trigger(in: text, caret: caret)))")
         }
