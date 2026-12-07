@@ -227,6 +227,10 @@ turn, `--route-ab-start warm` to swap), `--route-gap S`, `--route-side N`, `--ro
 (made-up chats up to N) and `--route-cases "a|b"`. The provider's time varies by hundreds of ms from minute to
 minute, so compare settings in one run (as `--route-ab` does), not in runs one after the other.
 
+To score routing on your own past selections, run `python3 -I scripts/route-eval/generate.py`, then
+`scripts/route-eval/run.sh`; it prints the difference to the previous run. The cases are private and live
+in `~/.local/share/t3-notch/route-eval/`, never in the repo (see `scripts/route-eval/README.md`).
+
 `T3Notch --store-route-key` saves the key it reads on stdin to the app's Keychain entry and quits, so a key
 can go to a Mac over ssh without showing it. Run it from the installed app's binary, so the Keychain entry
 trusts that app. `--has-route-key` says if one is saved.

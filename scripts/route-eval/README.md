@@ -1,0 +1,140 @@
+# Routing eval from your own chats
+
+`scripts/route-check` checks routing with fake chats. This eval checks it with real ones: your own
+messages in T3 Code that carried a screen selection into a known chat. That chat is the right answer.
+
+## Commands
+
+Write the privacy rules once (see *Dropped: privacy*), then make the cases (reads T3's data,
+sends nothing):
+
+```sh
+python3 -I scripts/route-eval/generate.py
+```
+
+Run them once and score the run (paid calls, about $0.0002 each):
+
+```sh
+T3NOTCH_ROUTE_KEY=... scripts/route-eval/run.sh
+```
+
+Without `T3NOTCH_ROUTE_KEY`, the key comes from the Keychain, as for `--route-check`. Extra arguments
+go to the runner, for example `--route-model <id>`, `--route-detail low`, or
+`-routeSendsMessages YES` to send each chat's last message. Each run prints the difference to the
+run before it, so you can see what a prompt, limit or model change did.
+
+## Where the files are
+
+Everything private is outside the repository, in `~/.local/share/t3-notch/route-eval/` (mode 700,
+files 600; set `T3NOTCH_ROUTE_EVAL_DIR` to move it):
+
+- `rules.json`: what counts as your employer's work (you write it; it is private).
+- `cases.json`: the cases, in the `--route-check` format, with a chat list per case.
+- `shots/`: the pictures, at most 768 px on the longest side, as the app sends them.
+- `summary.json`: how many messages there were, and how many were dropped or skipped, by rule.
+- `results/<time>.json`, `.log`, `.meta`: each run's records (`--route-out`), its output, and the
+  commit, the cases' hash and the arguments.
+
+Never copy a case, a picture, a chat title or a comment into the repository, a commit or an issue.
+
+## How a case is made
+
+`generate.py` opens T3's database (`~/.t3/userdata/statev2.sqlite`) read-only and finds your
+messages with a picture:
+
+| Source | How it is told apart | What it knows |
+| --- | --- | --- |
+| `notch` | `selection-1.png` and an `element` record per selection | app, window, page address, comment |
+| `notch-old` | `selection-1-window.png` and a `<selected-ui>` block (to 2026-11-26) | app, window, page address; the close-up is the picture |
+| `notch-bare` | `selection-1.png` with no record | comment only |
+| `snapshot` | a picture whose source is T3's `snap-shot` | app and window; the message is the comment |
+| `paste` | any other picture | the message is the comment |
+
+The comment of a `notch` case is the quoted text after the first selection's chips; T3 Notch writes
+it there. The rest of the message was typed later, so routing never saw it. T3's stand-in text for a
+message that is only pictures ("[User attached one or more files without additional text. ...]") is
+not a comment.
+
+The chat list is rebuilt as it was just before the message: the top-level chats that existed then
+and were not archived or deleted yet, with their project and branch, the time of their last
+activity then (your messages and the agent's runs), and "Working" when a run was going on. The time
+it was last opened is taken as the time of your last message in it then; T3 keeps no history of
+opens. The list holds the last opened chat and the 29 most recent others, as the app's does.
+
+Each message makes a `move` case: one of the five most recent other chats is marked LAST OPENED (a
+seeded draw), so routing must move the selection to be right. About a third of the messages also
+make a `stay` case, where the right chat is the last opened one. Option keys are shuffled per case.
+
+Tags: `move` or `stay`; `comment` or `no-comment`; `chats<=10`, `chats11-20` or `chats21-30`;
+`same-project` or `other-project` (the right chat and the last opened one; `self` in a stay case);
+`src:<source>`; `app` or `no-app`; `renamed-title` when the right chat's title was renamed (it may
+have changed after the message).
+
+### Skipped: the list cannot be rebuilt honestly
+
+- The message started its chat: the chat did not exist to route to, and its title came from it.
+- A chat that existed then was deleted later and was less than 24 hours old: T3 keeps nothing of a
+  deleted chat but its title, so its place in the list is unknown.
+- The right chat is not among the 30 chats the app would send.
+
+### Dropped: privacy
+
+Only your personal projects give cases. What counts as your employer's work is private, so it is in
+`rules.json`, not here. Each value is a regular expression, case ignored:
+
+```json
+{
+  "workRoot": "folders of work projects",
+  "workTitle": "titles of work projects",
+  "workRemote": "git remotes of work repositories",
+  "workWords": "words in an app, window, page host or comment that mean work",
+  "unsureRoot": "project folders that cannot be told apart",
+  "testsOnWork": "folders of personal tools that are tried out on work apps"
+}
+```
+
+`workRoot` or `workRemote` is required. A case is dropped when:
+
+- its chat's project is work, by folder, title or git remote (a work repository can sit outside the
+  work folder);
+- its project cannot be told apart (no project, temporary folders, or `unsureRoot`);
+- its project is a personal tool tried out on work apps (`testsOnWork`), whose pictures often show them;
+- its app, window title, page host or comment has a `workWords` match;
+- its picture's app or page is a password manager, a bank, mail or a messaging app.
+
+Work chats stay in the lists as distractors, as the app sends their titles in normal use, but their
+last messages are never written.
+
+## Scoring
+
+`score.py` scores the early call alone and the app's flow (the early call, then the call with the
+comment when the early one was below 0.9):
+
+- **right**: the selection lands in the right chat;
+- **wrong**: it moved to another wrong chat;
+- **left alone**: it stayed on the last opened chat, but another was right;
+- **moved off**: it moved although the last opened chat was right.
+
+It also prints the outcome by tag, the top probabilities, what a 0.3 suggestion limit would do, a sweep
+of the move limit, and the time per call.
+
+## Limits
+
+- The picture of a current `notch` case is the selection with what is around it, as it was sent to
+  the chat. Routing gets the selection alone, so these cases may be a little easier than in the app.
+- Titles and branches are today's. Times opened are guessed from your messages.
+- Pasted pictures have no app, so only their project and comment are checked before they are sent.
+
+## First run (2026-12-07, `google/gemini-decision-1`, limit 0.6)
+
+449 messages with a picture; 105 gave 144 cases (104 move, 40 stay). 250 calls, about $0.00025 each.
+
+| | n | right | wrong | left alone | moved off |
+| --- | --- | --- | --- | --- | --- |
+| App flow, all | 144 | 73 | 12 | 56 | 3 |
+| App flow, move | 104 | 36 | 12 | 56 | 0 |
+| App flow, stay | 40 | 37 | 0 | 0 | 3 |
+| Early call only, move | 104 | 31 | 9 | 64 | 0 |
+
+Most misses are left alone: the router stays on the last opened chat. The early call took a median
+559 ms (p90 896 ms), the call with the comment a median 297 ms.

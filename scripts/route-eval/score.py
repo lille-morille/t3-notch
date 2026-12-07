@@ -1,0 +1,191 @@
+#!/usr/bin/env python3
+"""Scores one routing eval run (`--route-out` records) and compares it with an earlier run.
+
+    python3 scripts/route-eval/score.py CASES.json RESULTS.json [--previous OLD.json]
+
+It prints counts, tags and keys only, never a chat title or a comment.
+
+Outcomes, for the answer after the app's flow (the early call, then the call with the comment when
+the early one was not sure) and for the early call alone:
+- right: the selection lands in the right chat (moved there, or stayed when the last opened was right);
+- wrong: it moved to a chat that is not the right one;
+- left alone: it stayed on the last opened chat, but another chat was right;
+- moved off: it moved although the last opened chat was right (a wrong move in a `stay` case).
+"""
+
+import argparse
+import json
+import statistics
+from collections import Counter, defaultdict
+
+THRESHOLD = 0.6     # Routing.threshold
+SUGGEST = 0.3       # a suggestion limit to judge
+SURE = 0.9          # Routing.sureAt
+
+
+def answer(stage):
+    """(pick, p of pick, {key: p}) of a stage, or None when it failed."""
+    if not stage or stage.get("error") or not stage.get("top"):
+        return None
+    probs = {k: float(p) for k, p in stage["top"]}
+    return stage["pick"], probs.get(stage["pick"], 0.0), probs
+
+
+def outcome(ans, expect, last, threshold=THRESHOLD):
+    if ans is None:
+        return "failed"
+    pick, p, _ = ans
+    moved = pick != last and p >= threshold
+    landed = pick if moved else last
+    if landed == expect:
+        return "right"
+    if not moved:
+        return "left alone"
+    return "moved off" if expect == last else "wrong"
+
+
+def final_stage(rec, has_comment=True):
+    """The stage the app would act on: the comment call when it answered, else the early one.
+    A comment call is ignored when the case has no comment now (made again since the run)."""
+    by = {s["stage"]: s for s in rec["stages"]}
+    if has_comment and answer(by.get("comment")):
+        return by["comment"]
+    return by.get("early")
+
+
+KINDS = ["right", "wrong", "left alone", "moved off", "failed"]
+
+
+def table(rows, title):
+    print(f"\n{title}")
+    print(f"  {'group':<22}{'n':>5}" + "".join(f"{k:>12}" for k in KINDS) + f"{'right %':>10}")
+    for group, counts in rows:
+        n = sum(counts.values())
+        pct = 100 * counts["right"] / n if n else 0
+        print(f"  {group:<22}{n:>5}" + "".join(f"{counts[k]:>12}" for k in KINDS) + f"{pct:>9.0f}%")
+
+
+def score(records, cases):
+    """Outcome per case name, early and final."""
+    out = {}
+    for r in records:
+        by = {s["stage"]: s for s in r["stages"]}
+        out[r["name"]] = {
+            "early": outcome(answer(by.get("early")), r["expect"], r["lastOpened"]),
+            "final": outcome(answer(final_stage(r, has_comment(cases, r))), r["expect"], r["lastOpened"]),
+        }
+    return out
+
+
+def has_comment(cases, r):
+    c = cases.get(r["name"])
+    return bool((c or {}).get("comment")) if c else r.get("hasComment", True)
+
+
+def pct(n, d):
+    return f"{n}/{d} ({100 * n / d:.0f}%)" if d else f"{n}/0"
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("cases")
+    ap.add_argument("results")
+    ap.add_argument("--previous")
+    args = ap.parse_args()
+    cases = {c["name"]: c for c in json.load(open(args.cases))["cases"]}
+    records = json.load(open(args.results))
+    # Tags come from the cases as they are now, so a fixed tag counts in an old run too.
+    for r in records:
+        if r["name"] in cases:
+            r["tags"] = cases[r["name"]]["tags"]
+    scored = score(records, cases)
+
+    # Outcomes, overall and by tag.
+    for which, label in (("early", "Early call only (no comment)"), ("final", "App flow (early, then with the comment when not sure)")):
+        overall = Counter(scored[r["name"]][which] for r in records)
+        by_tag = defaultdict(Counter)
+        for r in records:
+            for t in r["tags"]:
+                by_tag[t][scored[r["name"]][which]] += 1
+        order = ["move", "stay", "comment", "no-comment", "same-project", "other-project", "app", "no-app",
+                 "chats<=10", "chats11-20", "chats21-30", "renamed-title"]
+        order += sorted(t for t in by_tag if t not in order)
+        table([("all", overall)] + [(t, by_tag[t]) for t in order if t in by_tag], label)
+
+    # How sure the model was, for the final answer.
+    finals = [(r, answer(final_stage(r, has_comment(cases, r)))) for r in records]
+    finals = [(r, a) for r, a in finals if a]
+    print("\nTop probability of the final answer (count, by whether the top guess was the right chat)")
+    bins = [0, 0.3, 0.45, 0.6, 0.75, 0.9, 1.01]
+    print(f"  {'p of top':<12}{'top right':>10}{'top wrong':>10}")
+    for lo, hi in zip(bins, bins[1:]):
+        good = sum(1 for r, a in finals if lo <= a[1] < hi and a[0] == r["expect"])
+        bad = sum(1 for r, a in finals if lo <= a[1] < hi and a[0] != r["expect"])
+        print(f"  {lo:.2f}-{min(hi, 1):.2f}   {good:>10}{bad:>10}")
+
+    # The 0.6 limit and a 0.3 suggestion limit.
+    missed = [(r, a) for r, a in finals if scored[r["name"]]["final"] in ("wrong", "left alone")]
+    near = [(r, a) for r, a in missed if a[0] == r["expect"] and SUGGEST <= a[1] < THRESHOLD]
+    print(f"\nMove limit {THRESHOLD} and suggestion limit {SUGGEST}")
+    print(f"  wrong or left alone, with the right chat as top guess between {SUGGEST} and {THRESHOLD}: {pct(len(near), len(missed))}")
+    right_p = defaultdict(int)
+    for r, a in missed:
+        p = a[2].get(r["expect"])
+        right_p["right chat not in the top 5" if p is None else ("right chat p >= 0.3" if p >= SUGGEST else "right chat p < 0.3")] += 1
+    for k, v in sorted(right_p.items()):
+        print(f"    {k}: {v}")
+    suggestions = [(r, a) for r, a in finals if a[0] != r["lastOpened"] and SUGGEST <= a[1] < THRESHOLD]
+    bad = [(r, a) for r, a in suggestions if a[0] != r["expect"]]
+    print(f"  a suggestion (top guess not the last opened chat, p in [{SUGGEST}, {THRESHOLD})) would show in {pct(len(suggestions), len(finals))} cases;"
+          f" it would point at a wrong chat in {pct(len(bad), len(suggestions))}")
+    stay_bad = sum(1 for r, a in bad if "stay" in r["tags"])
+    print(f"    of those wrong suggestions, {stay_bad} are in stay cases (the last opened chat was right)")
+
+    # The move limit, swept over the final answers.
+    print("\nMove limit sweep (final answers)")
+    print(f"  {'limit':<8}" + "".join(f"{k:>12}" for k in KINDS[:4]))
+    for th in (0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9):
+        c = Counter(outcome(a, r["expect"], r["lastOpened"], th) for r, a in finals)
+        print(f"  {th:<8}" + "".join(f"{c[k]:>12}" for k in KINDS[:4]))
+
+    # Calls and time.
+    calls = [s for r in records for s in r["stages"] if s.get("ms") is not None]
+    failures = [s for r in records for s in r["stages"] if s.get("error")]
+    ms_ = sorted(s["ms"] for s in calls)
+    early_ms = sorted(s["ms"] for r in records for s in r["stages"] if s["stage"] == "early" and s.get("ms"))
+    comment_ms = sorted(s["ms"] for r in records for s in r["stages"] if s["stage"] == "comment" and s.get("ms"))
+    second = sum(1 for r in records if any(s["stage"] == "comment" for s in r["stages"]))
+    stale = sum(1 for r in records if not has_comment(cases, r) and any(s["stage"] == "comment" for s in r["stages"]))
+
+    def q(v, f):
+        return v[min(len(v) - 1, int(f * len(v)))] if v else 0
+
+    print(f"\nCalls: {len(calls)} answered, {len(failures)} failed; {second} cases made the second call (with the comment)")
+    if stale:
+        print(f"  {stale} of those second calls are ignored: the case has no comment now")
+    for name, v in (("all calls", ms_), ("early", early_ms), ("comment", comment_ms)):
+        if v:
+            print(f"  {name:<10} median {statistics.median(v):.0f} ms, p90 {q(v, 0.9):.0f} ms, worst {v[-1]:.0f} ms, best {v[0]:.0f} ms")
+    if failures:
+        print("  failures: " + ", ".join(f"{k} x{n}" for k, n in Counter(s["error"][:40] for s in failures).items()))
+
+    # Compared with the previous run.
+    if args.previous:
+        old = score(json.load(open(args.previous)), cases)
+        common = [n for n in scored if n in old]
+        print(f"\nCompared with {args.previous} ({len(common)} cases in both, {len(scored) - len(common)} new, "
+              f"{len(old) - len(common)} gone)")
+        for which in ("early", "final"):
+            now_c = Counter(scored[n][which] for n in common)
+            was_c = Counter(old[n][which] for n in common)
+            print(f"  {which:<6}" + "  ".join(f"{k} {was_c[k]} -> {now_c[k]}" for k in KINDS if was_c[k] or now_c[k]))
+            flips = Counter((old[n][which], scored[n][which]) for n in common if old[n][which] != scored[n][which])
+            for (a, b), n in flips.most_common():
+                print(f"         {a} -> {b}: {n}")
+    missing = [n for n in cases if n not in scored]
+    if missing:
+        print(f"\n{len(missing)} cases have no record (the run stopped early?)")
+
+
+if __name__ == "__main__":
+    main()
