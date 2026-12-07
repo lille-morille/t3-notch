@@ -42,6 +42,13 @@ The keys being pressed show in the bottom-right corner. [Watch the full-quality 
   answer field. ⏎ goes to the next question once this one has an answer, and sends on the last one. Picking
   the answer to a single choice goes on by itself. A long question scrolls inside the card. Answers you have
   not sent stay, also after a restart.
+- **Mention anything, as in T3.** Type `@` for a file, a project, a chat, a machine or a model, `$` for a
+  skill, and `/` (at the start of the message) for the provider's commands. A list opens beside the caret and
+  filters as you type. ↓ ↑ (or ⌃J ⌃K, ⌃N ⌃P) move, ⏎ or Tab takes the item, ⎋ closes only the list. The item
+  becomes a chip that ⌫ deletes as one unit. The message carries T3's own text for each reference, and a chat
+  or a machine also goes as T3's context record, so the agent sees what T3 would send. The list shows the
+  destination chat's own files, skills and commands, and changes when you pick another chat. Chips stay in
+  the saved draft and in the draft shared with T3.
 - **Nothing is lost.** Each chat keeps its own draft and selections, also after a restart. A click outside the
   island or a switch to another app closes it and keeps the draft; the pin in the header keeps it open. A
   paperclip beside the dot shows that selections wait in the island. A message that could not be sent comes
@@ -151,6 +158,9 @@ Releases are built by CI; see [RELEASING.md](RELEASING.md).
 | ⏎ | Send, steering the running turn (or queue after it, if set so in settings). Accepts a pending approval when the input is empty. On a question: the next question, or send the answers on the last |
 | ⌘⏎ | Send the other way: queue after the running turn (or steer). Accepts an approval for the session when one is showing, or sends a question's answers |
 | ↓ ↑, ⌃J ⌃K | On a question: move between its options |
+| `@` `$` `/` | Open the mention list: files, projects, chats, machines and models; skills; commands |
+| ↓ ↑, ⌃J ⌃K, ⌃N ⌃P | In the mention list: move. ⏎ or Tab takes the item, ⎋ closes only the list |
+| ⌫ after a chip | Delete the whole reference |
 | Space | On a question: pick the highlighted option |
 | Tab, ⇧Tab | On a question: the answer field, the next question, back |
 | ⎋ | Back one step, then close. It never declines |
@@ -414,6 +424,15 @@ text. The island cannot read the picture itself (it lives in T3's window), so:
   field. This works only while the island's draft is T3's draft as it is, without the island's own
   selections. Else nothing is sent: send from T3, or remove the picture's chip in the island to send the text.
 - T3's button sends as a click on it does, so ⌘⏎ does not change steer or queue for this message.
+
+A reference is plain text in the draft, in T3's format: `[name](path)` for a file or project, `$skill`,
+`/command`, `model:instance/slug`, and `[label](t3-context://v1/thread/…)` for a chat or a machine. So it
+goes to T3 and comes back without loss, and the island shows it as a chip again. A chat or a machine
+reference also needs T3's context record; the island builds it from the text when it sends.
+
+Files come from T3's server when the island's token may search them. Today it may not (the server asks for
+the `filesystem:read` scope), so the island lists the files of a local project with `git ls-files`. A
+project on a linked machine then shows no files.
 
 ## Troubleshooting
 

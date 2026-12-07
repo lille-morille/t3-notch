@@ -93,6 +93,17 @@ dev copy (`pkill -f "/T3 Notch Dev.app/Contents/MacOS/"`) and start the release
   field reads a chip as "name\nsize" lines) and each attachment (`T3Attachment`) at its place. T3's
   attachments show as `Clip`s with `t3` set and no picture data. While T3's field holds one, the island never
   writes the field, and ⏎ presses T3's send button (`submit`) in place of a send from the island.
+  Its "Preview" buttons inside the field are references T3 drew as chips; they come back as held
+  attachments too.
+- `Sources/T3Notch/ComposerSyntax.swift`: T3's composer text. The `@` `$` `/` trigger at the caret, the
+  text for each reference (a port of T3's `fileLink`, context link, context id and label functions), and
+  `tokens(in:)`, which finds the references in a draft. Keep it equal to T3's code: the port was checked
+  against T3's TypeScript on odd paths and ids, so check it again after a change.
+- `Sources/T3Notch/ComposerMenu.swift`: the mention list. `ComposerMenu` is its state (trigger, items,
+  highlight, `replace`), `ComposerCandidates` finds the items for the destination chat in T3's order
+  (chats, machines, models, projects, files; skills; commands), and `ComposerMenuView` draws it with the
+  chat list's rows. `DraftField` shows each reference as a `ReferenceAttachment` chip while the draft keeps
+  T3's text; `Store.contextRecords` builds T3's context records from that text at send time.
 - `Sources/T3Notch/BuildInfo.swift`: the T3 version and commit the client was last fixed against.
 
 ## The T3 protocol in use
@@ -290,6 +301,19 @@ T3 it can come late, for example after a switch to the chat), and the chat stops
 went. The card must take the keys when its item comes, and keep its answers until the chat stops waiting. Unsent answers go to
 `$TMPDIR/t3notch-question-check/answers.json`, so a relaunch with the same kind shows them again; delete the
 folder to start clean. Quit the copy after each check. The fake chat has two quiet chats beside it, so the chat lists have rows.
+
+## Checking the composer
+
+`T3Notch --composer-menu [at|skill|slash]` (from `.build/release/`) opens the island on a fake store with
+the message field focused and the mention list open on fake chats, projects, skills and commands. It never
+connects to T3 and sends nothing. Add `--composer-pick` to take the highlighted item, `--composer-keys` to
+post a key sequence (↓, ⌃N, ↑, ⎋, Tab, ⌫, ⌘Z) and print the draft after each key, and `--composer-shot
+<png>` to save the island's view (it draws no glass, so use `screencapture` to see the real look).
+`--composer-payload` prints a draft with every kind of reference, the chips the field finds, and the command
+that a send would dispatch, with its context records; then it exits. Quit the copy after each check.
+
+The island's token lacks `filesystem:read`, so `projects.searchEntries` fails for it. `ComposerCandidates`
+remembers that for each environment and lists a local project's files with `git ls-files` instead.
 
 ## Recording the demo
 
