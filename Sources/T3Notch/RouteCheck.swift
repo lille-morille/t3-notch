@@ -23,6 +23,8 @@ import AppKit
 ///  "cases": [{"name": "…", "image": "shot.png", "comment": "…", "app": "Safari",
 ///             "window": "…", "host": "localhost:3000", "lastOpened": "a", "expect": "b"}]}
 /// ```
+/// A case may carry its own `"chats"` (they replace the file's) and `"tags"`. `--route-out <file.json>`
+/// writes one record per case run (`RouteRecord`), for `scripts/route-eval`.
 /// Image paths are relative to the file. The case's last opened chat counts as opened a minute ago. Each case runs as the app runs it: one call without the
 /// comment, and a second with it when the first was not sure and there is a comment.
 enum RouteCheck {
@@ -60,6 +62,7 @@ enum RouteCheck {
         options.quality = value("--route-quality").flatMap(Double.init) ?? Routing.jpegQuality
         options.pad = value("--route-pad").flatMap(Int.init) ?? 0
         options.only = value("--route-cases").map { Set($0.split(separator: "|").map(String.init)) }
+        options.out = value("--route-out").map(URL.init(fileURLWithPath:))
         let run = options
         Task.detached {
             let code = await Self.run(file: file, run)
@@ -81,9 +84,11 @@ enum RouteCheck {
         var app: String?, window: String?, host: String?
         var lastOpened: String
         var expect: String
+        var chats: [Chat]?
+        var tags: [String]?
     }
 
-    struct File: Decodable { var rules: String?; var chats: [Chat]; var cases: [Case] }
+    struct File: Decodable { var rules: String?; var chats: [Chat]?; var cases: [Case] }
 
     struct Options: Sendable {
         var repeats = 1
@@ -94,6 +99,8 @@ enum RouteCheck {
         var quality = Routing.jpegQuality
         var pad = 0
         var only: Set<String>?
+        /// `--route-out`: one record per case (`RouteRecord`), for `scripts/route-eval`.
+        var out: URL?
     }
 
     /// A new session like `DecisionClient.session`, with no open connection.
@@ -127,18 +134,22 @@ enum RouteCheck {
             client.rules = text
         }
         let now = Date()
-        var specChats = spec.chats
+        func routeChats(_ list: [Chat]) -> [RouteChat] {
+            list.map { c in
+                RouteChat(key: c.key, title: c.title, project: c.project, branch: c.branch,
+                          openedAt: c.openedMinutesAgo.map { now.addingTimeInterval(-$0 * 60) },
+                          activityAt: c.activeMinutesAgo.map { now.addingTimeInterval(-$0 * 60) },
+                          status: c.status, lastMessage: Routing.sendsMessages ? c.lastMessage : nil)
+            }
+        }
+        var specChats = spec.chats ?? []
         for n in specChats.count..<max(o.pad, specChats.count) {
             specChats.append(Chat(key: "pad\(n)", title: "Older chat \(n): tidy up module \(n)",
                                   project: "misc-\(n % 4)", branch: "chore/tidy-\(n)",
                                   openedMinutesAgo: Double(2000 + n * 90), activeMinutesAgo: Double(1900 + n * 90)))
         }
-        let chats = specChats.map { c in
-            RouteChat(key: c.key, title: c.title, project: c.project, branch: c.branch,
-                      openedAt: c.openedMinutesAgo.map { now.addingTimeInterval(-$0 * 60) },
-                      activityAt: c.activeMinutesAgo.map { now.addingTimeInterval(-$0 * 60) },
-                      status: c.status, lastMessage: Routing.sendsMessages ? c.lastMessage : nil)
-        }
+        let chats = routeChats(specChats)
+        var records: [RouteRecord] = []
         print("model \(client.model) at \(client.endpoint), \(chats.count) chats, threshold \(Routing.threshold)"
               + (detail.map { ", detail \($0)" } ?? "")
               + ", picture \(Int(o.side)) px q\(o.quality)" + (o.cold ? ", cold" : "") + (o.warm ? ", warm-up" : "")
@@ -172,13 +183,15 @@ enum RouteCheck {
                     jpegs.append((ContinuousClock.now - t).seconds)
                 }
                 // The last opened chat was opened last: a minute ago, unless it says less.
-                let chats = chats.map { chat -> RouteChat in
+                let chats = (c.chats.map(routeChats) ?? chats).map { chat -> RouteChat in
                     guard chat.key == c.lastOpened else { return chat }
                     var chat = chat
                     chat.openedAt = max(chat.openedAt ?? .distantPast, now.addingTimeInterval(-60))
                     return chat
                 }
                 let started = ContinuousClock.now
+                var rec = RouteRecord(name: c.name, tags: c.tags ?? [], expect: c.expect, lastOpened: c.lastOpened,
+                                      chats: chats.count)
                 var stages: [String] = []
                 var final: RouteAnswer?
                 switch await client.outcome(selection, chats: chats, lastOpened: c.lastOpened, now: now) {
@@ -189,8 +202,10 @@ enum RouteCheck {
                     firsts.append(a.timing)
                     firstTotals.append(a.seconds)
                     abTotals[warmThis, default: []].append(a.seconds)
+                    rec.add(a, "early")
                 case .failure(let f):
                     stages.append("early failed: \(f)")
+                    rec.add(f, "early")
                 }
                 let comment = c.comment?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                 if !comment.isEmpty, final?.isSure != true {
@@ -202,8 +217,10 @@ enum RouteCheck {
                         stages.append(describe(a, "comment"))
                         record(a, &times, &costs, &tokens)
                         seconds.append(a.timing)
+                        rec.add(a, "comment")
                     case .failure(let f):
                         stages.append("comment failed: \(f)")
+                        rec.add(f, "comment")
                     }
                 }
                 let total = (ContinuousClock.now - started).seconds
@@ -216,8 +233,12 @@ enum RouteCheck {
                 else { wrong += 1; verdict = "WRONG (moved to \(landed), expected \(c.expect))" }
                 print(String(format: "%-28@ %@  total %4.0f ms  %@", c.name as NSString, verdict, total * 1000,
                              stages.joined(separator: "; ")))
+                rec.finish(hasComment: !comment.isEmpty, destination: to, landed: final == nil ? nil : landed,
+                           expect: c.expect, ms: total * 1000)
+                records.append(rec)
             }
         }
+        if let out = o.out { RouteRecord.write(records, to: out) }
         let sorted = times.sorted()
         let median = sorted.isEmpty ? 0 : sorted[sorted.count / 2]
         print("---")
