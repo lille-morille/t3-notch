@@ -257,3 +257,30 @@ hours before. The right chat's latest message, two minutes old, asked to open th
 markdown link, which T3's search does not see by port. With `linked`, and a fresh link outweighing the last
 selection, the replay picks the right chat (0.71, then 0.68 with the comment), twice in a row.
 
+## Speed: a guess at once, and no call when the evidence is sure (2026-12-07)
+
+The card shows a first guess from the evidence that needs no search, the moment the selection is made.
+After the searches, a guess is sure when a fresh link or the last selection names one chat and no other
+signal names another (a correction or a lone port is not sure). A sure guess skips the call. Measure it on
+a finished run, with no new calls:
+
+```sh
+.build/release/T3Notch --route-local-guess ~/.local/share/t3-notch/route-eval/cases.json > guess.json
+python3 -I scripts/route-eval/speed.py ~/.local/share/t3-notch/route-eval/cases.json \
+  ~/.local/share/t3-notch/route-eval/results/<run>.json guess.json
+```
+
+On the 146 cases (the run of *Learning and new signals*):
+
+| | before | now |
+| --- | --- | --- |
+| cases with no call | 13 (9%, the T3 Code window) | 24 (16%) |
+| right, wrong, left alone, moved off | 103, 5, 36, 2 | 104, 5, 35, 2 |
+| sure guesses that were right | 13/13 | 24/24 (the model's sure answers: 0.94) |
+| a guess on the card at once | 0 | 26 cases, 25 of them right |
+| first chat on the card, in those 26 | median 304 ms (the early call) | at once, no network |
+
+A first rule let a fresh link outweigh a last selection that named another chat; it moved one case to a
+wrong chat. Signals that disagree now go to the model. The fake set has no signals, so nothing changed
+there. The times have no search time and no time on a real screen.
+

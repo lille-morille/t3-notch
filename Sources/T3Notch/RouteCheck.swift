@@ -45,6 +45,30 @@ enum RouteCheck {
             print(saved ? "route key: saved" : "route key: the Keychain refused it")
             exit(saved ? 0 : 1)
         }
+        // `--route-local-guess <cases.json>`: the app's guess from each case's signals, with no
+        // call: the guess the card shows at once (no searches yet) and the one after the searches,
+        // and whether it is sure enough to skip the call. `scripts/route-eval/speed.py` reads it.
+        if let i = args.firstIndex(of: "--route-local-guess"), args.indices.contains(i + 1) {
+            guard let data = try? Data(contentsOf: URL(fileURLWithPath: args[i + 1])),
+                  let spec = try? JSONDecoder().decode(File.self, from: data) else { print("route-local-guess: cannot read the file"); exit(2) }
+            var out: [[String: Any]] = []
+            for c in spec.cases {
+                var o: [String: Any] = ["name": c.name]
+                if var s = c.signals {
+                    let after = s.localGuess()
+                    s.port = nil
+                    s.file = nil
+                    let first = s.localGuess()
+                    o["first"] = first?.key
+                    o["guess"] = after?.key
+                    o["sure"] = after?.sure ?? false
+                }
+                out.append(o)
+            }
+            let json = (try? JSONSerialization.data(withJSONObject: out, options: [.prettyPrinted, .sortedKeys])) ?? Data()
+            print(String(data: json, encoding: .utf8) ?? "[]")
+            exit(0)
+        }
         if args.contains("--has-route-key") {
             print(RouteKey.read() != nil ? "route key: saved" : "route key: none")
             exit(0)

@@ -13,6 +13,8 @@ struct RouteTrace: Sendable {
     var answer: RouteAnswer?
     /// A hard match chose the chat, with no call.
     var hard = false
+    /// Strong local evidence chose the chat, with no call (`RouteCaseSignals.localGuess`).
+    var local = false
     var rules: String?
     var at = Date()
 }
@@ -155,7 +157,8 @@ enum RouteLearning {
         var title: String
         /// The message T3 got, when known.
         var messageId: String?
-        /// How the chat was chosen: model, hard, chosen (by hand) or stayed (no call).
+        /// How the chat was chosen: model, local (strong local evidence, no call), hard, chosen (by
+        /// hand) or stayed (no call).
         var how: String
         /// The model's top chats: key, title, p.
         var ranked: [Choice]
@@ -163,7 +166,8 @@ enum RouteLearning {
         var file: String
         struct Choice: Codable, Sendable { var key: String; var title: String; var p: Double }
 
-        var routed: Bool { how == "model" }
+        /// Routing chose the chat on its own: the model or local evidence.
+        var routed: Bool { how == "model" || how == "local" }
         /// The model's best choice other than the chat it went to.
         var next: Choice? { ranked.first { $0.key != chat } }
     }

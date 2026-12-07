@@ -117,6 +117,28 @@ struct RouteCaseSignals: Codable, Sendable {
         }
     }
 
+    /// The chat the signals name before the model is asked, for the card at once, and whether it
+    /// is sure enough to skip the call. Sure: the T3 Code window's chat, or a fresh link or last
+    /// selection that no other signal contradicts (right in 24 of 24 eval cases, above the
+    /// model's sure answers at 0.94). A correction or a lone port is a guess the model checks.
+    /// Before the searches are back (`port` and `file` nil), it is the guess for the card only.
+    func localGuess() -> (key: String, sure: Bool)? {
+        if let t = t3window, t.count == 1 { return (t[0], true) }
+        let fresh = Set(linked ?? [])
+        var last = lastPick?.chats.first
+        if let l = last, !fresh.isEmpty, !fresh.contains(l) { last = nil }
+        let correction = corrected?.chats.first
+        if correction != nil { last = nil }
+        let named = fresh.union(last.map { [$0] } ?? []).union(port?.message ?? []).union(file?.message ?? [])
+            .union(correction.map { [$0] } ?? [])
+        let guess = correction ?? (fresh.count == 1 ? fresh.first : nil) ?? last ?? (port?.message.count == 1 ? port?.message.first : nil)
+        guard let key = guess else { return nil }
+        // Signals that disagree go to the model, even when one outweighs the other as evidence.
+        let sure = correction == nil && (fresh.contains(key) || last == key) && named == [key]
+            && (lastPick?.chats.first).map { $0 == key } ?? true
+        return (key, sure)
+    }
+
     /// The evidence lines for one chat. A correction outweighs the plain last selection from the
     /// same place: with one, the last selection's line is left out. So does a fresh link to the
     /// page in another chat's latest message: the last selection may be hours old.

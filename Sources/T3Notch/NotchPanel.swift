@@ -1950,7 +1950,7 @@ final class PanelController {
                     self.routedFrom = nil
                     self.ui.landing = false
                     // The model chose the chat: the agent there learns how to report a wrong route.
-                    self.store.agentNote = self.sendTrace?.how == "model" ? RouteLearning.agentNote : nil
+                    self.store.agentNote = ["model", "local"].contains(self.sendTrace?.how) ? RouteLearning.agentNote : nil
                     let sent = await self.store.send(comment, steer: Settings.enterSteers, clips: [clip], to: dest)
                     self.store.agentNote = nil
                     if !sent {

@@ -39,11 +39,12 @@ enum RouteSignals {
     /// How old a chat's latest message may be to count as linking the page.
     nonisolated static let linkedWindow: TimeInterval = 3600
 
-    static func find(_ s: RouteSelection, chats: [RouteChat], store: Store?) async -> Found {
+    /// The signals that need no search: the T3 Code window, fresh links and the routing memory.
+    /// They take no time, so the card can show their guess at once (`RouteCaseSignals.localGuess`).
+    static func quick(_ s: RouteSelection, chats: [RouteChat], store: Store?) -> Found {
         guard let store else { return Found() }
         let keys = Set(chats.map(\.key))
         var found = Found()
-
         if let app = s.appName, app.hasPrefix("T3 Code"), let window = s.windowTitle,
            let key = Store.chat(named: window, in: store.threads, projectTitle: { store.projectTitle(for: $0) }),
            keys.contains(key) {
@@ -51,6 +52,15 @@ enum RouteSignals {
             found.hard = key
         }
         found.signals.linked = linked(s, threads: store.sidebarThreads, keys: keys)
+        found.signals.addMemory(of: s, keys: keys)
+        return found
+    }
+
+    /// `quick`, then the searches (at most `budget`).
+    static func find(_ s: RouteSelection, chats: [RouteChat], store: Store?, quick: Found? = nil) async -> Found {
+        guard let store else { return Found() }
+        let keys = Set(chats.map(\.key))
+        var found = quick ?? Self.quick(s, chats: chats, store: store)
 
         let portTask = port(of: s.host).map { port in
             (port, Task { await search(port, pattern: portPattern(port), keys: keys, store: store) })
@@ -67,7 +77,6 @@ enum RouteSignals {
             found.signals.file = .init(value: file, message: await valueOf(task, within: deadline - ContinuousClock.now) ?? [])
             task.cancel()
         }
-        found.signals.addMemory(of: s, keys: keys)
         let named = keys.filter { found.evidence(for: $0) != nil }.count
         Routing.log.notice("signals evidence=\(named, privacy: .public) hard=\(found.hard != nil, privacy: .public)")
         return found

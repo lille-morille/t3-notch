@@ -288,6 +288,11 @@ model which chat a selection belongs to. The default is OpenRouter's Decisions e
   chat that got your last selection from there. The model gets these as evidence on the chat's line. A
   move by hand outweighs the last selection, and so does a fresh link: the last selection can be hours
   old. A selection in a T3 Code window goes to the chat it shows at once, with no call.
+- **At once.** The evidence that needs no search (the T3 Code window, a fresh link, a move by hand, the last
+  selection) gives a first guess on the card the moment you select, before any call. The model's answer
+  then confirms or replaces it in place. When a fresh link or the last selection names one chat and no
+  other evidence names another, the selection goes there with no call: in the eval that was right in 24 of
+  24 cases, and it made a call needless in 16% of cases (9% before).
 - No call when the island's draft already holds a selection (the next one goes with it), or when you pick a
   chat in the comment card (⇥ or its list).
 - The comment card shows the answer as it comes. The name on the left is where the selection goes; a chip

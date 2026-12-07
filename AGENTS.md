@@ -87,7 +87,9 @@ dev copy (`pkill -f "/T3 Notch Dev.app/Contents/MacOS/"`) and start the release
   port and source file through `orchestration.searchThreads`, the T3 Code window's chat, a chat whose
   latest message links to the page, a correction and the last selection from the same place) and the
   selection's page path and element excerpt. `RouteCaseSignals.inApp` lists the signals the app sends;
-  each one is there because the eval kept it.
+  each one is there because the eval kept it. `RouteSignals.quick` is the part with no search: its
+  guess (`RouteCaseSignals.localGuess`) shows on the card at once, and a sure guess skips the call.
+  `--route-local-guess <cases.json>` prints that guess for each eval case, with no call.
 - `Sources/T3Notch/RouteLearning.swift`: what routing keeps on this Mac (`RouteLearning`: learned cases,
   the send log, failures) and `RouteCorrection`, which moves a note sent to the wrong chat: `queued-run.cancel`
   while its run is queued, else `run.interrupt` and one fixed notice, then the note again to the right chat.

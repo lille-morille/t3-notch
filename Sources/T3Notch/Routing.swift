@@ -553,10 +553,18 @@ final class RouteSession {
         let picture = SendableImage(image)
         let (client, chats, last, store) = (self.client, self.chats, lastOpened, self.store)
         let hint = RouteSelection(jpeg: nil, appName: app, windowTitle: window, host: host, path: path, element: element)
+        // What needs no search shows on the card at once. The answer after the searches (or the
+        // model's) confirms or replaces it in place.
+        let quick = RouteSignals.quick(hint, chats: chats, store: store)
+        shownGuess = quick.signals.localGuess().map(Self.answer)
+        if let g = shownGuess, !manual {
+            onAnswer?(g)
+            Routing.log.notice("local guess shown at once, sure=\(g.isSure, privacy: .public)")
+        }
         early = Task.detached(priority: .userInitiated) {
             var s = hint
             let shrinking = ContinuousClock.now
-            async let signals = RouteSignals.find(hint, chats: chats, store: store)
+            async let signals = RouteSignals.find(hint, chats: chats, store: store, quick: quick)
             s.jpeg = DecisionClient.jpeg(picture.image)
             let jpeg = (ContinuousClock.now - shrinking).seconds
             await MainActor.run { [weak self] in if self?.generation == mine { self?.selection = s } }
@@ -569,18 +577,23 @@ final class RouteSession {
                                         hard: found.hard != nil, rules: Routing.rules)
                 return self.manual
             }
-            // A hard match answers at once, with no call. A chat chosen by hand needs none.
+            // A hard match or strong local evidence answers with no call. A chat chosen by hand
+            // needs none.
             let outcome: Outcome
+            let local = found.hard == nil ? found.signals.localGuess().flatMap { $0.sure ? $0 : nil } : nil
             if let hard = found.hard {
                 outcome = .success(RouteAnswer(pick: hard, probabilities: [hard: 1], seconds: 0))
             } else if manual {
                 return .failure(.notAnswered)
+            } else if let local {
+                outcome = .success(Self.answer(local))
             } else {
                 outcome = await client.outcome(s, chats: sent, lastOpened: last)
             }
             await MainActor.run { [weak self] in
                 guard let self, self.generation == mine else { return }
                 self.earlyOutcome = outcome
+                self.trace?.local = local != nil
                 if case .success(let a) = outcome, found.hard == nil { self.trace?.answer = a }
                 Self.note(outcome, stage: "early", jpeg: jpeg)
                 if case .success(let a) = outcome, !self.manual { self.onAnswer?(a) }
@@ -617,6 +630,8 @@ final class RouteSession {
             var answer: RouteAnswer?
             if let second, case .success(let a)? = await valueOf(second, within: left()) { answer = a }
             if answer == nil, case .success(let a)? = await valueOf(early, within: left()) { answer = a }
+            // No answer in time: the guess the card shows, so the selection lands where it says.
+            if answer == nil { answer = self.shownGuess }
             second?.cancel()
             early.cancel()
             let to = answer?.destination(lastOpened: last)
@@ -648,10 +663,19 @@ final class RouteSession {
     }
     private var learned = false
 
+    /// The guess the card showed at once, before the searches and the call.
+    private var shownGuess: RouteAnswer?
+
+    /// A local guess as an answer: a sure one moves the selection, another is a suggestion.
+    nonisolated static func answer(_ g: (key: String, sure: Bool)) -> RouteAnswer {
+        RouteAnswer(pick: g.key, probabilities: [g.key: g.sure ? 1 : (Routing.suggestAt + Routing.threshold) / 2], seconds: 0)
+    }
+
     /// How the destination was chosen, for the send log.
     var how: String {
         if manual { return "chosen" }
         if trace?.hard == true { return "hard" }
+        if trace?.local == true { return "local" }
         return trace?.answer == nil ? "stayed" : "model"
     }
 
