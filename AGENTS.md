@@ -29,7 +29,12 @@ dev copy (`pkill -f "/T3 Notch Dev.app/Contents/MacOS/"`) and start the release
   `--render-dots <file>` draws the README's picture.
 - `Sources/T3Notch/SettingsWindow.swift`: the settings window: tabs on top, settings on the left, and on the
   right what the setting under the pointer does (`ExplainerPanel`). Check it with `--open-settings`
-  (`-settingsTab routing` opens a tab). The Routing tab holds routing's switch, key, endpoint, model and
+  (`-settingsTab routing` opens a tab). It is a standard resizable window (window managers move and
+  size it through Accessibility); SwiftUI never sets its size (`sizingOptions = []`), and the
+  explainer has a set width, so what the pointer is on never moves anything.
+  `--settings-check <dir>` (`SettingsCheck.swift`) points at every row of every tab at three sizes,
+  fails if the window or the list moves, saves pictures to `<dir>` and quits; `--settings-hold S`
+  keeps the window open S seconds after, for an Accessibility check from another process. The Routing tab holds routing's switch, key, endpoint, model and
   "Send last messages" (`RoutingPage`).
 - `Sources/T3Notch/Permissions.swift` and `PermissionGuide.swift`: Screen Recording and Accessibility. A
   request resets the app's own TCC entry first (a grant made under another signature shows on but never

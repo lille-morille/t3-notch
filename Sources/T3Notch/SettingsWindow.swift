@@ -14,7 +14,11 @@ final class SettingsController: NSObject, NSWindowDelegate {
     private var previousApp: NSRunningApplication?
     /// Called as the window opens. The app delegate folds the island away, so the two don't overlap.
     var onOpen: () -> Void = {}
+    /// The size it opens at the first time. It can be moved and resized like any window, also by
+    /// window managers (through Accessibility); what it shows never changes its size.
     static let size = CGSize(width: 800, height: 560)
+    /// Small enough for half of a 14-inch screen, big enough that no row is cut.
+    static let minSize = CGSize(width: 700, height: 480)
 
     init(store: Store, updater: Updater, ui: OverlayUIState, actions: SettingsModel.Actions) {
         model = SettingsModel(store: store, updater: updater, ui: ui, actions: actions)
@@ -74,7 +78,7 @@ final class SettingsController: NSObject, NSWindowDelegate {
 
     private func makeWindow() -> NSWindow {
         let window = NSWindow(contentRect: NSRect(origin: .zero, size: Self.size),
-                              styleMask: [.titled, .closable, .miniaturizable, .fullSizeContentView],
+                              styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
                               backing: .buffered, defer: false)
         window.title = "T3 Notch Settings"
         window.titleVisibility = .hidden
@@ -83,12 +87,17 @@ final class SettingsController: NSObject, NSWindowDelegate {
         window.appearance = NSAppearance(named: .darkAqua)
         window.isReleasedWhenClosed = false
         window.collectionBehavior = [.moveToActiveSpace, .fullScreenNone]
+        window.tabbingMode = .disallowed
+        window.contentMinSize = Self.minSize
         window.delegate = self
         let glass = NSVisualEffectView()
         glass.material = .hudWindow
         glass.blendingMode = .behindWindow
         glass.state = .active
         let host = FirstClickHostingView(rootView: SettingsView(model: model))
+        // The window's size is the user's: SwiftUI never sets it, whatever a page or the explainer
+        // asks for. The layout fills the window at any size from `minSize` up.
+        host.sizingOptions = []
         host.frame = glass.bounds
         host.autoresizingMask = [.width, .height]
         glass.addSubview(host)
@@ -98,6 +107,13 @@ final class SettingsController: NSObject, NSWindowDelegate {
         window.setFrameAutosaveName("T3NotchSettings")
         self.window = window
         return window
+    }
+
+    /// `--settings-check`: the window, shown without reading settings or the Keychain.
+    func openForCheck() -> (NSWindow, SettingsModel) {
+        let window = self.window ?? makeWindow()
+        window.orderFrontRegardless()
+        return (window, model)
     }
 
     /// A key press while the window is in front. True when it was used.
@@ -497,6 +513,14 @@ final class SettingsModel {
 
 // MARK: - Views
 
+enum SettingsLayout {
+    /// The explainer's width in a window `width` wide: about two fifths, as at the default size
+    /// (329 of 800), so the list gets the rest.
+    static func explainerWidth(for width: CGFloat) -> CGFloat { min(420, max(280, (width * 0.41).rounded())) }
+    /// The explainer's inner margin, left and right.
+    static let explainerPadding: CGFloat = 28
+}
+
 private let green = Color(red: 0.16, green: 0.78, blue: 0.38)
 
 private struct SettingsView: View {
@@ -507,20 +531,31 @@ private struct SettingsView: View {
         VStack(spacing: 0) {
             tabBar
             Rectangle().fill(.white.opacity(0.08)).frame(height: 1)
-            HStack(spacing: 0) {
-                ScrollView {
-                    page.padding(20)
-                        .frame(maxWidth: .infinity, alignment: .topLeading)
+            // The list takes what the explainer leaves. The explainer has a set width and draws
+            // inside it, so what it shows never moves the list or sizes the window.
+            GeometryReader { geo in
+                let explainer = SettingsLayout.explainerWidth(for: geo.size.width)
+                HStack(spacing: 0) {
+                    ScrollView {
+                        page.padding(20)
+                            .frame(maxWidth: .infinity, alignment: .topLeading)
+                    }
+                    .scrollIndicators(.automatic)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .onHover { inside in if !inside { withAnimation(Motion.content) { model.focus = nil } } }
+                    Rectangle().fill(.white.opacity(0.08)).frame(width: 1)
+                    ExplainerPanel(model: model, width: explainer)
+                        .frame(width: explainer, alignment: .topLeading)
+                        .frame(maxHeight: .infinity, alignment: .top)
+                        .clipped()
                 }
-                .scrollIndicators(.never)
-                .frame(width: 470)
-                .onHover { inside in if !inside { withAnimation(Motion.content) { model.focus = nil } } }
-                Rectangle().fill(.white.opacity(0.08)).frame(width: 1)
-                ExplainerPanel(model: model)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             }
         }
-        .frame(width: SettingsController.size.width, height: SettingsController.size.height)
+        .frame(minWidth: SettingsController.minSize.width, maxWidth: .infinity,
+               minHeight: SettingsController.minSize.height, maxHeight: .infinity)
+        // The window has a full-size content view: the tabs sit level with the traffic lights'
+        // row, below them by their own top margin.
+        .ignoresSafeArea()
         // Tinted dark, as the island is, so what is behind the window does not show through.
         .background(Color.black.opacity(0.62))
         .environment(\.colorScheme, .dark)
@@ -551,7 +586,7 @@ private struct SettingsView: View {
                 .help("\(tab.title)  ⌘\((SettingsTab.allCases.firstIndex(of: tab) ?? 0) + 1)")
             }
         }
-        .padding(.top, 12).padding(.bottom, 10)
+        .padding(.top, 26).padding(.bottom, 10)
         .frame(maxWidth: .infinity)
     }
 
@@ -1003,6 +1038,8 @@ private struct AboutPage: View {
 /// ones, and light up once set), or a symbol on a key.
 private struct ExplainerPanel: View {
     @Bindable var model: SettingsModel
+    /// The panel's width; the keycaps shrink to fit inside it.
+    let width: CGFloat
 
     struct Info {
         var hero: Hero
@@ -1032,9 +1069,10 @@ private struct ExplainerPanel: View {
                 }
             }
         }
+        .frame(width: width - 2 * SettingsLayout.explainerPadding, alignment: .leading)
         .id(id)
         .transition(.blurReplace)
-        .padding(.horizontal, 28).padding(.top, 28)
+        .padding(.horizontal, SettingsLayout.explainerPadding).padding(.top, 28)
         .animation(Motion.content, value: id)
     }
 
@@ -1049,7 +1087,7 @@ private struct ExplainerPanel: View {
                 SymbolKey(symbol: "keyboard", size: 64)
             } else {
                 KeycapRow(caps: caps, lit: model.lit == shortcut, held: recording ? model.held : [],
-                          size: caps.count > 3 ? 48 : 58, click: model.lit == shortcut ? model.recorded : 0)
+                          size: fit(caps), click: model.lit == shortcut ? model.recorded : 0)
                     .animation(Motion.snappy, value: caps)
             }
         case .symbol(let name):
@@ -1058,6 +1096,14 @@ private struct ExplainerPanel: View {
             Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 80, height: 80)
                 .shadow(color: .white.opacity(0.18), radius: 18)
         }
+    }
+
+    /// The keycap size that fits the row in the panel: 58, or 48 for four keys or more, and
+    /// smaller when the panel is narrow (a space bar is 2.8 keys wide, the gaps 0.16).
+    private func fit(_ caps: [KeyCap]) -> CGFloat {
+        let preferred: CGFloat = caps.count > 3 ? 48 : 58
+        let keys = caps.reduce(0) { $0 + ($1.symbol == "Space" ? 2.8 : 1) } + 0.16 * CGFloat(caps.count - 1)
+        return min(preferred, ((width - 2 * SettingsLayout.explainerPadding) / keys).rounded(.down))
     }
 
     private func order(_ symbol: String) -> Int { ["⌃", "⌥", "⇧", "⌘"].firstIndex(of: symbol) ?? 9 }

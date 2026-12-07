@@ -314,5 +314,6 @@ UserDefaults.standard.register(defaults: ["NSAutoFillHeuristicsEnabled": false])
 let app = NotchApplication.shared
 app.setActivationPolicy(.accessory)
 let delegate = AppDelegate()
-app.delegate = delegate
+// `--settings-check <dir>` checks the settings window in place of the app (see SettingsCheck.swift).
+if !MainActor.assumeIsolated({ SettingsCheck.startIfAsked() }) { app.delegate = delegate }
 app.run()
