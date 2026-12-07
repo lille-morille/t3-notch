@@ -133,6 +133,8 @@ final class PanelController {
             self.composerCandidates.search(word, menu: self.ui.composer, key: self.store.destination)
         }
         composerCandidates.onVocabulary = { [weak self] in self?.refreshComposerVocabulary() }
+        composerCandidates.clipCount = { [weak self] in self?.ui.clips.count ?? 0 }
+        ui.composer.onAction = { [weak self] item, _ in self?.composerAction(item) ?? false }
         ui.onClose = { [weak self] in self?.hide() }
         ui.onOpenInT3 = { [weak self] in self?.openInT3() }
         ui.onOpenSettings = { [weak self] in self?.onOpenSettings?() }
@@ -1442,6 +1444,45 @@ final class PanelController {
         }
     }
 
+    /// A row that does more than write text: `/model` opens its list, a model or `/clear` acts
+    /// on the chat, a pull request keeps its record for the send. True when the row wrote
+    /// nothing; false lets the list write the row's text (empty for a command) as usual.
+    private func composerAction(_ item: ComposerItem) -> Bool {
+        guard let action = item.action, let key = store.destination else { return false }
+        switch action {
+        case .models:
+            let rows = composerCandidates.modelChoices(for: key)
+            guard !rows.isEmpty else { store.showNotice("No models to switch to"); return false }
+            ui.composer.push(rows)
+            return true
+        case .setModel(let instance, let slug, let name):
+            Task { await store.setModel(of: key, instance: instance, slug: slug, name: name) }
+        case .clear:
+            store.armFreshSession(key)
+        case .pullRequest(let pr):
+            let reference = ComposerSyntax.pullRequestReference(pr)
+            if let id = reference.record["contextId"].string { store.pullRequestRecords[id] = reference.record }
+        }
+        return false
+    }
+
+    /// `/clear` written out and sent arms a fresh session, as in T3. `/side` that T3 would not
+    /// start stays in the field with a notice. True when the draft does not go out as a message.
+    private func handledChatCommand(_ text: String, clips: [Clip], to key: String) -> Bool {
+        if ComposerSyntax.isClearCommand(text), clips.isEmpty, composerCandidates.canClear(key) {
+            store.armFreshSession(key)
+            withAnimation(Motion.content) { ui.draft = "" }
+            return true
+        }
+        guard let prompt = ComposerSyntax.sideChatCommand(text.trimmingCharacters(in: .whitespacesAndNewlines)) else { return false }
+        if !composerCandidates.canSideChat(key) { store.showNotice("Side chat not started: not offered for this chat"); return true }
+        if prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, clips.isEmpty {
+            store.showNotice("Write the question after the command")
+            return true
+        }
+        return false
+    }
+
     /// The message goes to another chat (or the island opens): the list's rows and the chip
     /// names follow that chat.
     private func composerTargetChanged() {
@@ -1494,6 +1535,7 @@ final class PanelController {
             return
         }
         lastSteer = steer
+        if let to = store.destination, handledChatCommand(text, clips: clips, to: to) { return }
         guard let to = store.destination, store.canReach(to) else {
             Task { _ = await store.send(text, steer: steer, clips: clips, to: store.destination) } // says why
             return

@@ -299,6 +299,12 @@ final class Store {
     /// Thread the user sent to from the overlay and is waiting on, for the re-show on completion.
     private(set) var awaitingThreadId: String?
     var lastSendError: String?
+    /// A short line from a `/` command, shown for a moment (`showNotice`).
+    var notice: String?
+    /// Chats whose next message starts a fresh session (`/clear`), by key.
+    var freshArms: Set<String> = []
+    /// The records of the pull requests picked with `#`, by context id, for `contextRecords`.
+    var pullRequestRecords: [String: JSON] = [:]
     /// A run started from the overlay finished and the overlay hasn't been opened since.
     private(set) var unseenReply = false
     func markReplySeen() { unseenReply = false; doneElsewhere = [] }
@@ -1237,6 +1243,10 @@ final class Store {
             if threads.isEmpty { reconnectNow() }
             return false
         }
+        // `/side` and `/btw` ask in a new side chat, as in T3.
+        if !Self.isNewChat(key), let prompt = ComposerSyntax.sideChatCommand(trimmed) {
+            return await sendSideChat(prompt, from: key, clips: clips)
+        }
         if Store.demo {
             onDemoSend?(trimmed, steer, clips.count)
             return true
@@ -1258,7 +1268,9 @@ final class Store {
         let id = UUID().uuidString.lowercased()
         lastSendError = nil
         var sent = false
-        var command = messageCommand(trimmed, steer: steer, threadId: threadId, id: id)
+        // After `/clear`, a fresh session. T3 never steers one: it queues.
+        let fresh = freshArms.contains(key)
+        var command = messageCommand(trimmed, steer: steer, threadId: threadId, id: id, fresh: fresh)
         do {
             if !clips.isEmpty {
                 let parts = try await messageParts(text, clips: clips, threadId: threadId, messageId: id, rpc: target.rpc)
@@ -1269,6 +1281,7 @@ final class Store {
             _ = try await target.rpc.call("orchestration.dispatchCommand", .object(command))
             awaitingThreadId = key
             sentTo.insert(key)
+            if fresh { freshArms.remove(key) }
             sent = true
         } catch {
             handleCommandError(error)
@@ -1322,7 +1335,7 @@ final class Store {
 
     /// The `message.dispatch` command for a text, before any picture is uploaded: what T3's
     /// composer sends. A chat or machine named in the text has its record in `context`.
-    func messageCommand(_ text: String, steer: Bool, threadId: String, id: String) -> [String: JSON] {
+    func messageCommand(_ text: String, steer: Bool, threadId: String, id: String, fresh: Bool = false) -> [String: JSON] {
         var command: [String: JSON] = [
             "type": "message.dispatch",
             "commandId": .string(id),
@@ -1334,10 +1347,11 @@ final class Store {
             "createdBy": "user",
             "creationSource": "web",
         ]
-        if steer {
+        if steer && !fresh {
             command["dispatchMode"] = ["type": "start_immediately"]
             command["deliveryIntent"] = "steer"
         }
+        if fresh { command["freshContext"] = true }
         let records = contextRecords(in: text)
         if !records.isEmpty { command["context"] = ["version": .number(1), "records": .array(records)] }
         return command
@@ -1364,6 +1378,10 @@ final class Store {
                 guard let env = envs.first(where: { ComposerSyntax.contextId(kind: "environment", id: $0) == contextId }) else { continue }
                 records.append(["version": .number(1), "kind": "environment", "contextId": .string(contextId),
                                 "label": .string(label), "environmentId": .string(env)])
+            case "review-comment":
+                // A pull request picked with `#`: T3's review-comment record, kept at the pick.
+                guard let record = pullRequestRecords[contextId] else { continue }
+                records.append(record)
             default: continue
             }
         }

@@ -304,7 +304,8 @@ struct DraftField: NSViewRepresentable {
                 let folder = parent.vocabulary.folders.contains(path) || path.hasPrefix("/")
                     || ((path as NSString).pathExtension.isEmpty && !ComposerSyntax.extensionless.contains((path as NSString).lastPathComponent))
                 symbol = folder ? "folder" : "doc"
-            case .context(let kind, _): symbol = kind == "environment" ? "server.rack" : kind == "thread" ? "bubble.left" : "link"
+            case .context(let kind, _):
+                symbol = kind == "environment" ? "server.rack" : kind == "thread" ? "bubble.left" : kind == "review-comment" ? "arrow.triangle.pull" : "link"
             case .skill: symbol = "sparkle"
             case .model: symbol = "cpu"
             }

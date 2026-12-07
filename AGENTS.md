@@ -58,6 +58,10 @@ dev copy (`pkill -f "/T3 Notch Dev.app/Contents/MacOS/"`) and start the release
   own `PickerState`; a pick sets the target chat, as ⇥ does.
 - `Sources/T3Notch/ChatPicker.swift`: the chat list and `PickerState` (search, highlight, pointer).
 - `Sources/T3Notch/NewChat.swift`: a new chat in a project as a place to send to (see "New chats").
+- `Sources/T3Notch/ChatCommands.swift`: T3's `/` commands that act on a chat, with T3's own commands:
+  `/model` (`thread.model-selection.set`), `/clear` (the next `message.dispatch` has `freshContext`),
+  `/side` and `/btw` (`thread.fork` with `sideChat`, then the question; `thread.delete` with
+  `onlyIfUnused` when it fails). Each ends in a short notice (`Store.notice`) over the reply's corner.
 - `Sources/T3Notch/NewChatCheck.swift`: `--new-chat-payload "<project>" [--text …] [--with-picture]`
   prints what `orchestration.launchThread` would get from the running T3 and sends nothing;
   `--picker-check "<search>"` prints the list's rows on fake data. `--render-card` also draws the new-chat
@@ -107,14 +111,17 @@ dev copy (`pkill -f "/T3 Notch Dev.app/Contents/MacOS/"`) and start the release
   writes the field, and ⏎ presses T3's send button (`submit`) in place of a send from the island.
   Its "Preview" buttons inside the field are references T3 drew as chips; they come back as held
   attachments too.
-- `Sources/T3Notch/ComposerSyntax.swift`: T3's composer text. The `@` `$` `/` trigger at the caret, the
-  text for each reference (a port of T3's `fileLink`, context link, context id and label functions), and
+- `Sources/T3Notch/ComposerSyntax.swift`: T3's composer text. The `@` `$` `/` `#` trigger at the caret, the
+  text for each reference (a port of T3's `fileLink`, context link, context id and label functions, and the
+  review-comment record T3 sends for a `#` pull request), T3's `/side` and `/clear` parsers, and
   `tokens(in:)`, which finds the references in a draft. Keep it equal to T3's code: the port was checked
   against T3's TypeScript on odd paths and ids, so check it again after a change.
 - `Sources/T3Notch/ComposerMenu.swift`: the mention list. `ComposerMenu` is its state (trigger, items,
-  highlight, `replace`), `ComposerCandidates` finds the items for `store.destination` in T3's order
-  (chats, machines, models, projects, files; skills; commands, and skills as `/skill:name` while T3's
-  `showSkillsInSlashMenu` is on), and `ComposerMenuView` draws it with the chat list's rows, in fixed
+  highlight, `replace`, and one level of rows under a row, as `/model` has), `ComposerCandidates` finds the
+  items for `store.destination` in T3's order (chats, machines, models, projects, files; skills; T3's own
+  `/model` `/side` `/btw` `/clear`, then the agent's commands, and skills as `/skill:name` while T3's
+  `showSkillsInSlashMenu` is on; pull requests from `pullRequests.list` and `pullRequests.detail`, ranked as
+  T3's `#` list), and `ComposerMenuView` draws it with the chat list's rows, in fixed
   colours (the glass's adaptive text colour went dark in renders without the glass). `DraftField` shows each reference as a `ReferenceAttachment` chip while the draft keeps
   T3's text; `Store.contextRecords` builds T3's context records from that text at send time, also for a
   new chat's first message (`launchChat`). For a new chat (`new:<env>/<projectId>`) the list uses the
@@ -331,17 +338,20 @@ folder to start clean. Quit the copy after each check. The fake chat has two qui
 
 ## Checking the composer
 
-`T3Notch --composer-menu [at|skill|slash|mention|newchat]` (from `.build/release/`, in the checkout: the file
+`T3Notch --composer-menu [at|skill|slash|mention|newchat|hash|commands|model]` (from `.build/release/`, in the checkout: the file
 rows are its files) opens the island on a fake store with the message field focused and the mention list
 open on fake chats, projects, skills and commands. It never connects to T3 and sends nothing. `slash` also
 prints the list mid-message and with T3's skills option off; `mention` types older `@path` mentions and
 counts the chips; `newchat` sends to a new chat in the fake project and prints its `$`, `/` and `@`
-rows. Add `--composer-pick` to take the highlighted item, `--composer-keys` to post a key
+rows. `hash` lists fake pull requests for `#`, a number and words; `commands` runs `/clear`, `/btw` and
+an empty `/side`; `model` steps into `/model`'s list, backs out with ⎋ and takes a model. The chat
+commands print what the island would dispatch, and nothing leaves the app. Add `--composer-pick` to take the highlighted item, `--composer-keys` to post a key
 sequence (↓, ⌃N, ↑, ⎋, Tab, ⌫, ⌘Z) and print the draft after each key, and `--composer-shot <png>` to
 save the island once the list is at rest, with `screencapture` (glass and all; without Screen Recording
 it saves the island's own drawing, which has no glass).
-`--composer-payload` prints a draft with every kind of reference, the chips the field finds, and the command
-that a send would dispatch, with its context records; then it exits. Quit the copy after each check.
+`--composer-payload` prints a draft with every kind of reference (a `#` pull request too), the chips the
+field finds, and the command that a send would dispatch, with its context records, then a fresh-session
+command and the `/side`, `/clear` and `#` parsers on hard cases; then it exits. Quit the copy after each check.
 
 `projects.searchEntries` needs `filesystem:read` (`RpcAuthorization.ts` in T3). When a machine refuses
 it, `ComposerCandidates` remembers that for the run and lists a local project's files with

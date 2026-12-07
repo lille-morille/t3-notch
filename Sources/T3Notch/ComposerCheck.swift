@@ -2,7 +2,7 @@ import AppKit
 
 /// Checks for the composer's references. Neither connects to T3 or sends anything.
 ///
-/// `T3Notch --composer-menu [at|skill|slash|mention|newchat] [--composer-pick] [--composer-shot <png>]` opens the
+/// `T3Notch --composer-menu [at|skill|slash|mention|newchat|hash|commands|model] [--composer-pick] [--composer-shot <png>]` opens the
 /// island on fake chats, types a trigger into the message field, and prints the rows the list
 /// shows. The rows come from the real matching code: chats and projects from the fake store,
 /// skills, commands and models from a fake provider list, files from git in this checkout.
@@ -16,12 +16,16 @@ import AppKit
 /// the glass. `slash` also prints the rows mid-message and with T3's skills option off.
 /// `newchat` sends the message to a new chat in the fake project (`new:<env>/<projectId>`)
 /// and prints the `$`, `/` and `@` rows there: the project's folder and default provider.
+/// `hash` types `#` and prints the pull requests of a fake list, then a number and words.
+/// `commands` types `/` (T3's own commands first), then runs `/clear`, a written `/side` and
+/// an empty `/side`, and prints the commands the island would send. `model` opens `/model`,
+/// steps into its list, backs out with Esc, and takes the second model.
 ///
 /// `T3Notch --composer-payload` prints, and quits: the message command for a draft with one
 /// reference of each kind, and the formats for some hard cases (to compare with T3's code).
 @MainActor
 final class ComposerCheck {
-    enum Kind: String { case at, skill, slash, mention, newchat }
+    enum Kind: String { case at, skill, slash, mention, newchat, hash, commands, model }
 
     nonisolated(unsafe) static var kind: Kind?
     static let pick = CommandLine.arguments.contains("--composer-pick")
@@ -66,14 +70,26 @@ final class ComposerCheck {
             .object(["id": .string(id), "title": .string(title), "projectId": .string(project), "providerInstanceId": "claudeAgent",
                      "lineage": ["parentThreadId": .null], "createdAt": .string(now), "updatedAt": .string(now),
                      "status": "idle", "activityRunStatus": "idle", "deletedAt": .null, "archivedAt": .null,
-                     "settledAt": .null, "pinnedAt": .null, "branch": .null, "pendingRuntimeRequest": .null])
+                     "settledAt": .null, "pinnedAt": .null, "branch": .null, "pendingRuntimeRequest": .null,
+                     "modelSelection": ["instanceId": "claudeAgent", "model": "claude-opus-5-5"], "runtimeMode": "full-access",
+                     "latestUserMessageAt": .string(now)])
+        }
+        // The chat has a pull request linked, which `#` lists first.
+        var main = thread(threadId, "Plan the release")
+        if case .object(var o) = main {
+            o["pullRequests"] = [["source": "branch", "host": "github.com", "repository": "acme/t3-notch", "number": .number(12),
+                                  "url": "https://github.com/acme/t3-notch/pull/12", "linkedAt": "2026-11-20T10:00:00Z",
+                                  "snapshot": ["title": "Ship the release notes", "headBranch": "release-notes", "baseBranch": "main",
+                                               "state": "open", "isDraft": false, "updatedAt": "2026-11-20T10:00:00Z"]]]
+            main = .object(o)
         }
         store.demoApply(["kind": "snapshot", "snapshot": [
             "snapshotSequence": .number(1),
-            "threads": [thread(threadId, "Plan the release"), thread("check-store", "Store refactor"),
+            "threads": [main, thread("check-store", "Store refactor"),
                         thread("check-docs", "Write the release notes"),
                         thread("check/odd id", "Stories for the onboarding", project: "p-stories")],
-            "projects": [["id": "p-check", "title": "t3-notch", "workspaceRoot": .string(checkout)],
+            "projects": [["id": "p-check", "title": "t3-notch", "workspaceRoot": .string(checkout),
+                          "repositoryIdentity": ["owner": "acme", "name": "t3-notch", "displayName": "acme/t3-notch"]],
                          ["id": "p-stories", "title": "storybook", "workspaceRoot": "/tmp/storybook"]],
         ]])
         store.focusedThreadId = Store.key("demo", threadId)
@@ -99,13 +115,33 @@ final class ComposerCheck {
          "models": [["slug": "gpt-6.2-sol", "name": "GPT-6.2-Sol"]], "slashCommands": [], "skills": [], "workspaceSnapshots": []],
     ]
 
+    /// The fake `pullRequests.list` of the check's project.
+    static let pullRequests: [JSON] = {
+        func pr(_ n: Int, _ title: String, _ head: String, _ state: String, draft: Bool = false, _ updated: String,
+                repository: String = "acme/t3-notch") -> JSON {
+            ["projectId": "p-check", "host": "github.com", "repository": .string(repository), "number": .number(Double(n)),
+             "title": .string(title), "url": .string("https://github.com/\(repository)/pull/\(n)"), "headBranch": .string(head),
+             "baseBranch": "main", "state": .string(state), "isDraft": .bool(draft), "updatedAt": .string(updated),
+             "author": ["login": "dev"]]
+        }
+        return [pr(48, "Add pull requests to the composer", "composer-hash", "open", "2026-12-06T12:00:00Z"),
+                pr(47, "Store refactor for linked machines", "store-links", "merged", "2026-12-05T12:00:00Z"),
+                pr(45, "Draft: notch status colours", "status-colours", "open", draft: true, "2026-12-04T12:00:00Z"),
+                pr(41, "Drop the old picker", "old-picker", "closed", "2026-12-01T12:00:00Z"),
+                pr(14, "Fix the store when T3 restarts", "store-restart", "merged", "2026-11-02T12:00:00Z"),
+                pr(9, "Other repository's change", "other", "open", "2026-12-06T13:00:00Z", repository: "acme/other")]
+    }()
+
     // MARK: --composer-menu
 
     func run() {
         Self.fill(store)
         // The project's default model is Claude's, so a new chat there has Claude's skills.
         panel.composerCandidates.demoConfig(environmentId: "demo", providers: Self.providers, label: "This Mac",
-                                            settings: ["defaultModelSelection": ["instanceId": "claudeAgent", "model": "claude-opus-5-5"]])
+                                            settings: ["defaultModelSelection": ["instanceId": "claudeAgent", "model": "claude-opus-5-5"]],
+                                            capabilities: ["sideChats": true, "freshContext": true])
+        panel.composerCandidates.demoPullRequests = ["p-check": Self.pullRequests]
+        Store.onDemoCommand = { Self.log("would dispatch: " + String(decoding: $0.encoded(), as: UTF8.self)) }
         if kind == .newchat { store.focusedThreadId = Store.newChatKey(project: Store.key("demo", "p-check")) }
         store.onDemoSend = { text, steer, clips in Self.log("sent (demo, nothing left the app): \(text) steer=\(steer) clips=\(clips)") }
         DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
@@ -128,6 +164,9 @@ final class ComposerCheck {
         case .slash: "/"
         case .mention: #"Read @AGENTS.md and @"docs/My File.md" "#
         case .newchat: "Use $"
+        case .hash: "See #"
+        case .commands: "/"
+        case .model: "/mo"
         }
         field.insertText(text, replacementRange: field.selectedRange())
         Self.log("typed \(text)")
@@ -167,6 +206,9 @@ final class ComposerCheck {
         if let shot = Self.shot { save(to: shot) }
         if kind == .slash, !Self.keys, !Self.pick { slashVariants(); return }
         if kind == .newchat { newChatVariants(); return }
+        if kind == .hash, !Self.keys, !Self.pick { hashVariants(); return }
+        if kind == .commands { commandVariants(); return }
+        if kind == .model { modelSteps(); return }
         if Self.keys { pressKeys(); return }
         guard Self.pick else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
@@ -269,6 +311,81 @@ final class ComposerCheck {
         }
     }
 
+    /// `#` with a number (filtered by number, the exact one first), then with words (ranked).
+    private func hashVariants() {
+        let menu = panel.ui.composer
+        guard let field = panel.panel.firstResponder as? NSTextView else { return }
+        let steps = ["See #4", "See #store", "(#1"]
+        func run(_ i: Int) {
+            guard i < steps.count else { return }
+            field.insertText(steps[i], replacementRange: NSRange(location: 0, length: (field.string as NSString).length))
+            Self.log("typed \(steps[i])")
+            atRest {
+                self.printRows(menu)
+                if i == 1, let shot = Self.shot { self.save(to: shot.replacingOccurrences(of: ".png", with: "-words.png")) }
+                run(i + 1)
+            }
+        }
+        run(0)
+    }
+
+    /// `/clear` from the list, then a message (a fresh session), a written `/side`, and an empty one.
+    private func commandVariants() {
+        let menu = panel.ui.composer
+        guard let field = panel.panel.firstResponder as? NSTextView else { return }
+        let key = store.destination ?? ""
+        field.insertText("/cl", replacementRange: NSRange(location: 0, length: (field.string as NSString).length))
+        Self.log("typed /cl")
+        atRest { [weak self] in
+            guard let self else { return }
+            self.printRows(menu)
+            menu.accept()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                Self.log("after /clear: draft \"\(self.panel.ui.draft)\", list open \(menu.isOpen), notice \(self.store.notice ?? "none"), armed \(self.store.freshArms.contains(key))")
+                if let shot = Self.shot { self.save(to: shot.replacingOccurrences(of: ".png", with: "-notice.png")) }
+                let command = self.store.messageCommand("Start over", steer: true, threadId: Self.threadId, id: "check",
+                                                        fresh: self.store.freshArms.contains(key))
+                Self.log("would send: " + String(decoding: JSON.object(command).encoded(), as: UTF8.self))
+                self.panel.ui.draft = "/btw what does the store cache?"
+                Self.log("send /btw what does the store cache?")
+                self.panel.sendDraft(steer: false)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+                    Self.log("after /btw: draft \"\(self.panel.ui.draft)\", notice \(self.store.notice ?? "none")")
+                    self.panel.ui.draft = "/side "
+                    Self.log("send /side with no question")
+                    self.panel.sendDraft(steer: false)
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                        Self.log("after empty /side: draft \"\(self.panel.ui.draft)\", notice \(self.store.notice ?? "none")")
+                    }
+                }
+            }
+        }
+    }
+
+    /// `/model`: ⏎ opens the chat's models, Esc goes back one level, ⏎ again, ↓ and ⏎ take the second.
+    private func modelSteps() {
+        let menu = panel.ui.composer
+        let steps: [(String, () -> Void)] = [
+            ("⏎", { self.post(36, "\r") }),
+            ("shot", { if let shot = Self.shot { self.save(to: shot.replacingOccurrences(of: ".png", with: "-models.png")) } }),
+            ("Esc", { self.post(53, "\u{1B}") }),
+            ("⏎", { self.post(36, "\r") }),
+            ("⌃N", { self.post(45, "n", .control) }),
+            ("⏎", { self.post(36, "\r") }),
+            ("shot", { if let shot = Self.shot { self.save(to: shot.replacingOccurrences(of: ".png", with: "-picked.png")) } }),
+        ]
+        func run(_ i: Int) {
+            guard i < steps.count else { return }
+            steps[i].1()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                Self.log("after \(steps[i].0): list open \(menu.isOpen), submenu \(menu.inSubmenu), draft \"\(self.panel.ui.draft)\", notice \(self.store.notice ?? "none")")
+                if steps[i].0 != "shot", menu.isOpen { self.printRows(menu) }
+                run(i + 1)
+            }
+        }
+        run(0)
+    }
+
     /// The island's window from the screen, glass and all. Without Screen Recording, the
     /// island as it draws itself.
     private func save(to path: String) {
@@ -304,13 +421,19 @@ final class ComposerCheck {
         let store = Store()
         fill(store)
         let thread = "check-store", odd = "check/odd id"
+        // A pull request picked with `#`: the pick keeps its record, as the island does.
+        let pr = ComposerSyntax.PullRequest(number: 48, title: "Add pull requests to the composer",
+                                            url: "https://github.com/acme/t3-notch/pull/48", headBranch: "composer-hash",
+                                            baseBranch: "main", state: "open", isDraft: false, repository: "acme/t3-notch")
+        let reference = ComposerSyntax.pullRequestReference(pr)
+        store.pullRequestRecords[reference.record["contextId"].string ?? ""] = reference.record
         let draft = [
             "Compare", ComposerSyntax.fileLink("Sources/T3Notch/Store.swift"),
             "with", ComposerSyntax.contextLink(kind: "thread", contextId: ComposerSyntax.contextId(kind: "thread", id: thread), label: "Store refactor"),
             "and", ComposerSyntax.contextLink(kind: "thread", contextId: ComposerSyntax.contextId(kind: "thread", id: odd), label: "Stories [for] the\nonboarding"),
             "on", ComposerSyntax.contextLink(kind: "environment", contextId: ComposerSyntax.contextId(kind: "environment", id: "demo"), label: "This Mac"),
             "using $code-review and", ComposerSyntax.modelMention(instance: "claudeAgent", slug: "claude-opus-5-5"),
-            "in", ComposerSyntax.fileLink(checkout), "",
+            "in", ComposerSyntax.fileLink(checkout), "for", reference.link, "",
         ].joined(separator: " ")
         log("draft: \(draft)")
         var vocabulary = ComposerSyntax.Vocabulary()
@@ -322,6 +445,18 @@ final class ComposerCheck {
         let command = store.messageCommand(draft.trimmingCharacters(in: .whitespacesAndNewlines), steer: false,
                                            threadId: threadId, id: "check")
         log("command: " + String(decoding: JSON.object(command).encoded(), as: UTF8.self))
+        // After `/clear`: the same message as a fresh session, which T3 never steers.
+        let fresh = store.messageCommand("Start over", steer: true, threadId: threadId, id: "check", fresh: true)
+        log("fresh command: " + String(decoding: JSON.object(fresh).encoded(), as: UTF8.self))
+        for text in ["/side why?", "/btw  two\nlines", "/SIDE", "/sidebar x", "x /side y"] {
+            log("side chat \(text.debugDescription) -> \(ComposerSyntax.sideChatCommand(text).map { $0.debugDescription } ?? "no")")
+        }
+        for text in ["/clear", " /CLEAR  ", "/clear now", "/clearx"] {
+            log("clear \(text.debugDescription) -> \(ComposerSyntax.isClearCommand(text))")
+        }
+        let gitlab = ComposerSyntax.PullRequest(number: 3, title: "  A\n  title  ", url: "https://gitlab.com/a/b/-/merge_requests/3",
+                                                headBranch: "x", baseBranch: "main", state: "merged", isDraft: false, repository: "a/b")
+        log("gitlab record: " + String(decoding: ComposerSyntax.pullRequestReference(gitlab).record.encoded(), as: UTF8.self))
         // Hard cases, to compare with T3's own functions.
         for path in ["src", "README", "Makefile", "a b/c (1).ts", "notes/x#1?.md", "http:/odd", "docs/", "_x*y.md", "日本/語.md", "/Users/me/My Project"] {
             log("fileLink \(path) -> \(ComposerSyntax.fileLink(path))")
@@ -336,7 +471,8 @@ final class ComposerCheck {
             let chips = ComposerSyntax.tokens(in: text, vocabulary: vocabulary).map { "\($0.kind) \"\($0.label)\"" }
             log("mention \(text) -> \(chips.isEmpty ? "text" : chips.joined(separator: ", "))")
         }
-        for (text, caret) in [("hi @sto", 7), ("$5 off", 2), ("$code", 5), ("/src/a", 6), ("x /re", 5), ("a@b", 3)] {
+        for (text, caret) in [("hi @sto", 7), ("$5 off", 2), ("$code", 5), ("/src/a", 6), ("x /re", 5), ("a@b", 3),
+                              ("see #", 5), ("see #12", 7), ("(#fix", 5), ("a#1", 3), ("@#1", 3), ("$#1", 3), ("#_x", 3), ("[#é-2", 5)] {
             log("trigger \"\(text)\"@\(caret) -> \(String(describing: ComposerSyntax.trigger(in: text, caret: caret)))")
         }
     }

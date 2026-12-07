@@ -3,13 +3,29 @@ import SwiftUI
 
 /// One row of the composer's list: what it shows and what a pick writes into the draft.
 struct ComposerItem: Identifiable, Equatable {
-    enum Kind: Equatable { case file, folder, project, thread, machine, model, skill, command }
+    enum Kind: Equatable { case file, folder, project, thread, machine, model, skill, command, pullRequest }
+    /// What a pick does besides writing `insert`: T3's own commands act on the chat.
+    enum Action: Equatable {
+        /// `/model`: the list shows the chat's models.
+        case models
+        /// A row of that list: the chat's model becomes this one.
+        case setModel(instance: String, slug: String, name: String)
+        /// `/clear`: the next message starts a fresh session.
+        case clear
+        /// A `#` row: the text is the link; the island keeps the record for the send.
+        case pullRequest(ComposerSyntax.PullRequest)
+    }
     let id: String
     let kind: Kind
     let label: String
     var detail: String?
     /// The text that replaces the typed word, in T3's format, with the space after it.
     let insert: String
+    var action: Action?
+    /// The icon's colour, when it says something (a pull request's state). Fixed colours only.
+    var tint: Color?
+    /// A check mark at the end of the row: the chat's current model.
+    var current = false
 
     var symbol: String {
         switch kind {
@@ -21,11 +37,18 @@ struct ComposerItem: Identifiable, Equatable {
         case .model: return "cpu"
         case .skill: return "sparkle"
         case .command: return "terminal"
+        case .pullRequest:
+            guard case .pullRequest(let pr) = action else { return "arrow.triangle.pull" }
+            switch pr.state {
+            case "merged": return "arrow.triangle.merge"
+            case "closed": return "xmark.circle"
+            default: return pr.isDraft ? "circle.dashed" : "arrow.triangle.pull"
+            }
         }
     }
 }
 
-/// The list that opens beside the caret when you type `@`, `$` or `/` in the message field.
+/// The list that opens beside the caret when you type `@`, `$`, `/` or `#` in the message field.
 /// The field reports the word before the caret; the controller fills the rows for the chat
 /// the message goes to; the keys move in the list while it is open.
 @Observable
@@ -47,6 +70,13 @@ final class ComposerMenu {
     @ObservationIgnored var onQuery: ((ComposerSyntax.Trigger) -> Void)?
     /// The field replaces a range of the draft with a pick.
     @ObservationIgnored var replace: ((NSRange, String) -> Void)?
+    /// The controller runs a row's action. True: it handled the pick, so the menu writes nothing.
+    @ObservationIgnored var onAction: ((ComposerItem, ComposerSyntax.Trigger) -> Bool)?
+
+    /// The rows one level up and the row that opened this level, while a row's own list
+    /// (`/model`) shows. Esc goes back to them.
+    @ObservationIgnored private var parent: (items: [ComposerItem], index: Int)?
+    var inSubmenu: Bool { parent != nil }
 
     var isOpen: Bool { trigger != nil && !items.isEmpty }
 
@@ -60,41 +90,63 @@ final class ComposerMenu {
         }
         let sameWord = shown != nil && shown?.range.location == trigger?.range.location && shown?.kind == trigger?.kind
         trigger = shown
+        parent = nil
         if let rect { anchor = rect }
         guard let shown else { items = []; return }
         if !sameWord { items = [] }
         onQuery?(shown)
     }
 
-    /// New rows for the word. Rows for an older word are dropped.
+    /// New rows for the word. Rows for an older word, or for the level under a row's own
+    /// list, are dropped.
     func show(_ rows: [ComposerItem], for word: ComposerSyntax.Trigger) {
-        guard word == trigger else { return }
+        guard word == trigger, parent == nil else { return }
+        setItems(rows)
+    }
+
+    private func setItems(_ rows: [ComposerItem], highlight: Int? = nil) {
         if rows.map(\.id) != items.map(\.id) { picker.byPointer = false; picker.index = 0 }
         items = rows
         picker.count = rows.count
+        if let highlight { picker.index = highlight }
         picker.index = min(picker.index, max(rows.count - 1, 0))
     }
 
-    /// Esc: the list closes, the text stays.
+    /// A row's own list, one level down. The typed word stays; Esc comes back up.
+    func push(_ rows: [ComposerItem]) {
+        guard trigger != nil, !rows.isEmpty else { return }
+        parent = (items, picker.index)
+        setItems(rows, highlight: rows.firstIndex(where: \.current) ?? 0)
+    }
+
+    /// Esc: one level up, else the list closes and the text stays.
     func dismiss() {
+        if let up = parent {
+            parent = nil
+            setItems(up.items, highlight: up.index)
+            return
+        }
         guard let trigger else { return }
         dismissed = (trigger.range.location, trigger.kind)
         self.trigger = nil
         items = []
     }
 
-    /// ⏎, Tab or a click: the word becomes the pick.
+    /// ⏎, Tab or a click: the word becomes the pick, or the pick's action runs.
     func accept(_ index: Int? = nil) {
         let i = index ?? picker.index
         guard let trigger, items.indices.contains(i) else { return }
         let item = items[i]
+        if item.action != nil, onAction?(item, trigger) == true { return }
         self.trigger = nil
+        parent = nil
         items = []
         replace?(trigger.range, item.insert)
     }
 
     func close() {
         trigger = nil
+        parent = nil
         items = []
         dismissed = nil
     }
@@ -112,8 +164,8 @@ final class ComposerCandidates {
     let store: Store
     init(store: Store) { self.store = store }
 
-    /// Each environment's providers and own label, as `server.getConfig` gave them.
-    private var configs: [String: (providers: [JSON], label: String?, settings: JSON, at: Date)] = [:]
+    /// Each environment's providers, own label, settings and capabilities, as `server.getConfig` gave them.
+    private var configs: [String: (providers: [JSON], label: String?, settings: JSON, capabilities: JSON, at: Date)] = [:]
     private var loadingConfig: Set<String> = []
     /// Workspace snapshots asked for already, by environment, instance and folder.
     private var refreshed: Set<String> = []
@@ -122,10 +174,14 @@ final class ComposerCandidates {
     private var localFiles: [String: (paths: [String], folders: Set<String>, at: Date)] = [:]
 
     /// A fake provider list, for the check (`--composer-menu`).
-    func demoConfig(environmentId: String, providers: [JSON], label: String, settings: JSON = [:]) {
-        configs[environmentId] = (providers, label, settings, .distantFuture)
+    func demoConfig(environmentId: String, providers: [JSON], label: String, settings: JSON = [:], capabilities: JSON = [:]) {
+        configs[environmentId] = (providers, label, settings, capabilities, .distantFuture)
         onVocabulary?()
     }
+    /// Fake pull requests by project id, for the check: `pullRequests.list` is not called.
+    var demoPullRequests: [String: [JSON]]?
+    /// How many selections the draft holds. T3 offers `/compact` only in an otherwise empty composer.
+    var clipCount: () -> Int = { 0 }
     /// Called when a provider list arrives, so the field can name its skill chips.
     var onVocabulary: (() -> Void)?
 
@@ -137,15 +193,20 @@ final class ComposerCandidates {
         let environmentId: String
         let cwd: String?
         let instance: String?
+        /// The chat's shell row. Nil for a new chat.
+        var thread: JSON? = nil
+        var project: JSON? = nil
     }
 
     private func chat(_ key: String?) -> Chat? {
         guard let key else { return nil }
         if let project = store.newChatProject(key) { return newChat(key, project: project) }
         guard let thread = store.threads[key], let env = thread["environmentId"].string else { return nil }
-        let cwd = thread["worktreePath"].string ?? store.project(for: thread)?["workspaceRoot"].string
+        let project = store.project(for: thread)
+        let cwd = thread["worktreePath"].string ?? project?["workspaceRoot"].string
         return Chat(key: key, environmentId: env, cwd: cwd,
-                    instance: thread["providerInstanceId"].string ?? thread["modelSelection"]["instanceId"].string)
+                    instance: thread["providerInstanceId"].string ?? thread["modelSelection"]["instanceId"].string,
+                    thread: thread, project: project)
     }
 
     /// A new chat works in its project's folder, with the provider of the project's default
@@ -157,7 +218,7 @@ final class ComposerCandidates {
         let model = config.map { Store.projectSetting("defaultModelSelection", project: project, settings: $0.settings) }
         let instance = model?["instanceId"].string
             ?? config?.providers.first(where: Self.ready)?["instanceId"].string
-        return Chat(key: key, environmentId: env, cwd: project["workspaceRoot"].string, instance: instance)
+        return Chat(key: key, environmentId: env, cwd: project["workspaceRoot"].string, instance: instance, project: project)
     }
 
     /// The names the field shows for this chat's chips.
@@ -211,6 +272,8 @@ final class ComposerCandidates {
                     menu.show(self.commandRows(chat, word: word), for: word)
                 }
             }
+        case .pullRequest:
+            pullRequestSearch(chat, word: word, menu: menu)
         case .path:
             let known = threadRows(chat, query: word.query) + machineRows(chat, query: word.query)
                 + modelRows(chat, query: word.query) + projectRows(chat, query: word.query)
@@ -392,26 +455,42 @@ final class ComposerCandidates {
         return fields.compactMap { value, base in score(value, q, fuzzy: base < 20).map { $0 + base } }.min()
     }
 
-    /// T3's `/` list: at the start of the message the agent's own commands, and anywhere the
-    /// chat's skills as `/skill:name` rows while T3's "Show skills in the slash menu" is on. A
-    /// command with a shown skill's name is left out; a skill row writes `$name`, as `$` does.
+    /// T3's `/` list (`useComposerMenuItems`): T3's own commands, then the agent's, then the
+    /// chat's skills as `/skill:name` rows while T3's "Show skills in the slash menu" is on.
+    /// The agent's commands, `/side`, `/btw` and `/clear` are offered only at the start of the
+    /// message. A command with the name of a skill you may call is left out, as T3 does; a
+    /// skill row writes `$name`, as `$` does.
     private func commandRows(_ chat: Chat, word: ComposerSyntax.Trigger) -> [ComposerItem] {
         guard let provider = provider(chat) else { return [] }
-        let shownSkills = showSkillsInSlashMenu() ? skills(of: provider, cwd: chat.cwd) : []
-        let skillNames = Set(shownSkills.compactMap { $0["name"].string?.lowercased() })
+        let allSkills = skills(of: provider, cwd: chat.cwd)
+        let shownSkills = showSkillsInSlashMenu() ? allSkills : []
+        let skillNames = Set(allSkills.compactMap { $0["name"].string?.lowercased() })
+        let builtIns = word.atPromptStart ? ownCommands(chat) : ownCommands(chat).filter { $0.id == "slash:model" }
+        let fresh = builtIns.contains { $0.id == "slash:clear" }
         let snapshot = snapshot(of: provider, cwd: chat.cwd)
         let commands = !word.atPromptStart ? [] : (snapshot?["slashCommands"].array ?? provider["slashCommands"].array ?? [])
-            .filter { !skillNames.contains(($0["name"].string ?? "").lowercased()) }
+            .filter { c in
+                let name = (c["name"].string ?? "").lowercased()
+                // T3's `/clear` replaces the agent's; `/compact` needs a quiet, otherwise empty composer.
+                return !skillNames.contains(name) && (name != "clear" || !fresh) && (name != "compact" || compactAvailable(chat, word: word))
+            }
         let q = word.query.trimmingCharacters(in: .whitespaces).lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        // T3's `searchSlashCommandItems`: by score, then commands before skills, then by name.
+        // T3's `searchSlashCommandItems`: by score, then T3's commands, the agent's, skills, then by name.
         var ranked: [(score: Int, tie: String, item: ComposerItem)] = []
+        for item in builtIns {
+            let name = String(item.label.dropFirst())
+            let about = (item.detail ?? "").lowercased()
+            let best = q.isEmpty ? 0 : [Self.score(name, q), Self.score(about, q, fuzzy: false).map { $0 + 20 }].compactMap { $0 }.min()
+            guard let best else { continue }
+            ranked.append((best, "0\u{0}" + name, item))
+        }
         for c in commands {
             guard let name = c["name"].string else { continue }
             let about = (c["description"].string ?? "").lowercased()
             let best = q.isEmpty ? 0 : [Self.score(name.lowercased(), q), Self.score(about, q, fuzzy: false).map { $0 + 20 }].compactMap { $0 }.min()
             guard let best else { continue }
             ranked.append((best, "1\u{0}" + name, ComposerItem(id: "command:\(name)", kind: .command, label: "/" + name,
-                                                               detail: c["description"].string, insert: "/\(name) ")))
+                                                               detail: c["description"].string ?? c["input"]["hint"].string, insert: "/\(name) ")))
         }
         for skill in shownSkills {
             guard let name = skill["name"].string else { continue }
@@ -427,6 +506,285 @@ final class ComposerCandidates {
         }
         if !q.isEmpty { ranked.sort { ($0.score, $0.tie) < ($1.score, $1.tie) } }
         return ranked.prefix(50).map(\.item)
+    }
+
+    /// T3's own commands for this chat, when T3 would offer them: `/model` (a chat's model),
+    /// `/side` and `/btw` (a side chat, from a chat that is neither one nor a subagent, on a
+    /// server with side chats), `/clear` (a fresh session, once the chat has messages and
+    /// waits on nothing). A new chat has none: the island starts it with its project's model.
+    private func ownCommands(_ chat: Chat) -> [ComposerItem] {
+        guard let thread = chat.thread else { return [] }
+        let capabilities = configs[chat.environmentId]?.capabilities ?? [:]
+        var rows = [ComposerItem(id: "slash:model", kind: .command, label: "/model",
+                                 detail: "Switch response model for this thread", insert: "", action: .models)]
+        if capabilities["sideChats"].bool == true, thread["lineage"]["sideChat"].bool != true,
+           thread["lineage"]["relationshipToParent"].string != "subagent" {
+            rows.append(ComposerItem(id: "slash:side", kind: .command, label: "/side",
+                                     detail: "Ask a side question in a new side chat", insert: "/side "))
+            rows.append(ComposerItem(id: "slash:btw", kind: .command, label: "/btw", detail: "Same as /side", insert: "/btw "))
+        }
+        if capabilities["freshContext"].bool == true, Self.hasMessages(thread), thread["pendingRuntimeRequest"].isNull {
+            rows.append(ComposerItem(id: "slash:clear", kind: .command, label: "/clear",
+                                     detail: "Start a fresh session; earlier messages stay visible", insert: "", action: .clear))
+        }
+        return rows
+    }
+
+    /// T3's `compactSlashCommandAvailable`: a chat with a conversation that waits on nothing,
+    /// and nothing in the composer but the word.
+    private func compactAvailable(_ chat: Chat, word: ComposerSyntax.Trigger) -> Bool {
+        guard let thread = chat.thread, Self.hasMessages(thread), thread["pendingRuntimeRequest"].isNull else { return false }
+        return word.alone && clipCount() == 0
+    }
+
+    /// Whether T3 offers `/clear` for the chat with this key now.
+    func canClear(_ key: String?) -> Bool { chat(key).map { ownCommands($0).contains { $0.id == "slash:clear" } } ?? false }
+    /// Whether T3 offers `/side` for the chat with this key.
+    func canSideChat(_ key: String?) -> Bool { chat(key).map { ownCommands($0).contains { $0.id == "slash:side" } } ?? false }
+
+    static func hasMessages(_ thread: JSON) -> Bool {
+        !thread["latestUserMessageAt"].isNull || (thread["visibleItemCount"].double ?? 0) > 0
+    }
+
+    /// `/model`'s list: the models of the chat's own provider, the chat's model marked. T3
+    /// saves a pick of another provider only with the next message, so those are left out.
+    func modelChoices(for key: String?) -> [ComposerItem] {
+        guard let chat = chat(key), let thread = chat.thread, let provider = provider(chat) else { return [] }
+        let inst = provider["instanceId"].string ?? ""
+        let shown = provider["displayName"].string ?? inst
+        let currentSlug = thread["modelSelection"]["instanceId"].string == inst ? thread["modelSelection"]["model"].string : nil
+        return models(of: provider, cwd: chat.cwd).compactMap { model in
+            guard let slug = model["slug"].string, model["isLegacy"].bool != true,
+                  model["isUnavailable"].bool != true || slug == currentSlug else { return nil }
+            let name = model["name"].string ?? slug
+            var item = ComposerItem(id: "set-model:\(inst)/\(slug)", kind: .model, label: name, detail: shown, insert: "",
+                                    action: .setModel(instance: inst, slug: slug, name: name))
+            item.current = slug == currentSlug
+            return item
+        }
+    }
+
+    // MARK: Pull requests
+
+    /// T3's limits for the `#` list: 99 asked for, 12 shown.
+    private static let pullRequestListLimit = 99, pullRequestResultLimit = 12
+    /// What `pullRequests.list` gave, by machine, project and words, for half a minute.
+    private var pullRequestLists: [String: (result: JSON, at: Date)] = [:]
+    private var pullRequestDetails: [String: JSON] = [:]
+
+    /// The chat's project and its repository as T3 names it (`repositorySelector`): no list
+    /// without both, as in T3.
+    private func pullRequestScope(_ chat: Chat) -> (projectId: String, repository: String)? {
+        guard let project = chat.project, let id = project["id"].string else { return nil }
+        let identity = project["repositoryIdentity"]
+        let repository = identity["displayName"].string
+            ?? identity["owner"].string.flatMap { owner in identity["name"].string.map { "\(owner)/\($0)" } }
+        guard let repository else { return nil }
+        return (id, repository)
+    }
+
+    /// The `#` rows, as T3's: no words or a number lists the repository's pull requests and
+    /// filters them by number (asking for the exact one when the list lacks it); words search
+    /// on the host. Both wait 180 ms after the last key, as T3 does.
+    private func pullRequestSearch(_ chat: Chat, word: ComposerSyntax.Trigger, menu: ComposerMenu) {
+        guard let scope = pullRequestScope(chat) else { menu.show([], for: word); return }
+        let query = word.query
+        let isNumber = query.range(of: "^\\d*$", options: .regularExpression) != nil
+        let listKey = [chat.environmentId, scope.projectId, isNumber ? "" : query].joined(separator: "\u{1F}")
+        if let hit = pullRequestLists[listKey], Date().timeIntervalSince(hit.at) < 30 {
+            menu.show(pullRequestRows(chat, scope: scope, list: hit.result, query: query), for: word)
+            if !isNumber || query.isEmpty { return }
+        }
+        Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(180))
+            guard let self, menu.trigger == word else { return }
+            let list: JSON
+            if let hit = self.pullRequestLists[listKey], Date().timeIntervalSince(hit.at) < 30 { list = hit.result }
+            else {
+                guard let fetched = await self.listPullRequests(chat, projectId: scope.projectId, query: isNumber ? nil : query) else {
+                    menu.show([], for: word); return
+                }
+                self.pullRequestLists[listKey] = (fetched, Date())
+                list = fetched
+            }
+            guard menu.trigger == word else { return }
+            menu.show(self.pullRequestRows(chat, scope: scope, list: list, query: query), for: word)
+            // A number the list lacks: T3 asks for that one pull request.
+            guard isNumber, let number = Int(query), number > 0,
+                  !(list["entries"].array ?? []).contains(where: { Self.sameRepository($0, scope) && $0["number"].double == Double(number) })
+            else { return }
+            let detailKey = [chat.environmentId, scope.projectId, scope.repository, String(number)].joined(separator: "\u{1F}")
+            if self.pullRequestDetails[detailKey] == nil,
+               let detail = await self.pullRequestDetail(chat, projectId: scope.projectId, repository: scope.repository, number: number) {
+                self.pullRequestDetails[detailKey] = detail
+            }
+            guard menu.trigger == word, self.pullRequestDetails[detailKey] != nil else { return }
+            menu.show(self.pullRequestRows(chat, scope: scope, list: list, query: query), for: word)
+        }
+    }
+
+    private func listPullRequests(_ chat: Chat, projectId: String, query: String?) async -> JSON? {
+        if let demo = demoPullRequests {
+            let entries = (demo[projectId] ?? []).filter { e in
+                guard let q = query?.lowercased(), !q.isEmpty else { return true }
+                return Self.matchesPullRequest(e, q)
+            }
+            return ["entries": .array(entries), "providers": [["host": "github.com", "searchesOnHost": false]], "errors": []]
+        }
+        guard let rpc = store.rpc(for: chat.environmentId) else { return nil }
+        var input: [String: JSON] = ["state": "all", "projectId": .string(projectId), "limit": .number(Double(Self.pullRequestListLimit))]
+        if let query, !query.isEmpty { input["query"] = .string(String(query.prefix(200))) }
+        return try? await rpc.call("pullRequests.list", .object(input))
+    }
+
+    private func pullRequestDetail(_ chat: Chat, projectId: String, repository: String, number: Int) async -> JSON? {
+        if demoPullRequests != nil { return nil }
+        guard let rpc = store.rpc(for: chat.environmentId) else { return nil }
+        let detail = try? await rpc.call("pullRequests.detail", ["projectId": .string(projectId), "repository": .string(repository),
+                                                                 "number": .number(Double(number))])
+        return detail?["number"].double == Double(number) ? detail : nil
+    }
+
+    private static func sameRepository(_ entry: JSON, _ scope: (projectId: String, repository: String)) -> Bool {
+        entry["projectId"].string == scope.projectId
+            && (entry["repository"].string ?? "").trimmingCharacters(in: .whitespaces).lowercased()
+            == scope.repository.trimmingCharacters(in: .whitespaces).lowercased()
+    }
+
+    /// T3's `filterComposerPullRequestMatches` (no words or a number) and
+    /// `withLinkedComposerPullRequestsFirst` with `rankPullRequestMatches` (words). The pull
+    /// requests linked to the chat come first.
+    private func pullRequestRows(_ chat: Chat, scope: (projectId: String, repository: String), list: JSON, query: String) -> [ComposerItem] {
+        let linked = (chat.thread?["pullRequests"].array ?? []).compactMap { link -> JSON? in
+            let snap = link["snapshot"]
+            guard link["source"].string != "stack-dismissed", !snap.isNull else { return nil }
+            return ["projectId": .string(scope.projectId), "host": link["host"], "repository": link["repository"],
+                    "number": link["number"], "url": link["url"], "title": snap["title"], "headBranch": snap["headBranch"],
+                    "baseBranch": snap["baseBranch"], "state": snap["state"], "isDraft": snap["isDraft"],
+                    "updatedAt": snap["updatedAt"].isNull ? link["linkedAt"] : snap["updatedAt"]]
+        }
+        let entries = list["entries"].array ?? []
+        let matches: [JSON]
+        if query.range(of: "^\\d*$", options: .regularExpression) != nil {
+            let detailKey = [chat.environmentId, scope.projectId, scope.repository, query].joined(separator: "\u{1F}")
+            var exact: [JSON] = []
+            if let d = pullRequestDetails[detailKey], case .object(var o) = d {
+                o["host"] = .string(URL(string: d["url"].string ?? "")?.host ?? "")
+                o["projectId"] = .string(scope.projectId)
+                exact = [.object(o)]
+            }
+            let n = Int(query)
+            let fits = { (e: JSON) in query.isEmpty || e["number"].double.map { Int($0) == n || String(Int($0)).contains(query) } == true }
+            let linkedFits = linked.filter(fits)
+            let linkedKeys = Set(linkedFits.map(Self.pullRequestKey))
+            var unique: [String: JSON] = [:], order: [String] = []
+            for e in (exact + entries).filter({ Self.sameRepository($0, scope) && fits($0) }) + linkedFits {
+                let k = Self.pullRequestKey(e)
+                if unique[k] == nil { unique[k] = e; order.append(k) }
+            }
+            let isExact = { (e: JSON) in n != nil && e["number"].double.map { Int($0) } == n }
+            matches = order.compactMap { unique[$0] }.enumerated().sorted { a, b in
+                let (l, r) = (a.element, b.element)
+                if isExact(l) != isExact(r) { return isExact(l) }
+                let ll = linkedKeys.contains(Self.pullRequestKey(l)), rl = linkedKeys.contains(Self.pullRequestKey(r))
+                if ll != rl { return ll }
+                let lt = Self.time(l["updatedAt"]), rt = Self.time(r["updatedAt"])
+                return lt != rt ? lt > rt : a.offset < b.offset
+            }.map(\.element)
+        } else {
+            let providers = list["providers"].array ?? []
+            let fold = Self.fold(query)
+            let found = entries.filter { e in
+                guard Self.sameRepository(e, scope) else { return false }
+                let onHost = providers.first { $0["host"].string == e["host"].string }?["searchesOnHost"].bool == true
+                return onHost || Self.matchesPullRequest(e, fold)
+            }
+            let ranked = found.enumerated().sorted { a, b in
+                let ls = Self.pullRequestScore(a.element, fold), rs = Self.pullRequestScore(b.element, fold)
+                if ls != rs { return ls > rs }
+                let lt = Self.time(a.element["updatedAt"]), rt = Self.time(b.element["updatedAt"])
+                return lt != rt ? lt > rt : a.offset < b.offset
+            }.map(\.element)
+            let byKey = Dictionary(ranked.map { (Self.pullRequestKey($0), $0) }, uniquingKeysWith: { a, _ in a })
+            let words = fold.split(whereSeparator: \.isWhitespace).map(String.init)
+            let first = linked.compactMap { l -> JSON? in
+                if let m = byKey[Self.pullRequestKey(l)] { return m }
+                let text = Self.fold("#\(Int(l["number"].double ?? 0)) \(l["title"].string ?? "") \(l["repository"].string ?? "") \(l["headBranch"].string ?? "")")
+                return words.allSatisfy { text.contains($0) } ? l : nil
+            }
+            let firstKeys = Set(first.map(Self.pullRequestKey))
+            matches = first + ranked.filter { !firstKeys.contains(Self.pullRequestKey($0)) }
+        }
+        return matches.prefix(Self.pullRequestResultLimit).compactMap { e in
+            guard let number = e["number"].double.map({ Int($0) }), let url = e["url"].string else { return nil }
+            let repository = e["repository"].string ?? scope.repository
+            let pr = ComposerSyntax.PullRequest(number: number, title: e["title"].string ?? "", url: url,
+                                                headBranch: e["headBranch"].string ?? "", baseBranch: e["baseBranch"].string ?? "",
+                                                state: e["state"].string ?? "open", isDraft: e["isDraft"].bool ?? false,
+                                                repository: repository)
+            let sameRepository = repository.trimmingCharacters(in: .whitespaces).lowercased()
+                == scope.repository.trimmingCharacters(in: .whitespaces).lowercased()
+            let reference = ComposerSyntax.pullRequestReference(pr)
+            return ComposerItem(id: "pull-request:\(scope.projectId):\(Self.pullRequestKey(e))", kind: .pullRequest,
+                                label: "#\(number)", detail: sameRepository ? pr.title : "\(repository) \u{00B7} \(pr.title)",
+                                insert: reference.link + " ", action: .pullRequest(pr), tint: Self.stateTint(pr))
+        }
+    }
+
+    /// The state's colour, fixed: open green, draft grey, merged purple, closed red.
+    private static func stateTint(_ pr: ComposerSyntax.PullRequest) -> Color {
+        switch pr.state {
+        case "merged": return Color(red: 0.64, green: 0.47, blue: 0.98)
+        case "closed": return Color(red: 0.97, green: 0.40, blue: 0.40)
+        default: return pr.isDraft ? Color.white.opacity(0.55) : Color(red: 0.35, green: 0.80, blue: 0.47)
+        }
+    }
+
+    /// T3's `threadPullRequestKeyOf`: the host, the repository and the number.
+    private static func pullRequestKey(_ e: JSON) -> String {
+        let host = e["host"].string ?? URL(string: e["url"].string ?? "")?.host ?? ""
+        return "\(host.lowercased())/\((e["repository"].string ?? "").lowercased())#\(Int(e["number"].double ?? 0))"
+    }
+
+    /// T3's `foldPullRequestCompletionSearch`.
+    static func fold(_ text: String) -> String {
+        text.lowercased().replacingOccurrences(of: "(?<=i)\u{0307}", with: "", options: .regularExpression)
+            .precomposedStringWithCanonicalMapping.replacingOccurrences(of: "\u{03C2}", with: "\u{03C3}")
+    }
+
+    /// T3's `matchesPullRequestQuery`: every word in the number, title, repository, branch or author.
+    private static func matchesPullRequest(_ e: JSON, _ query: String) -> Bool {
+        let q = fold(query.trimmingCharacters(in: .whitespaces))
+        guard !q.isEmpty else { return true }
+        let hay = fold("#\(Int(e["number"].double ?? 0)) \(e["title"].string ?? "") \(e["repository"].string ?? "") \(e["headBranch"].string ?? "") \(e["author"]["login"].string ?? "")")
+        return q.split(whereSeparator: \.isWhitespace).allSatisfy { hay.contains($0) }
+    }
+
+    /// T3's `scorePullRequestMatch`. Higher is better.
+    private static func pullRequestScore(_ e: JSON, _ query: String) -> Int {
+        let needle = fold(query.trimmingCharacters(in: .whitespaces))
+        guard !needle.isEmpty else { return 0 }
+        let number = needle.hasPrefix("#") ? String(needle.dropFirst()) : needle
+        if String(Int(e["number"].double ?? -1)) == number { return 100 }
+        let title = fold(e["title"].string ?? "")
+        let terms = needle.split(whereSeparator: \.isWhitespace).map(String.init)
+        if title == needle { return 90 }
+        if title.contains(needle) { return 80 }
+        if terms.count > 1, terms.allSatisfy({ title.contains($0) }) { return 70 }
+        if fold(e["headBranch"].string ?? "").contains(needle) { return 60 }
+        if fold(e["author"]["login"].string ?? "").contains(needle) { return 50 }
+        if fold(e["repository"].string ?? "").contains(needle) { return 40 }
+        if terms.contains(where: { title.contains($0) }) { return 30 }
+        return 10
+    }
+
+    private static func time(_ value: JSON) -> Double {
+        guard let s = value.string else { return 0 }
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let d = f.date(from: s) { return d.timeIntervalSince1970 }
+        f.formatOptions = [.withInternetDateTime]
+        return f.date(from: s)?.timeIntervalSince1970 ?? 0
     }
 
     /// T3's "Show skills in the slash menu", a setting of T3's own window on this Mac.
@@ -480,7 +838,8 @@ final class ComposerCandidates {
             guard let self else { return }
             self.loadingConfig.remove(env)
             guard let config else { return }
-            self.configs[env] = (config["providers"].array ?? [], config["environment"]["label"].string, config["settings"], Date())
+            self.configs[env] = (config["providers"].array ?? [], config["environment"]["label"].string, config["settings"],
+                                 config["environment"]["capabilities"], Date())
             self.onVocabulary?()
             done?()
         }
@@ -495,7 +854,7 @@ final class ComposerCandidates {
         Task { [weak self] in
             guard let result = try? await rpc.call("server.refreshProviders", ["instanceId": .string(instance), "cwd": .string(cwd)]),
                   let providers = result["providers"].array, let self, let old = self.configs[chat.environmentId] else { return }
-            self.configs[chat.environmentId] = (providers, old.label, old.settings, old.at)
+            self.configs[chat.environmentId] = (providers, old.label, old.settings, old.capabilities, old.at)
             self.onVocabulary?()
         }
     }
@@ -589,16 +948,20 @@ private struct ComposerRows: View {
             ForEach(Array(menu.items.enumerated()), id: \.element.id) { i, item in
                 HStack(spacing: 8) {
                     Image(systemName: item.symbol)
-                        .font(.system(size: 11)).foregroundStyle(Self.secondary)
+                        .font(.system(size: 11)).foregroundStyle(item.tint ?? Self.secondary)
                         .frame(width: 16)
                     Text(item.label).font(.system(size: 13, weight: .medium)).lineLimit(1)
                         .foregroundStyle(Self.primary)
                         .layoutPriority(1)
                     if let detail = item.detail, !detail.isEmpty {
                         Text(detail).font(.system(size: 12)).foregroundStyle(Self.secondary)
-                            .lineLimit(1).truncationMode(.middle)
+                            // A path keeps both ends; a sentence or a title is cut at its end.
+                            .lineLimit(1).truncationMode([.skill, .command, .pullRequest].contains(item.kind) ? .tail : .middle)
                     }
                     Spacer(minLength: 0)
+                    if item.current {
+                        Image(systemName: "checkmark").font(.system(size: 10, weight: .semibold)).foregroundStyle(Self.secondary)
+                    }
                 }
                 .padding(.horizontal, 8).frame(height: 28)
                 .contentShape(Rectangle())

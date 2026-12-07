@@ -351,6 +351,8 @@ struct OverlayView: View {
                     // The composer's list floats over the reply, so nothing else moves.
                     .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) { bodyFrame = $0 }
                     .overlay(alignment: .topLeading) { composerMenu }
+                    .overlay(alignment: .topTrailing) { composerNotice }
+                    .animation(Motion.content, value: store.notice)
                 }
                 if case .failed(let message) = ui.updater?.state {
                     Text(message).font(.caption).foregroundStyle(.red.opacity(0.9)).lineLimit(3)
@@ -796,6 +798,20 @@ struct OverlayView: View {
                 ui.onTypingChange?(now)
             }
             .animation(Motion.open, value: typing)
+    }
+
+    /// What a `/` command did, for a moment, over the reply's top corner. Fixed colours, so
+    /// it reads the same on any background.
+    @ViewBuilder private var composerNotice: some View {
+        if ui.mode == .expanded, let text = store.notice {
+            Text(text).font(.caption.weight(.medium)).foregroundStyle(Color.white).lineLimit(1)
+                .padding(.horizontal, 10).padding(.vertical, 5)
+                .background(Capsule().fill(Color(white: 0.17)))
+                .overlay(Capsule().strokeBorder(Color.white.opacity(0.14), lineWidth: 0.5))
+                .padding(6)
+                .allowsHitTesting(false)
+                .transition(.opacity)
+        }
     }
 
     /// The composer's list, above the message field, its left edge at the start of the word
