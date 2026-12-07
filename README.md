@@ -23,7 +23,9 @@ The keys being pressed show in the bottom-right corner. [Watch the full-quality 
   Images the agent puts in its reply (screenshots, charts) show in place; click one to open it.
 - **Steer or queue.** ⏎ steers the turn that is running; ⌘⏎ queues your message after it. A setting swaps the two.
 - **Pick the chat.** ⌘K opens a list that mirrors T3's sidebar: pinned, then active, then the rest, with
-  project, status, time, branch and provider. With no chat picked, the island opens on this list.
+  project, status, time, branch and provider. With no chat picked, the island opens on this list. Type a
+  project's name and the list also offers a new chat in that project, marked with a plus, after the chats: a
+  message sent there starts the chat in T3 with it as the first message, and the island goes to that chat.
 - **Comment on anything.** Hold ⌃⌥ in any app and the element under the pointer lights up (scroll to grow or
   shrink it, or drag a rectangle). Click it, type a comment, and ⏎ puts the picture of it with your comment in
   the island, ready to send to the chat; ⌘⏎ sends it to the chat at once. The island does not have to be open.
@@ -276,6 +278,7 @@ model which chat a selection belongs to. The default is OpenRouter's Decisions e
   - **Suggested** (another chat has from 0.3 up to 0.6): the selection stays with the last opened chat, and
     the chip, tinted in the accent colour, offers the other one.
   - Your own ⇥ or a pick from the list is final: a later answer does not change it.
+  - A new chat (see below) shows as its project's name with a plus, in both states.
 - A selection that went to another chat shows, for about 2 s, an accent arrow in place of the chat's dot in
   the island, and then an accent arrow beside the chat's name. A click on that arrow or ⌘Z sends it back.
   A selection sent now shows the chat's name in the accent colour in the notch's notice instead.
@@ -291,6 +294,25 @@ which runs a crew of agents and, optionally, second mates. With a rule that send
 chat titled "First mate" and infrastructure selections to "Second mate (infra)",
 `scripts/route-check/firstmate.json` went from 2 of 6 right (4 left where they were) to 6 of 6 right, and
 the clear crew task still went to its own chat.
+
+**New chats.** When your rules name a project, routing may also start a new chat in it, for a selection
+that fits no chat. The projects your rules name (at most 8) go to the model after the chats, marked as new
+chats, and the model picks one only when your rules ask for a new chat for that selection. The chat is made
+only when you send, with your comment and the picture as its first message, as from the chat list. Without
+rules, or with rules that name no project, routing asks what it asked before. Work and personal things look
+alike to the model, so say which is which. The window title is the strongest sign: list your chat app's
+workspace names (Slack, Teams), which show in it. For example, with `<Work>` and `Home` as your projects:
+
+```text
+When no chat clearly fits the selection, start a new chat: in <Work> for work things, and in Home for
+personal things. Work things: anything in the <Company> workspace of Slack, Teams or Outlook (its name
+shows in the window title), mail and meetings with <Company> colleagues, <work tools and sites>, and
+tickets like <ABC-123>. Everything else is personal. A selection that fits a chat still goes to that chat.
+```
+
+Save it with `t3notch settings set routeRules --file rules.txt`. With such a rules text,
+`scripts/route-check/new-chat.json` (6 selections that fit no chat, 3 personal and 3 work) went 6 of 6 to
+the right new chat, and the two new-chat cases in `cases.json` went to theirs too.
 
 **What goes to the provider**, for each call:
 
@@ -309,6 +331,7 @@ the clear crew task still went to its own chat.
   messages themselves.
 - With **Send last messages** on, also each chat's last message (at most 200 characters).
 - Your rules, when you wrote any.
+- The names of the projects your rules name (at most 8), as places for a new chat.
 
 The key is in the login Keychain (`<bundle id>.route-key`), never in a file, the settings or a log. The
 map of where your last selection from each page or window went (at most 200 places) is in the app's

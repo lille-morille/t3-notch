@@ -45,6 +45,11 @@ dev copy (`pkill -f "/T3 Notch Dev.app/Contents/MacOS/"`) and start the release
   field's chat name (or the chat list's shortcut) opens the island's own `ChatPicker` under it, with its
   own `PickerState`; a pick sets the target chat, as ⇥ does.
 - `Sources/T3Notch/ChatPicker.swift`: the chat list and `PickerState` (search, highlight, pointer).
+- `Sources/T3Notch/NewChat.swift`: a new chat in a project as a place to send to (see "New chats").
+- `Sources/T3Notch/NewChatCheck.swift`: `--new-chat-payload "<project>" [--text …] [--with-picture]`
+  prints what `orchestration.launchThread` would get from the running T3 and sends nothing;
+  `--picker-check "<search>"` prints the list's rows on fake data. `--render-card` also draws the new-chat
+  card states, notices and list rows.
 - `Sources/T3Notch/Routing.swift`: routing. Settings, the Keychain key (`RouteKey`), the Decisions client
   (`DecisionClient`) and `RouteSession`, which runs one selection's calls from the click to ⏎.
   `PanelController.picked` waits for its verdict before the picture flies. The thresholds are constants in
@@ -199,6 +204,34 @@ the destination's draft is as the move left it. Any edit, a send or another chat
 text undo again. A draft with an attachment from T3's own field does not move: the island has no picture
 of it.
 
+## New chats
+
+A new chat in a project has a key like a chat's: `new:<env>/<projectId>` (`Store.newChatKey`). It can be
+`focusedThreadId`, a draft's owner and a move's end, so drafts, ⌘Z and a reload need nothing new. Use
+`store.destination` (the focused chat, or a new chat whose project T3 has) where a message goes, and
+`targetThreadId` where a real chat is needed (replies, requests, opening in T3). `isDestination`,
+`title(of:)` and `canReach` take both kinds.
+
+The chat list adds a "New chat" row (`Store.newChatRow`, drawn by `ThreadRow`) after the chats for each
+project whose name the search has; with no search there are none. Nothing is made in T3 before the send:
+`Store.send` to a new-chat key calls `launchChat`, which stores the pictures with a new thread id (as T3's
+composer does), builds the message with `messageParts` (the same as a send to a chat) and calls
+`orchestration.launchThread` on the project's own server (so a linked environment works too, with its
+`orchestration:operate` token). The model, runtime mode and workspace are the project's defaults
+(`projectSetting` follows T3's `resolveProjectSettings`): the project's override, then the project row
+until `projectSettingsFolded`, then the server's. The chat starts in the project's folder unless the project
+starts chats in a worktree; then from the checked-out branch (`vcs.refreshStatus`). T3's other choices for
+an outside start (a fallback model when the default's usage is used up, a disabled provider) are not
+copied. After T3 accepts, the island waits up to 3 s for T3 to list the chat and then focuses it.
+
+Routing offers new chats only when the user's rules name a project (`Store.routeNewChats`: the project's
+name as a whole word, at most 8). They go after the chats as `new%02d` options with the line `NEW CHAT in
+project: <name>`, and the built-in instruction gets `Routing.newChatsNote`, which lets the model pick one
+only when the rules ask. With no rules, or rules that name no project, the request is the same as without
+this feature; keep it so. A new-chat answer is a destination key like any other, so the card, ⇥ and ⌘Z need
+nothing new. Rules decide work against personal: the model cannot tell them apart without them, and a
+fixed "new chat when unsure" fallback sent ambiguous chat cases and every work case to one project.
+
 ## Changing settings
 
 Use `t3notch` (README, "For agents"): `t3notch settings`, `settings get <key>`, `settings set <key>
@@ -221,6 +254,8 @@ settings ...`. Delete its defaults domain when done. Never put a real key on the
 the top probabilities, the time and a summary with the cost. It starts no island and never connects to T3.
 It reads the key from `T3NOTCH_ROUTE_KEY`, else from the Keychain. The fake pictures come from
 `scripts/route-check/make-shots.py`. Never put real screens or chats in the cases.
+`scripts/route-check/new-chat.json` with `--route-rules scripts/route-check/new-chat-rules.txt` checks new
+chats on cases where no chat fits; the two `new-chat` cases in `cases.json` need the same rules.
 
 Each call's time is split into steps (`RouteTiming`): `prep` (the request body), `dns`, `conn` (TCP and TLS),
 `send`, `wait` (the provider) and `recv`, and whether the connection was new or reused. The app logs the same
