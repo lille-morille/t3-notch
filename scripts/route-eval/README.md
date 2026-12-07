@@ -29,7 +29,20 @@ Variants (set `ROUTE_EVAL_LABEL=name` so each keeps its own result files):
   chat's folder, the page's port (the app sent no port before 2026-12-07), or each chat's last message.
 - `--route-signals port,file,t3window,lastPick`: send these case signals as chat evidence.
 - `--route-instructions FILE`: other instructions for the question.
-- `--route-only TAG`: only the cases with that tag, such as `split:tune`, `pinned` or `twin`.
+- `--route-only TAG`: only the cases with that tag, such as `split:tune`, `pinned`, `twin` or `sig:linked`.
+- `ROUTE_EVAL_CASES=FILE`: another case file, such as the one `collect.py` makes from what the app learned.
+
+### What the app learned
+
+The app keeps each landed selection, each send and each reported wrong route in the same private folder
+(`learned/`, `sends/`, `failures/`; see the main README, *For agents*). Merge them into one case file and run
+it (a failure replaces the learned case of the same selection; a failure with no known right chat expects
+`not:<chat>`, which scores as right when the selection goes anywhere else):
+
+```sh
+python3 -I scripts/route-eval/collect.py [--only learned|failures] [--kind corrected]
+ROUTE_EVAL_CASES=~/.local/share/t3-notch/route-eval/collected.json scripts/route-eval/run.sh
+```
 
 Then compare them, by the tune half and the held-out half:
 
@@ -93,7 +106,16 @@ Each case also records **signals**, from what was true just before the message:
 - `file`: the same for the last two parts of the selected element's source file;
 - `t3window`: the chat a T3 Code window showed, by its title `Project / Chat`;
 - `lastPick`: the chat that got the last selection from the same page (host, port and path) or window
-  in the last 7 days.
+  in the last 7 days;
+- `linked`: the chats whose latest message, at most 60 minutes old, links to the page's host and port
+  (a real host: with a dot or a port);
+- `appPick`, `worktree`, `pullRequest`: recorded for measuring only (the chat that got the last selection
+  from the same app; a chat's branch or worktree folder on screen; a chat's pull request as the page).
+  The app sends none of them (see *Learning and new signals*).
+
+The port and file searches drop markdown link targets, as T3's own search does (`[card](http://…:5173)`
+is found by "card", not by the port). Each signal also tags its case `sig:<name>`, so
+`--route-only sig:linked` runs only the cases where it is present.
 
 Messages from before about 2026-11-26 have no page element record, so `port` and `file` are rare in
 old cases; new messages give them.
@@ -214,3 +236,24 @@ at two other chats; so they are evidence, not a rule. The last selection from a 
 
 Most misses are left alone: the router stays on the last opened chat. The early call took a median
 559 ms (p90 896 ms), the call with the comment a median 297 ms.
+
+## Learning and new signals (2026-12-07)
+
+146 cases (one pinned misroute added), 25 fake. Each signal was measured against the app flow before it;
+a signal that did not raise the score is not in the app (`RouteCaseSignals.inApp`).
+
+| Signal | cases present | right chat named | effect in the eval | in the app |
+| --- | --- | --- | --- | --- |
+| `corrected` | 0 (new) | - | cannot be measured on old messages; it is the user's own move | yes |
+| `linked` | 6 | 5 | the pinned misroute went from wrong to right; no other case changed | yes |
+| `appPick` | 27 (3 without a `lastPick`) | 22 | 25 of 27 right with and without it | no |
+| `worktree`, `pullRequest` | 0 | - | never present | no |
+
+The app flow went from 102 to 103 right of 146 (5 wrong, 36 left alone, 2 moved off). The fake set stayed at
+23 right, 0 wrong, 2 left alone.
+
+The misroute: a selection on a dev server went to the chat that got the last selection from the same page,
+hours before. The right chat's latest message, two minutes old, asked to open that page, but its link was a
+markdown link, which T3's search does not see by port. With `linked`, and a fresh link outweighing the last
+selection, the replay picks the right chat (0.71, then 0.68 with the comment), twice in a row.
+

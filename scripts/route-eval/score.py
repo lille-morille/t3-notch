@@ -37,7 +37,8 @@ def outcome(ans, expect, last, threshold=THRESHOLD):
     pick, p, _ = ans
     moved = pick != last and p >= threshold
     landed = pick if moved else last
-    if landed == expect:
+    # `not:<key>`: a reported wrong route whose right chat is not known.
+    if landed == expect or (expect.startswith("not:") and landed != expect[4:]):
         return "right"
     if not moved:
         return "left alone"

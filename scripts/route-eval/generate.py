@@ -38,6 +38,7 @@ LAST_MESSAGE_CHARS = 200
 COMMENT_CHARS = 600
 RECENT_DELETED_HOURS = 24
 SIGNAL_HOURS = 48       # how far back a chat's messages count as naming a port or file
+LINKED_MINUTES = 60     # how old a chat's latest message may be to count as linking the page
 PICK_DAYS = 7           # how far back an earlier selection counts for the same page or window
 
 # What counts as your employer's work is private, so it is not in the repository: it comes from
@@ -239,7 +240,9 @@ def classify(payload):
             out["source"] = "notch-bare"
         # The first selection's comment: the quoted words right after its chips.
         first = re.search(r"\(t3-context://v1/(?:image|element)/[^)]*\)\s*(?:\[[^\]]*\]\(t3-context://[^)]*\)\s*)*“([^”]*)”", text)
-        out["comment"] = first.group(1).strip() if first else ""
+        # Newer form: the comment is plain text before the chips.
+        before = re.match(r"\s*([^\[!]*?)\s*!?\[[^\]]*\]\(t3-context://", text)
+        out["comment"] = first.group(1).strip() if first else (before.group(1).strip() if before else "")
         return out
 
     # T3 Notch, first form (to 2026-11-26): a `<selected-ui>` block with the app's JSON, a window
@@ -315,6 +318,7 @@ def main():
     ap.add_argument("--max-cases", type=int, default=150, help="cap on move plus stay cases")
     ap.add_argument("--stay-share", type=float, default=0.35, help="share of messages that also get a stay case")
     ap.add_argument("--sources", default="notch,notch-old,notch-bare,snapshot,paste")
+    ap.add_argument("--only-cases", help="keep only the cases named in this cases.json (to add signals to a fixed set)")
     args = ap.parse_args()
 
     out = os.path.realpath(os.path.expanduser(args.out))
@@ -362,6 +366,8 @@ def main():
             "created": ms(t["created_at"]), "archived": ms(t["archived_at"]), "deleted": ms(t["deleted_at"]),
             "settled": ms(p.get("settledAt")), "renamed": bool(p.get("titleRenamed")),
             "worktree": p.get("worktreePath"),
+            "pulls": [(pr.get("url") or "", ms(pr.get("linkedAt"))) for pr in (p.get("pullRequests") or [])
+                      if isinstance(pr, dict)],
         }
 
     user_times = defaultdict(list)
@@ -383,6 +389,9 @@ def main():
                         "from orchestration_v2_projection_messages where streaming=0 and role in ('user','assistant')"):
         if r["text"]:
             texts[r["thread_id"]].append((ms(r["created_at"]), r["text"]))
+    # T3's message search reads a link as its text only (`row.text.replace(MARKDOWN_LINK, "$1")`
+    # in ThreadSearch.ts): a port in a link target is not found, as in the app.
+    searchable = {t: [(at, re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", x)) for at, x in rows] for t, rows in texts.items()}
     commands = defaultdict(list)
     for r in db.execute("select thread_id, json_extract(payload_json,'$.startedAt') as at, "
                         "json_extract(payload_json,'$.input') as input from orchestration_v2_projection_turn_items "
@@ -391,18 +400,21 @@ def main():
             commands[r["thread_id"]].append((ms(r["at"]), r["input"]))
     # Every earlier selection with a page or window, work ones too: only their place and chat are
     # kept, to rebuild the map of where the last selection from a place went.
-    picks = []
+    picks, app_picks = [], []
     for m in db.execute("select thread_id, created_at, payload_json from orchestration_v2_projection_messages "
                         "where role='user' and streaming=0 and json_array_length(json_extract(payload_json,'$.attachments'))>0"):
         sel = classify(json.loads(m["payload_json"]))
         key = sel and pick_key(sel)
         if key:
             picks.append((ms(m["created_at"]), key, m["thread_id"]))
+        if sel and sel.get("app"):
+            app_picks.append((ms(m["created_at"]), sel["app"], m["thread_id"]))
     picks.sort()
+    app_picks.sort()
 
     def named(thread_id, pattern, at, source, hours=SIGNAL_HOURS):
         lo = at - hours * 3600_000
-        rows = texts if source == "message" else commands
+        rows = searchable if source == "message" else commands
         return any(lo <= t < at and pattern.search(x) for t, x in rows.get(thread_id, []))
 
     def last_pick(key, at):
@@ -413,6 +425,25 @@ def main():
             if k == key and t >= at - PICK_DAYS * 86400_000 and at - t > 1000:
                 best = tid
         return best
+
+    def last_app_pick(app, at):
+        """The chat that got the last selection from the same app (any window or page)."""
+        best = None
+        for t, a, tid in app_picks:
+            if t >= at:
+                break
+            if a == app and t >= at - PICK_DAYS * 86400_000 and at - t > 1000:
+                best = tid
+        return best
+
+    def latest_text(thread_id, at, minutes=LINKED_MINUTES):
+        """The chat's latest message before `at`, as stored (link targets included), when it is at
+        most `minutes` old; else ""."""
+        best = None
+        for t, x in texts.get(thread_id, []):
+            if t < at and (best is None or t > best[0]):
+                best = (t, x)
+        return best[1] if best and at - best[0] <= minutes * 60_000 else ""
 
     def last_before(times, at):
         best = None
@@ -669,6 +700,30 @@ def main():
             prev = last_pick(pk, c["at"])
             signals["lastPick"] = {"kind": pk.split(":")[0],
                                    "chats": [k for k, t in ids.items() if t == prev] if prev else []}
+        # The chat whose latest message links to this page: an agent just showed the user a link.
+        host = host_of(sel.get("url"))
+        if host and ("." in host or ":" in host):
+            pat = port_pattern(port) if port else re.compile(re.escape(host + (path_of(sel.get("url")) or "")), re.I)
+            signals["linked"] = sorted(k for k, t in ids.items() if pat.search(latest_text(t, c["at"])))
+        if sel.get("app"):
+            prev = last_app_pick(sel["app"], c["at"])
+            signals["appPick"] = {"kind": "app", "chats": [k for k, t in ids.items() if t == prev] if prev else []}
+        # A chat's own branch or worktree folder named by the window title, the page or the element.
+        where = " ".join(x for x in (sel.get("window"), sel.get("url"), sel.get("element")) if x)
+        if where:
+            def names_chat(t):
+                th = threads[t]
+                b = th["branch"] or ""
+                if b and b not in ("main", "master") and len(b) >= 4 and b in where:
+                    return True
+                wt = os.path.basename((th["worktree"] or "").rstrip("/"))
+                return len(wt) >= 6 and wt in where
+            signals["worktree"] = sorted(k for k, t in ids.items() if names_chat(t))
+        pr = re.search(r"github\.com/([^/]+/[^/]+)/pull/(\d+)", sel.get("url") or "")
+        if pr:
+            want = f"github.com/{pr.group(1)}/pull/{pr.group(2)}".lower()
+            signals["pullRequest"] = sorted(k for k, t in ids.items() if any(
+                want in u.lower() and (at_ is None or at_ < c["at"]) for u, at_ in threads[t]["pulls"]))
         last_row = next(r for r in picked if r["thread"]["id"] == last)
         same = last_row["thread"]["project"] == c["thread"]["project"]
         # Named by a hash of the message, so a case keeps its name when the cases are made again.
@@ -690,6 +745,11 @@ def main():
                 "element" if sel.get("element") else "no-element", split, *extra_tags]
         if c["thread"]["renamed"]:
             tags.append("renamed-title")
+        # A tag per signal that names a chat, to run the cases a signal can change.
+        for sname, sv in signals.items():
+            ks = sv if isinstance(sv, list) else (sv.get("chats") or sv.get("message") or [])
+            if ks:
+                tags.append(f"sig:{sname}")
         return {"name": name, "image": shot, "comment": comment or None, "app": sel.get("app"),
                 "window": sel.get("window"), "host": host_of(sel.get("url")), "path": path_of(sel.get("url")),
                 "element": sel.get("element"), "lastOpened": keys[last],
@@ -719,6 +779,10 @@ def main():
             if case:
                 cases.append(case)
                 used += 1
+
+    if args.only_cases:
+        keep = {c["name"] for c in json.load(open(args.only_cases))["cases"]}
+        cases = [c for c in cases if c["name"] in keep]
 
     summary = {
         "generated": datetime.now(timezone.utc).isoformat(timespec="seconds"), "seed": args.seed,
