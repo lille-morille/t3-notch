@@ -119,6 +119,10 @@ final class T3Composer: @unchecked Sendable {
     /// What the composer holds beside the text: attachments in the text (an inline chip, its
     /// button named "Image attachment, <name>, <size>"), pictures above the text (a button
     /// named "Preview <name>"), and the send button.
+    ///
+    /// A file reference in the text (`@` in T3) is a button named "Preview <path>" too, but
+    /// inside the field (`ComposerPromptEditorTiptap.tsx`). It is no picture: it is held as
+    /// T3's own, so the island writes nothing over it and T3 sends the message.
     private func parts(of field: AXUIElement) -> (inline: [T3Attachment], above: [String], submit: AXUIElement?) {
         let box: AXUIElement?
         if let known = composerOf, CFEqual(known.field, field) {
@@ -143,9 +147,19 @@ final class T3Composer: @unchecked Sendable {
             }
             return (inline, [], nil)
         }
+        // The "Preview" buttons inside the field itself: references, not pictures above it.
+        var references: [String: Int] = [:]
+        Self.walk(field, limit: 400) { node in
+            if node.button, node.name.hasPrefix("Preview ") { references[node.name, default: 0] += 1 }
+            return false
+        }
         var inline: [T3Attachment] = [], above: [String] = [], submit: AXUIElement?
         _ = Self.walk(box, limit: 800) { node in
             if let a = T3Attachment(label: node.name) { inline.append(a) }
+            else if node.button, let n = references[node.name], n > 0 {
+                references[node.name] = n - 1
+                inline.append(T3Attachment(reference: String(node.name.dropFirst(8))))
+            }
             else if node.button, node.name.hasPrefix("Preview ") { above.append(String(node.name.dropFirst(8))) }
             else if node.button, submit == nil, Self.sendNames.contains(node.name) { submit = node.element }
             return false
@@ -209,6 +223,13 @@ struct T3Attachment: Equatable, Sendable {
 
     init(name: String, size: String?, picture: Bool) {
         self.name = name; self.size = size; self.picture = picture
+    }
+
+    /// A file reference chip in T3's field, named by its path. It shows the file's name.
+    init(reference path: String) {
+        name = (path as NSString).lastPathComponent
+        size = nil
+        picture = false
     }
 }
 
