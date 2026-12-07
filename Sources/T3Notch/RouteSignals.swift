@@ -6,6 +6,10 @@ enum RouteEvidence {
     static func file(_ file: String) -> String { "its messages named the selected element's file \(file) in the last 2 days" }
     static let t3Window = "it is the chat shown in the T3 Code window the selection is in"
     static func lastPick(page: Bool) -> String { "it got the last selection from this \(page ? "page" : "window")" }
+    static func corrected(page: Bool) -> String {
+        "the user moved a selection from this \(page ? "page" : "window") to this chat by hand before"
+    }
+    static let linked = "its latest message, less than an hour ago, links to the selected page"
 }
 
 /// Facts found at capture time that tie a chat to the selection, before the model is asked:
@@ -26,44 +30,72 @@ enum RouteSignals {
     nonisolated static let pathChars = 80
 
     struct Found: Sendable {
-        var evidence: [String: [String]] = [:]
+        var signals = RouteCaseSignals()
         /// The one chat a hard match names.
         var hard: String?
+        /// The evidence lines of one chat, for the signals the app sends.
+        func evidence(for key: String) -> [String]? { signals.evidence(for: key, using: RouteCaseSignals.inApp) }
     }
+    /// How old a chat's latest message may be to count as linking the page.
+    nonisolated static let linkedWindow: TimeInterval = 3600
 
     static func find(_ s: RouteSelection, chats: [RouteChat], store: Store?) async -> Found {
         guard let store else { return Found() }
         let keys = Set(chats.map(\.key))
         var found = Found()
-        func add(_ key: String, _ text: String) { found.evidence[key, default: []].append(text) }
 
         if let app = s.appName, app.hasPrefix("T3 Code"), let window = s.windowTitle,
            let key = Store.chat(named: window, in: store.threads, projectTitle: { store.projectTitle(for: $0) }),
            keys.contains(key) {
-            add(key, RouteEvidence.t3Window)
+            found.signals.t3window = [key]
             found.hard = key
         }
+        found.signals.linked = linked(s, threads: store.sidebarThreads, keys: keys)
 
-        var searches: [(Task<[String], Never>, String)] = []
-        if let port = port(of: s.host) {
-            let pattern = try? NSRegularExpression(pattern: "(?::|\\bport[ =]?)\(port)(?!\\d)", options: .caseInsensitive)
-            searches.append((Task { await search(port, pattern: pattern, keys: keys, store: store) }, RouteEvidence.port(port)))
+        let portTask = port(of: s.host).map { port in
+            (port, Task { await search(port, pattern: portPattern(port), keys: keys, store: store) })
         }
-        if let file = fileKey(of: s.element) {
-            searches.append((Task { await search(file, pattern: nil, keys: keys, store: store) }, RouteEvidence.file(file)))
+        let fileTask = fileKey(of: s.element).map { file in
+            (file, Task { await search(file, pattern: nil, keys: keys, store: store) })
         }
         let deadline = ContinuousClock.now + budget
-        for (task, text) in searches {
-            let named = await valueOf(task, within: deadline - ContinuousClock.now) ?? []
+        if let (port, task) = portTask {
+            found.signals.port = .init(value: port, message: await valueOf(task, within: deadline - ContinuousClock.now) ?? [])
             task.cancel()
-            for key in named { add(key, text) }
         }
-
-        if let place = place(of: s), let key = lastPicks()[place], keys.contains(key) {
-            add(key, RouteEvidence.lastPick(page: place.hasPrefix("page:")))
+        if let (file, task) = fileTask {
+            found.signals.file = .init(value: file, message: await valueOf(task, within: deadline - ContinuousClock.now) ?? [])
+            task.cancel()
         }
-        Routing.log.notice("signals evidence=\(found.evidence.count, privacy: .public) hard=\(found.hard != nil, privacy: .public)")
+        found.signals.addMemory(of: s, keys: keys)
+        let named = keys.filter { found.evidence(for: $0) != nil }.count
+        Routing.log.notice("signals evidence=\(named, privacy: .public) hard=\(found.hard != nil, privacy: .public)")
         return found
+    }
+
+    nonisolated static func portPattern(_ port: String) -> NSRegularExpression? {
+        try? NSRegularExpression(pattern: "(?::|\\bport[ =]?)\(port)(?!\\d)", options: .caseInsensitive)
+    }
+
+    /// The chats whose latest message, at most `linkedWindow` old, names the selected page: an
+    /// agent just showed the user a link to it (a local tool's card, a preview). The port for a
+    /// `host:port` page, else the host and path. A host with no dot or port (T3's own `app`)
+    /// does not count. T3's message search cannot do this: it drops link targets.
+    nonisolated static func linked(_ s: RouteSelection, threads: [JSON], keys: Set<String>, now: Date = Date()) -> [String] {
+        guard let host = s.host, host.contains(".") || host.contains(":") else { return [] }
+        let needle = port(of: host).flatMap(portPattern) ?? (try? NSRegularExpression(
+            pattern: NSRegularExpression.escapedPattern(for: host + (s.path ?? "")), options: .caseInsensitive))
+        guard let needle else { return [] }
+        let iso = ISO8601DateFormatter()
+        iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return threads.compactMap { t -> String? in
+            guard let key = t["key"].string, keys.contains(key),
+                  let text = t["latestVisibleMessage"]["text"].string,
+                  let at = t["latestVisibleMessage"]["updatedAt"].string.flatMap(iso.date(from:)),
+                  now.timeIntervalSince(at) <= linkedWindow,
+                  needle.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil else { return nil }
+            return key
+        }.sorted()
     }
 
     /// The chats (keys) whose user or agent messages of the last 2 days contain `query`, by
@@ -158,15 +190,31 @@ enum RouteSignals {
         return nil
     }
 
-    static func lastPicks() -> [String: String] {
-        let list = UserDefaults.standard.array(forKey: picksKey) as? [[String]] ?? []
+    static func lastPicks() -> [String: String] { pairs(picksKey) }
+    /// Place → the chat the user moved a selection from there to by hand, against the router.
+    static func corrections() -> [String: String] { pairs(correctionsKey) }
+
+    /// The selection landed in `chat`. `corrected`: the user moved it there against the
+    /// router's choice. A later selection from the same place that lands elsewhere without a
+    /// correction makes the old correction stale. Kept on this Mac only.
+    static func remember(_ s: RouteSelection, _ chat: String, corrected: Bool = false) {
+        if let place = place(of: s) {
+            setPair(picksKey, place, chat)
+            if corrected { setPair(correctionsKey, place, chat) }
+            else if let c = corrections()[place], c != chat { setPair(correctionsKey, place, nil) }
+        }
+    }
+
+    private static let correctionsKey = "routeCorrections"
+
+    private static func pairs(_ key: String) -> [String: String] {
+        let list = UserDefaults.standard.array(forKey: key) as? [[String]] ?? []
         return Dictionary(list.compactMap { $0.count == 2 ? ($0[0], $0[1]) : nil }, uniquingKeysWith: { _, b in b })
     }
 
-    /// The selection from `place` landed in `chat`. Kept on this Mac only.
-    static func remember(_ place: String, _ chat: String) {
-        var list = (UserDefaults.standard.array(forKey: picksKey) as? [[String]] ?? []).filter { $0.first != place }
-        list.append([place, chat])
-        UserDefaults.standard.set(Array(list.suffix(maxPicks)), forKey: picksKey)
+    private static func setPair(_ key: String, _ name: String, _ chat: String?) {
+        var list = (UserDefaults.standard.array(forKey: key) as? [[String]] ?? []).filter { $0.first != name }
+        if let chat { list.append([name, chat]) }
+        UserDefaults.standard.set(Array(list.suffix(maxPicks)), forKey: key)
     }
 }

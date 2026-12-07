@@ -11,6 +11,7 @@ struct KeyBinding: Codable, Equatable, Sendable {
 
     static let showIsland = KeyBinding(keyCode: UInt32(kVK_Space), modifiers: UInt32(optionKey), key: "Space")
     static let toggleDot = KeyBinding(keyCode: UInt32(kVK_Space), modifiers: UInt32(optionKey | shiftKey), key: "Space")
+    static let wrongRoute = KeyBinding(keyCode: UInt32(kVK_ANSI_W), modifiers: UInt32(optionKey | shiftKey), key: "W")
     static let showChats = KeyBinding(keyCode: UInt32(kVK_ANSI_K), modifiers: UInt32(cmdKey), key: "K")
     static let openInT3 = KeyBinding(keyCode: UInt32(kVK_ANSI_O), modifiers: UInt32(cmdKey), key: "O")
 

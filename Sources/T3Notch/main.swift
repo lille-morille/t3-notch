@@ -11,6 +11,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var hotkey: Hotkey!
     /// Nil while its shortcut is unbound.
     private var dotHotkey: Hotkey?
+    private var wrongRouteHotkey: Hotkey?
+    private var routeObserver: NSObjectProtocol?
     private var selectTrigger: SelectTrigger!
     private var settings: SettingsController!
     private var statusDot: StatusDotController!
@@ -25,6 +27,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         hotkey = Hotkey(Settings.showIslandKey, id: 1) { [weak self] in self?.panel.toggle() }
         // Hides or shows the status dot, e.g. while watching a film.
         if let key = Settings.toggleDotKey { dotHotkey = makeDotHotkey(key) }
+        bindWrongRoute()
         selectTrigger = SelectTrigger(onHold: { [weak self] held in self?.panel.selectHold(held) },
                                       onTap: { [weak self] in self?.panel.selectTap() })
         panel.onSelectEnded = { [weak self] in self?.selectTrigger.resume() }
@@ -123,6 +126,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         setUpEditMenu()
         // `t3notch settings set` changed a setting: take it now.
         settingsObserver = SettingsSync.observe { [weak self] key in self?.settingChangedOutside(key) }
+        // `t3notch route wrong --should`: send a logged note to the right chat.
+        routeObserver = RouteRequest.observe { [weak self] send, to in
+            await self?.panel.correctRoute(send, to: to) ?? "the app is closing"
+        }
     }
 
     /// A setting changed in another process (`t3notch`). Most settings are read where they are
@@ -146,6 +153,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 dotHotkey?.suspend()
                 dotHotkey = nil
             }
+        case "wrongRouteKey":
+            bindWrongRoute()
         case "statusDotHidden":
             let hidden = UserDefaults.standard.bool(forKey: "statusDotHidden")
             if panel.ui.dotHiddenByUser != hidden { panel.ui.dotHiddenByUser = hidden }
@@ -206,6 +215,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 dotHotkey = made
             }
             Settings.toggleDotKey = binding
+        case .wrongRoute:
+            let made = Hotkey(binding, id: 3) { [weak self] in self?.panel.markWrongRoute() }
+            guard made.isRegistered else { made.suspend(); return false }
+            wrongRouteHotkey?.suspend()
+            wrongRouteHotkey = made
+            Settings.wrongRouteKey = binding
         case .showChats:
             // Only inside the island: just not one of its other shortcuts.
             guard islandKeyFree(binding, besides: Settings.openInT3Key) else { return false }
@@ -225,6 +240,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         (try? SettingsTable.checkIslandKey(binding, besides: other)) != nil
     }
 
+    /// The wrong-route shortcut, as the setting says (`PanelController.markWrongRoute`).
+    private func bindWrongRoute() {
+        wrongRouteHotkey?.suspend()
+        wrongRouteHotkey = Settings.wrongRouteKey.map { Hotkey($0, id: 3) { [weak self] in self?.panel.markWrongRoute() } }
+    }
+
     private func makeDotHotkey(_ binding: KeyBinding) -> Hotkey {
         Hotkey(binding, id: 2) { [weak self] in self?.toggleDot() }
     }
@@ -238,6 +259,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             Settings.toggleDotKey = nil
         case .openInT3:
             Settings.openInT3Key = nil
+        case .wrongRoute:
+            wrongRouteHotkey?.suspend()
+            wrongRouteHotkey = nil
+            Settings.wrongRouteKey = nil
         case .showIsland, .showChats, .selectHold:
             break
         }
@@ -293,6 +318,7 @@ MainActor.assumeIsolated { SelectRouteCheck.renderIfAsked() }
 
 // `--new-chat-payload` and `--picker-check` print what a new chat would get and quit (see NewChatCheck.swift).
 MainActor.assumeIsolated { NewChatCheck.runIfAsked() }
+MainActor.assumeIsolated { RouteCorrectCheck.runIfAsked() }
 
 // `--route-check <cases.json>` runs routing against fake chats and quits (see RouteCheck.swift).
 RouteCheck.runIfAsked()

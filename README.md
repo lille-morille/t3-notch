@@ -283,9 +283,11 @@ model which chat a selection belongs to. The default is OpenRouter's Decisions e
 - Before the first call, the app looks for evidence that ties a chat to the selection (at most 300 ms):
   a chat whose messages of the last 2 days named the page's port (a dev server it started, as in
   `devbox:5173`) or the selected element's source file, found with T3's own message search; the chat that a
-  T3 Code window shows, when you select in that window; and the chat that got your last selection from
-  the same page or window. The model gets these as evidence on the chat's line. A selection in a T3 Code
-  window goes to the chat it shows at once, with no call.
+  T3 Code window shows, when you select in that window; a chat whose latest message, less than an hour
+  old, links to the page; the chat you moved a selection from the same page or window to by hand; and the
+  chat that got your last selection from there. The model gets these as evidence on the chat's line. A
+  move by hand outweighs the last selection, and so does a fresh link: the last selection can be hours
+  old. A selection in a T3 Code window goes to the chat it shows at once, with no call.
 - No call when the island's draft already holds a selection (the next one goes with it), or when you pick a
   chat in the comment card (⇥ or its list).
 - The comment card shows the answer as it comes. The name on the left is where the selection goes; a chip
@@ -300,6 +302,19 @@ model which chat a selection belongs to. The default is OpenRouter's Decisions e
 - A selection that went to another chat shows, for about 2 s, an accent arrow in place of the chat's dot in
   the island, and then an accent arrow beside the chat's name. A click on that arrow or ⌘Z sends it back.
   A selection sent now shows the chat's name in the accent colour in the notch's notice instead.
+- **Wrong chat?** When routing chose the chat of a selection sent now, the notice shows `Wrong? ⌥⇧W`.
+  The shortcut (Settings → Shortcuts) also works after the notice is gone. It opens the chat list on the
+  model's second choice. Pick the right chat, and the app takes the note back: it cancels the run when
+  the run is still queued. Otherwise it stops the run and tells that chat, in one short line, to ignore
+  the note. Then it sends the note to the right chat, unchanged.
+
+**Learning.** Routing learns from where your selections land. A selection you move by hand (⇥ or the
+list) against the model's choice counts as a correction: the next selection from the same page or window
+gets that chat as evidence, before the last selection. Each landed selection is also saved as an eval case
+(the last 300), and each selection sent now with its message (the last 50), so a wrong route can be
+reported later. These files stay on this Mac, in `~/.local/share/t3-notch/route-eval/` (folders 700,
+files 600). Nothing in them goes to the provider unless you run the eval on them. There is no switch: it
+only makes routing better.
 
 **Your rules** (Settings → Routing → Instruction) are your own words for the model, for example "selections
 from Figma go to the chat named Design". They go after the built-in instruction, which stays fixed: it tells
@@ -352,8 +367,8 @@ the right new chat, and the two new-chat cases in `cases.json` went to theirs to
 - The names of the projects your rules name (at most 8), as places for a new chat.
 
 The key is in the login Keychain (`<bundle id>.route-key`), never in a file, the settings or a log. The
-map of where your last selection from each page or window went (at most 200 places) is in the app's
-settings on this Mac, never sent but as the evidence line above.
+maps of where your last selection from each page or window went, and where you moved one by hand (at
+most 200 places each), are in the app's settings on this Mac, never sent but as the evidence lines above.
 
 Measured on fry with 12 fake chats and 22 fake cases (`scripts/route-check`), each run twice: 42 right, 0
 wrong, 2 left alone (the chat stayed where it was although another was right). Cost: about $0.00018 per
@@ -371,7 +386,8 @@ median measured earlier came from pictures the provider had already seen.
 ## For agents
 
 `t3notch` reads and changes every setting in the settings window, so an agent can set up T3 Notch for you.
-It changes settings only.
+It changes settings, and it reports a selection that routing sent to the wrong chat (see *Wrong routes*
+below).
 
 **Put it on the PATH (once).** Click **Install** at **Command line tool** in Settings → General, or run the
 app's own binary:
@@ -405,6 +421,42 @@ t3notch settings reset showIslandKey
 - The API key (`routeKey`) is read from stdin only, never from an argument. `get routeKey` says `saved` or
   `none`. Nothing prints the key.
 - Output is TOON, or JSON with `--json`. Every level has `--help`.
+
+**Wrong routes.** A note that routing sent to a chat carries a short line for the agent there (not shown to
+the user): T3 Notch's routing chose this chat, and `t3notch route wrong` reports a wrong one. The line goes
+only when the model chose the chat, never when the user picked it.
+
+```sh
+t3notch route log                          # the last selections sent at once, with the model's scores
+t3notch route wrong --why "it is about the invoice page"            # records it, prints the candidates
+t3notch route wrong --should <thread id>   # also moves the note: the running app takes it back
+t3notch route wrong --should-new Home      # the right place was a new chat in the project Home
+t3notch route cases                        # the saved failures
+t3notch route suggest-rules                # rule lines from the failures, printed only
+```
+
+- `--chat` is `$T3CODE_THREAD_ID` by default (the agent's own chat), and the send is the newest one to it.
+  `--send <id>` (from `route log`), `--message <id>` or `--words "<first words>"` pick another one.
+- Without `--should`, it only saves the failure and prints the model's other choices. Ask the user which
+  chat was right. With `--should`, the running app does what the notice's shortcut does: it takes the note
+  back (or tells the wrong chat to ignore it) and sends it to the right chat. It exits 1 when the app did
+  not answer in 20 s.
+- `suggest-rules` makes its lines on this Mac from the failures with a known right chat. It makes no model
+  call and changes nothing: edit the lines, then add them with `t3notch settings set routeRules`.
+- It reads the files of the Mac it runs on. An agent on another Mac (for example over SSH) has no send log
+  there: run the command on the Mac that runs T3 Notch.
+
+The files, all private, in `~/.local/share/t3-notch/route-eval/`:
+
+- `learned/cases.json` and `learned/shots/`: each landed selection as an eval case, tagged `corrected`,
+  `accepted` or `chosen`.
+- `sends/`: the last 50 selections sent at once: the case, the message as sent and the model's scores.
+- `failures/<time>.json` and `.jpg`: each reported wrong route, with its replay data. The case expects the
+  right chat, or `not:<the chat it went to>` when that is not known. The app writes one log line for each.
+- `requests/`: a short-lived request from `t3notch route wrong --should` to the running app, and its answer.
+
+To replay them: `python3 -I scripts/route-eval/collect.py` writes `collected.json`, then
+`ROUTE_EVAL_CASES=~/.local/share/t3-notch/route-eval/collected.json scripts/route-eval/run.sh` (paid calls).
 
 ## How it works
 

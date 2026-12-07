@@ -503,6 +503,8 @@ final class RouteSession {
     private weak var store: Store?
     /// The chats with this selection's evidence (`RouteSignals`), for the call with the comment.
     private var sentChats: [RouteChat]?
+    /// What was found and answered for the selection, for learning and the send log.
+    private(set) var trace: RouteTrace?
 
     init?(store: Store) {
         guard Routing.enabled, let key = RouteKey.read(), let last = store.targetThreadId else { return nil }
@@ -533,22 +535,21 @@ final class RouteSession {
         early = nil
     }
 
-    /// The chat was chosen by hand (the card's list or ⇥).
+    /// The chat was chosen by hand (the card's list or ⇥). The selection's picture and signals
+    /// are still kept, to learn from the choice; no new call is made.
     func chooseManually() {
         manual = true
-        early?.cancel()
-        early = nil
     }
 
     /// The picture of a new selection: ask now, so the answer is there before the comment is
     /// done. A later selection replaces it.
     func capture(_ image: CGImage, app: String?, window: String?, host: String?, path: String? = nil, element: String? = nil) {
-        guard !manual else { return }
         generation += 1
         let mine = generation
         early?.cancel()
         earlyOutcome = nil
         sentChats = nil
+        trace = nil
         let picture = SendableImage(image)
         let (client, chats, last, store) = (self.client, self.chats, lastOpened, self.store)
         let hint = RouteSelection(jpeg: nil, appName: app, windowTitle: window, host: host, path: path, element: element)
@@ -560,18 +561,27 @@ final class RouteSession {
             let jpeg = (ContinuousClock.now - shrinking).seconds
             await MainActor.run { [weak self] in if self?.generation == mine { self?.selection = s } }
             let found = await signals
-            let sent = chats.map { c in var c = c; c.evidence = found.evidence[c.key]; return c }
-            await MainActor.run { [weak self] in if self?.generation == mine { self?.sentChats = sent } }
-            // A hard match answers at once, with no call.
+            let sent = chats.map { c in var c = c; c.evidence = found.evidence(for: c.key); return c }
+            let manual = await MainActor.run { [weak self] () -> Bool in
+                guard let self, self.generation == mine else { return true }
+                self.sentChats = sent
+                self.trace = RouteTrace(selection: s, chats: chats, signals: found.signals, lastOpened: last,
+                                        hard: found.hard != nil, rules: Routing.rules)
+                return self.manual
+            }
+            // A hard match answers at once, with no call. A chat chosen by hand needs none.
             let outcome: Outcome
             if let hard = found.hard {
                 outcome = .success(RouteAnswer(pick: hard, probabilities: [hard: 1], seconds: 0))
+            } else if manual {
+                return .failure(.notAnswered)
             } else {
                 outcome = await client.outcome(s, chats: sent, lastOpened: last)
             }
             await MainActor.run { [weak self] in
                 guard let self, self.generation == mine else { return }
                 self.earlyOutcome = outcome
+                if case .success(let a) = outcome, found.hard == nil { self.trace?.answer = a }
                 Self.note(outcome, stage: "early", jpeg: jpeg)
                 if case .success(let a) = outcome, !self.manual { self.onAnswer?(a) }
             }
@@ -586,7 +596,6 @@ final class RouteSession {
         let last = lastOpened
         guard !manual, let early else { return Task { nil } }
         let started = ContinuousClock.now
-        let place = selection.flatMap(RouteSignals.place)
         let sure = earlyOutcome.flatMap { try? $0.get() }.map(\.isSure) ?? false
         // Ask again with the comment when the early call was not sure (or is not back yet).
         var second: Task<Outcome, Never>?
@@ -597,6 +606,7 @@ final class RouteSession {
                 let outcome = await client.outcome(s, chats: chats, lastOpened: last)
                 await MainActor.run { [weak self] in
                     Self.note(outcome, stage: "comment")
+                    if case .success(let a) = outcome { self?.trace?.answer = a; self?.trace?.selection.comment = comment }
                     if case .success(let a) = outcome, self?.manual == false { self?.onAnswer?(a) }
                 }
                 return outcome
@@ -610,7 +620,9 @@ final class RouteSession {
             second?.cancel()
             early.cancel()
             let to = answer?.destination(lastOpened: last)
-            if let place { RouteSignals.remember(place, to ?? last) }
+            if let answer, self.trace?.hard == false { self.trace?.answer = answer }
+            self.trace?.selection.comment = comment
+            self.landed(at: to ?? last)
             Routing.log.notice("""
                 verdict \(to == nil ? "stay" : "moved", privacy: .public) \
                 after \(Int((ContinuousClock.now - started).seconds * 1000), privacy: .public) ms \
@@ -618,6 +630,29 @@ final class RouteSession {
                 """)
             return to
         }
+    }
+
+    /// The selection landed in `destination`: the routing memory and the learned cases take
+    /// it. A chat chosen by hand against a shown answer is a correction.
+    func landed(at destination: String, comment: String? = nil) {
+        guard var t = trace, !learned else { return }
+        learned = true
+        if let comment { t.selection.comment = comment.trimmingCharacters(in: .whitespacesAndNewlines) }
+        trace = t
+        let routedTo = t.answer.map { $0.destination(lastOpened: lastOpened) ?? lastOpened }
+        let kind: RouteLearning.Kind = !manual ? .accepted
+            : (routedTo.map { $0 != destination } ?? false) ? .corrected : .chosen
+        RouteSignals.remember(t.selection, destination, corrected: kind == .corrected)
+        guard !RouteLearning.dry else { return }
+        RouteLearning.learn(t, destination: destination, kind: kind)
+    }
+    private var learned = false
+
+    /// How the destination was chosen, for the send log.
+    var how: String {
+        if manual { return "chosen" }
+        if trace?.hard == true { return "hard" }
+        return trace?.answer == nil ? "stayed" : "model"
     }
 
     private static func note(_ outcome: Outcome, stage: String, jpeg: Double? = nil) {

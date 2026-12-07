@@ -169,7 +169,7 @@ enum SettingsItem: Hashable {
     case islandKey, enterSteers, syncDraft, showWhenFinished, showThinking
     case holdSelect, holdKeys, selectFreeze, selectComment, selectSends, permissions, browserExtension
     case routeSelections, routeKey, routeEndpoint, routeModel, routeRules, routeReads
-    case chatsKey, openInT3Key
+    case chatsKey, openInT3Key, wrongRouteKey
     case t3, environment(String), newToken, logs
     case updates, quit
 }
@@ -194,11 +194,12 @@ final class SettingsModel {
 
     /// `selectHold` is the modifiers held for select mode; the others are key shortcuts.
     enum Shortcut {
-        case showIsland, toggleDot, showChats, openInT3, selectHold
+        case showIsland, toggleDot, showChats, openInT3, selectHold, wrongRoute
 
         /// The shortcuts with another way to do the same, which may be left unbound: the dot
-        /// has its switch, Open in T3 its arrow in the island's header.
-        var canUnbind: Bool { self == .toggleDot || self == .openInT3 }
+        /// has its switch, Open in T3 its arrow in the island's header, Wrong chat the control
+        /// in the sent notice.
+        var canUnbind: Bool { self == .toggleDot || self == .openInT3 || self == .wrongRoute }
     }
 
     var tab: SettingsTab = SettingsTab(rawValue: UserDefaults.standard.string(forKey: "settingsTab") ?? "") ?? .general {
@@ -220,6 +221,7 @@ final class SettingsModel {
     var held: Set<String> = []
     var showIslandKey = Settings.showIslandKey
     var toggleDotKey = Settings.toggleDotKey
+    var wrongRouteKey = Settings.wrongRouteKey
     var showChatsKey = Settings.showChatsKey
     var openInT3Key = Settings.openInT3Key
     var selectHoldKeys = Settings.selectHoldKeys
@@ -284,6 +286,7 @@ final class SettingsModel {
             switch shortcut {
             case .toggleDot: toggleDotKey = nil
             case .openInT3: openInT3Key = nil
+            case .wrongRoute: wrongRouteKey = nil
             default: break
             }
         }
@@ -301,6 +304,7 @@ final class SettingsModel {
             case .toggleDot: toggleDotKey = binding
             case .showChats: showChatsKey = binding
             case .openInT3: openInT3Key = binding
+            case .wrongRoute: wrongRouteKey = binding
             case .selectHold: break
             }
             didSet(shortcut)
@@ -317,6 +321,7 @@ final class SettingsModel {
         case .toggleDot: return toggleDotKey?.keycaps ?? []
         case .showChats: return showChatsKey.keycaps
         case .openInT3: return openInT3Key?.keycaps ?? []
+        case .wrongRoute: return wrongRouteKey?.keycaps ?? []
         case .selectHold: return SelectTrigger.keycaps
         }
     }
@@ -442,6 +447,7 @@ final class SettingsModel {
         if recording == nil {
             showIslandKey = Settings.showIslandKey
             toggleDotKey = Settings.toggleDotKey
+            wrongRouteKey = Settings.wrongRouteKey
             showChatsKey = Settings.showChatsKey
             openInT3Key = Settings.openInT3Key
         }
@@ -906,6 +912,10 @@ private struct ShortcutsPage: View {
                 SettingRow(model: model, item: .dotKey, title: "Show or hide the dot") {
                     ShortcutButton(model: model, shortcut: .toggleDot, current: model.toggleDotKey?.label)
                 }
+                RowDivider()
+                SettingRow(model: model, item: .wrongRouteKey, title: "Mark the last send as wrong chat") {
+                    ShortcutButton(model: model, shortcut: .wrongRoute, current: model.wrongRouteKey?.label)
+                }
                 if model.controlOptionSelect {
                     RowDivider()
                     SettingRow(model: model, item: .holdKeys, title: "Hold to select") {
@@ -922,7 +932,7 @@ private struct ShortcutsPage: View {
                     ShortcutButton(model: model, shortcut: .openInT3, current: model.openInT3Key?.label)
                 }
             }
-            Text("Click a shortcut, then press the new keys. Esc cancels. The dot and Open in T3 can be unbound.")
+            Text("Click a shortcut, then press the new keys. Esc cancels. The dot, the wrong chat mark and Open in T3 can be unbound.")
                 .font(.system(size: 11)).foregroundStyle(.tertiary).padding(.leading, 4)
         }
     }
@@ -1171,6 +1181,10 @@ private struct ExplainerPanel: View {
             return Info(hero: .keys(.toggleDot), title: "Show or hide the dot",
                         text: "Hides the status dot, or brings it back, from any app. Handy before you share your screen.",
                         note: "Optional: the Status dot switch does the same. To remove the shortcut, click it, then Unbind.")
+        case .wrongRouteKey:
+            return Info(hero: .keys(.wrongRoute), title: "Mark the last send as wrong chat",
+                        text: "When routing sent a selection to the wrong chat, press it to take the selection back there and pick the right chat. It works for the last selection you sent, also later.",
+                        note: "Optional: the sent notice has the same control. Each mark is kept as a private test case on this Mac.")
         case .welcomeTour:
             return Info(hero: .symbol("sparkles"), title: "Welcome tour",
                         text: "The short tour from your first launch, in the island. It walks you through opening the island, picking a chat and select mode, with your real keys.")

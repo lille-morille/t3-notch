@@ -1683,7 +1683,7 @@ final class PanelController {
     /// Set by the app delegate: select mode ended by itself, and ⌃⌥ may still be down.
     var onSelectEnded: (() -> Void)?
     /// `--select-dry`, for checking select mode: ⏎ sends nothing.
-    var selectSendsNothing = false
+    var selectSendsNothing = false { didSet { RouteLearning.dry = selectSendsNothing } }
     private let selectLog = Logger(subsystem: Bundle.main.bundleIdentifier ?? "dev.t3notch.app", category: "select")
 
     /// ⌃⌥ is held in any app, or no longer. While held, select mode shows what is under the
@@ -1763,6 +1763,12 @@ final class PanelController {
 
     /// The selection's routing, from the hold until ⏎.
     private var route: RouteSession?
+    /// What routing found for the selection being sent, for the send log.
+    private var sendTrace: (trace: RouteTrace, how: String)?
+    /// The last selection sent at once, for the wrong-route shortcut.
+    private(set) var lastSend: RouteLearning.Send?
+    /// The wrong-route shortcut opened the chat list: a pick sends the note there.
+    private var wrongRoutePending: (send: RouteLearning.Send, failure: URL?)?
     /// ⏎ was pressed and routing decides where the selection lands; the landing waits for it.
     private var landingRoute: Task<Void, Never>?
     /// Routing moved the selection away from this chat (the last opened one).
@@ -1776,6 +1782,9 @@ final class PanelController {
     /// the chat it names before the picture flies.
     private func picked(_ image: NSImage, _ rect: CGRect, _ comment: String, now: Bool) {
         guard let route, !route.manual else {
+            // Chosen by hand: routing learns from the choice.
+            if let route, let dest = store.destination { route.landed(at: dest, comment: comment) }
+            sendTrace = route?.trace.map { ($0, route?.how ?? "chosen") }
             self.route = nil
             land(image, from: rect, now: now)
             return
@@ -1786,6 +1795,7 @@ final class PanelController {
         landingRoute = Task { [weak self] in
             let to = await verdict.value
             guard let self else { return }
+            self.sendTrace = route.trace.map { ($0, route.how) }
             if let to, self.store.targetThreadId == from, self.store.isDestination(to) {
                 self.routedFrom = from
                 withAnimation(Motion.content) { self.store.focusedThreadId = to }
@@ -1800,7 +1810,8 @@ final class PanelController {
     func showSent(_ image: NSImage, to key: String, routed: Bool) {
         guard ui.mode == .hidden else { return } // opened meanwhile: the island shows the chat
         let notice = SentNotice(thumbnail: image, title: store.title(of: key) ?? "Chat", routed: routed,
-                                newChat: Store.isNewChat(key))
+                                newChat: Store.isNewChat(key),
+                                wrongKeys: lastSend?.routed == true ? Settings.wrongRouteKey?.label : nil)
         // The closed island has no canvas on screen: show it, without taking clicks. The
         // notice comes after a layout pass, so it grows out of the notch.
         orderOutTask?.cancel()
@@ -1826,6 +1837,67 @@ final class PanelController {
     }
 
     /// Routing chose the chat (not the user): the title shows the accent arrow for about 2 s.
+    // MARK: Learning from sends
+
+    /// A selection went out at once: the send log keeps it, so a wrong route can be marked.
+    private func noteSend(_ draft: ChatDraft, to dest: String) {
+        defer { sendTrace = nil }
+        guard let (trace, how) = sendTrace, !selectSendsNothing else { return }
+        let isNew = Store.isNewChat(dest)
+        let chat = isNew ? store.awaitingThreadId ?? dest : dest
+        let titles = Dictionary(trace.chats.map { ($0.key, $0.title) }, uniquingKeysWith: { a, _ in a })
+        lastSend = RouteLearning.logSend(trace, to: chat, title: store.title(of: chat) ?? titles[dest] ?? "Chat",
+                                         messageId: isNew ? nil : store.lastSentMessageId, how: how,
+                                         draft: draft, titles: titles)
+    }
+
+    /// The wrong-route shortcut (or `t3notch route wrong`): the last send is saved as a failure
+    /// case, and the chat list opens on the model's next choice. A pick there sends the note
+    /// to that chat and takes it back from the wrong one (`RouteCorrection`).
+    func markWrongRoute() {
+        guard let send = lastSend ?? RouteLearning.sends().first else { NSSound.beep(); return }
+        let failure = RouteLearning.saveFailure(send, should: nil, why: nil, by: "shortcut")
+        if ui.mode != .expanded { expand() }
+        setPicker(true)
+        wrongRoutePending = (send, failure)
+        let rows = store.pickerRows(query: "")
+        if let next = send.next?.key, let i = rows.firstIndex(where: { $0["key"].string == next }) {
+            ui.picker.reset(to: i)
+        }
+    }
+
+    /// `t3notch route wrong --should`: sends a logged note to `target`, a chat key, a thread id
+    /// or `new:<project title>`. Returns what was done.
+    func correctRoute(_ send: RouteLearning.Send, to target: String) async -> String {
+        var dest = target
+        if Store.isNewChat(target), store.newChatProject(target) == nil {
+            let title = String(target.dropFirst(Store.newChatPrefix.count))
+            guard let key = store.projects.first(where: { $0.value["title"].string?.caseInsensitiveCompare(title) == .orderedSame })?.key
+            else { return "no project named \(title): the note was not sent again" }
+            dest = Store.newChatKey(project: key)
+        } else if store.threads[dest] == nil, let key = store.threads.keys.first(where: { $0.hasSuffix("/" + target) }) {
+            dest = key
+        }
+        guard store.isDestination(dest) else { return "no chat \(target) in T3: the note was not sent again" }
+        guard dest != send.chat else { return "that is the chat it went to: nothing sent" }
+        let out = await RouteCorrection.correct(send, to: dest, store: store)
+        if lastSend?.id == send.id { lastSend = nil }
+        return out.summary
+    }
+
+    private func correctRoute(_ pending: (send: RouteLearning.Send, failure: URL?), to dest: String) async {
+        let send = pending.send
+        guard dest != send.chat else { return }
+        let out = await RouteCorrection.correct(send, to: dest, store: store)
+        let expect = Store.isNewChat(dest) ? "new:" + (store.title(of: dest) ?? "") : dest
+        if let f = pending.failure { RouteLearning.setShould(f, expect) }
+        RouteLearning.relabel(sentAt: send.at, to: expect)
+        if lastSend?.id == send.id { lastSend = nil }
+        if out.resent {
+            withAnimation(Motion.content) { store.focusedThreadId = Store.isNewChat(dest) ? store.awaitingThreadId ?? dest : dest }
+        }
+    }
+
     func showRouted(_ key: String) {
         withAnimation(Motion.snappy) { ui.routedTo = key }
         Task { [weak self] in
@@ -1877,10 +1949,15 @@ final class PanelController {
                     self.sendsQuietly = false
                     self.routedFrom = nil
                     self.ui.landing = false
-                    if await !self.store.send(comment, steer: Settings.enterSteers, clips: [clip], to: dest) {
+                    // The model chose the chat: the agent there learns how to report a wrong route.
+                    self.store.agentNote = self.sendTrace?.how == "model" ? RouteLearning.agentNote : nil
+                    let sent = await self.store.send(comment, steer: Settings.enterSteers, clips: [clip], to: dest)
+                    self.store.agentNote = nil
+                    if !sent {
                         self.keep(clip, comment)
-                    } else if quiet {
-                        self.showSent(clip.thumbnail, to: dest, routed: self.ui.routedTo == dest)
+                    } else {
+                        self.noteSend(ChatDraft(text: comment, clips: [clip]), to: dest)
+                        if quiet { self.showSent(clip.thumbnail, to: dest, routed: self.ui.routedTo == dest) }
                     }
                 }
                 onSelectEnded?()
@@ -2063,6 +2140,11 @@ final class PanelController {
     func pickHighlighted() {
         let rows = store.pickerRows(query: ui.picker.query)
         guard rows.indices.contains(ui.picker.index) else { return }
+        if let pending = wrongRoutePending, let dest = rows[ui.picker.index]["key"].string {
+            setPicker(false)
+            Task { await correctRoute(pending, to: dest) }
+            return
+        }
         withAnimation(Motion.content) {
             store.focusedThreadId = rows[ui.picker.index]["key"].string
             ui.pickerOpen = false
@@ -2072,7 +2154,7 @@ final class PanelController {
     }
 
     func setPicker(_ open: Bool) {
-        if open { ui.composer.close() }
+        if open { ui.composer.close() } else { wrongRoutePending = nil }
         withAnimation(Motion.content) {
             ui.pickerOpen = open
             // Start on the focused chat, so ⏎ keeps it.

@@ -178,8 +178,7 @@ enum RouteCheck {
         var abTotals: [Bool: [Double]] = [:]
         var index = 0
         for _ in 0..<max(repeats, 1) {
-            for c in spec.cases where (o.only?.contains(c.name) ?? true)
-                && (variant.only.map({ (c.tags ?? []).contains($0) }) ?? true) {
+            for c in spec.cases where (o.only?.contains(c.name) ?? true) && variant.runs(c.tags) {
                 index += 1
                 let warmThis = o.ab ? (index % 2 == 1) == o.abWarmFirst : o.warm
                 if o.gap > 0 { try? await Task.sleep(for: .seconds(o.gap)) }
@@ -252,7 +251,8 @@ enum RouteCheck {
                 let landed = to ?? c.lastOpened
                 let verdict: String
                 if final == nil { failed += 1; verdict = "FAILED (stays)" }
-                else if landed == c.expect { right += 1; verdict = to == nil ? "right (stayed)" : "right (moved)" }
+                // `not:<key>`: a reported wrong route whose right chat is not known; any other chat is right.
+                else if c.expect.hasPrefix("not:") ? landed != String(c.expect.dropFirst(4)) : landed == c.expect { right += 1; verdict = to == nil ? "right (stayed)" : "right (moved)" }
                 else if to == nil { leftAlone += 1; verdict = "LEFT ALONE (expected \(c.expect))" }
                 else { wrong += 1; verdict = "WRONG (moved to \(landed), expected \(c.expect))" }
                 print(String(format: "%-28@ %@  total %4.0f ms  %@", c.name as NSString, verdict, total * 1000,

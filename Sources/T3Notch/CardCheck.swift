@@ -182,6 +182,10 @@ enum SelectRouteCheck {
             ("sent-routed", SentNotice(thumbnail: picture, title: "Dark mode", routed: true)),
             ("sent-new", SentNotice(thumbnail: picture, title: "Home", routed: false, newChat: true)),
             ("sent-new-routed", SentNotice(thumbnail: picture, title: "Home", routed: true, newChat: true)),
+            ("sent-routed-wrong-key", SentNotice(thumbnail: picture, title: "Dark mode", routed: true,
+                                                 wrongKeys: KeyBinding.wrongRoute.label)),
+            ("sent-new-routed-wrong-key", SentNotice(thumbnail: picture, title: "Home", routed: true, newChat: true,
+                                                     wrongKeys: KeyBinding.wrongRoute.label)),
         ]
         func notice(_ n: SentNotice) -> some View {
             SentNoticeView(notice: n, notchWidth: 190, height: 32)

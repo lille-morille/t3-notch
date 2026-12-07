@@ -1480,6 +1480,7 @@ final class Store {
                 command["context"] = Self.mergedContext(command["context"], parts.context)
             }
             _ = try await target.rpc.call("orchestration.dispatchCommand", .object(command))
+            lastSentMessageId = id
             awaitingThreadId = key
             sentTo.insert(key)
             if fresh { freshArms.remove(key) }
@@ -1530,6 +1531,14 @@ final class Store {
             let words = clip.comment.split(whereSeparator: \.isWhitespace).joined(separator: " ")
             if !words.isEmpty, chips[i] != nil { chips[i]?.append("\u{201C}\(words)\u{201D}") }
         }
+        // A fixed line for the agent (`agentNote`), with the first selection's record: T3 gives
+        // the record to the agent and keeps it out of the message the user reads.
+        if let note = agentNote, let i = records.firstIndex(where: { $0["kind"].string == "element" }),
+           case .object(var record) = records[i] {
+            record["styles"] = .string((record["styles"]?.string ?? "") + "\n" + note)
+            records[i] = .object(record)
+        }
+        agentNote = nil
         return (Self.textWithChips(text, clips: clips, chips: chips), attachments,
                 records.isEmpty ? nil : ["version": .number(1), "records": .array(records)])
     }
@@ -1713,6 +1722,32 @@ final class Store {
                                "threadId": .string(threadId), "requestId": .string(req.id), "answers": .object(answers)])
     }
 
+    /// A fixed line for the agent that goes with the next message's first selection only.
+    var agentNote: String?
+
+    /// The id of the last message `send` dispatched to an existing chat.
+    private(set) var lastSentMessageId: String?
+
+    /// A command on the chat `key`, which need not be the island's: `commandId` and
+    /// `threadId` are added.
+    func command(_ fields: [String: JSON], on key: String) async -> Bool {
+        guard let target = target(of: key) else { return false }
+        var command = fields
+        command["commandId"] = .string(UUID().uuidString.lowercased())
+        command["threadId"] = .string(target.threadId)
+        do { _ = try await target.rpc.call("orchestration.dispatchCommand", .object(command)); return true }
+        catch { handleCommandError(error); return false }
+    }
+
+    /// The runs of the chat `key` (`orchestration.getThreadProjection`), each with its
+    /// `userMessageId` and `status`.
+    func runs(of key: String) async -> [JSON]? {
+        guard let target = target(of: key),
+              let p = try? await target.rpc.call("orchestration.getThreadProjection", ["threadId": .string(target.threadId)])
+        else { return nil }
+        return p["runs"].array
+    }
+
     func interruptRun() async {
         guard let threadId = target?.threadId, let runId = targetThread?["activeRunId"].string else { return }
         await dispatch(["type": "run.interrupt", "commandId": .string(UUID().uuidString.lowercased()),
@@ -1837,6 +1872,13 @@ enum Settings {
     static var toggleDotKey: KeyBinding? {
         get { optionalBinding("toggleDotKey", default: .toggleDot) }
         set { setOptionalBinding(newValue, "toggleDotKey") }
+    }
+
+    /// Global shortcut that marks the last sent selection as sent to the wrong chat. ⌥⇧W by
+    /// default; nil when unbound (the control in the sent notice does the same).
+    static var wrongRouteKey: KeyBinding? {
+        get { optionalBinding("wrongRouteKey", default: .wrongRoute) }
+        set { setOptionalBinding(newValue, "wrongRouteKey") }
     }
 
 

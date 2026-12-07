@@ -59,12 +59,14 @@ struct RouteRecord: Encodable {
 
 /// What `--route-check` changes for an eval variant: `--route-without element,path,folder,port,message`
 /// leaves those out (`message`: each chat's last message, which the app always sends), `--route-instructions <file>` replaces the question's instructions, and
-/// `--route-only <tag>` runs only the cases with that tag.
+/// `--route-only <tag>` runs only the cases with that tag, and `--route-skip <tag>` leaves them out.
 struct RouteVariant {
     var without: Set<String> = []
     var instructions: String?
     var only: String?
-    /// `--route-signals port,file,t3window,lastPick`: the case signals to send as evidence.
+    var skip: String?
+    /// `--route-signals port,file,t3window,lastPick,...` (`RouteCaseSignals.all`): the case signals
+    /// to send as evidence.
     var signals: Set<String> = []
 
     init() {}
@@ -74,25 +76,64 @@ struct RouteVariant {
         instructions = value("--route-instructions").flatMap { try? String(contentsOfFile: $0, encoding: .utf8) }
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
         only = value("--route-only")
+        skip = value("--route-skip")
         signals = Set((value("--route-signals") ?? "").split(separator: ",").map(String.init))
+    }
+
+    func runs(_ tags: [String]?) -> Bool {
+        let tags = tags ?? []
+        return (only.map(tags.contains) ?? true) && !(skip.map(tags.contains) ?? false)
     }
 }
 
-/// The signals an eval case records (`scripts/route-eval/generate.py`), as chat keys.
-struct RouteCaseSignals: Decodable {
-    struct Named: Decodable { var value: String; var message: [String] }
-    struct Pick: Decodable { var kind: String; var chats: [String] }
+/// The signals of one selection, as chat keys: what the app finds at capture time
+/// (`RouteSignals.find`), what an eval case records (`scripts/route-eval/generate.py`) and what a
+/// learned case keeps (`RouteLearning`). The model gets them as each chat's evidence.
+struct RouteCaseSignals: Codable, Sendable {
+    struct Named: Codable, Sendable { var value: String; var message: [String]; var command: [String]? }
+    struct Pick: Codable, Sendable { var kind: String; var chats: [String] }
     var port: Named?
     var file: Named?
     var t3window: [String]?
     var lastPick: Pick?
+    /// The chat the user moved the last selection from this page or window to, by hand.
+    var corrected: Pick?
+    /// The chats whose latest message, less than an hour old, links to the selected page.
+    var linked: [String]?
 
+    /// Every signal the eval knows (`--route-signals`).
+    static let all: Set<String> = ["port", "file", "t3window", "lastPick", "corrected", "linked"]
+    /// The signals the app sends. Each one is here because the eval kept it (see
+    /// scripts/route-eval/README.md); one that did not raise the score went out again.
+    static let inApp: Set<String> = ["port", "file", "t3window", "lastPick", "corrected", "linked"]
+
+    /// Fills the signals the app keeps in memory (`RouteSignals`): the last selection from this
+    /// place and a correction from it.
+    @MainActor mutating func addMemory(of s: RouteSelection, keys: Set<String>) {
+        if let place = RouteSignals.place(of: s) {
+            let kind = place.hasPrefix("page:") ? "page" : "window"
+            if let key = RouteSignals.lastPicks()[place], keys.contains(key) { lastPick = .init(kind: kind, chats: [key]) }
+            if let key = RouteSignals.corrections()[place], keys.contains(key) { corrected = .init(kind: kind, chats: [key]) }
+        }
+    }
+
+    /// The evidence lines for one chat. A correction outweighs the plain last selection from the
+    /// same place: with one, the last selection's line is left out. So does a fresh link to the
+    /// page in another chat's latest message: the last selection may be hours old.
     func evidence(for key: String, using names: Set<String>) -> [String]? {
         var out: [String] = []
+        let correction = names.contains("corrected") ? corrected.flatMap { $0.chats.isEmpty ? nil : $0 } : nil
+        let fresh = names.contains("linked") ? Set(linked ?? []) : []
+        var lastPick = self.lastPick
+        if let p = lastPick, !fresh.isEmpty, !p.chats.contains(where: fresh.contains) { lastPick = nil }
+        if let c = correction, c.chats.contains(key) { out.append(RouteEvidence.corrected(page: c.kind == "page")) }
         if names.contains("port"), let p = port, p.message.contains(key) { out.append(RouteEvidence.port(p.value)) }
         if names.contains("file"), let f = file, f.message.contains(key) { out.append(RouteEvidence.file(f.value)) }
         if names.contains("t3window"), t3window?.contains(key) == true { out.append(RouteEvidence.t3Window) }
-        if names.contains("lastPick"), let p = lastPick, p.chats.contains(key) { out.append(RouteEvidence.lastPick(page: p.kind == "page")) }
+        if names.contains("linked"), linked?.contains(key) == true { out.append(RouteEvidence.linked) }
+        if correction == nil, names.contains("lastPick"), let p = lastPick, p.chats.contains(key) {
+            out.append(RouteEvidence.lastPick(page: p.kind == "page"))
+        }
         return out.isEmpty ? nil : out
     }
 }

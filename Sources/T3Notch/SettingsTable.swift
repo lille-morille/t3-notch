@@ -87,6 +87,20 @@ enum SettingsTable {
                         }
                         Settings.toggleDotKey = b
                     }),
+        SettingSpec(key: "wrongRouteKey", kind: .shortcut, tab: .shortcuts, item: .wrongRouteKey,
+                    meaning: "Shortcut in any app that marks the last sent selection as sent to the wrong chat.",
+                    optional: true, defaultValue: KeyBinding.wrongRoute.text,
+                    get: { Settings.wrongRouteKey?.text ?? "none" },
+                    set: { v throws(SettingError) in
+                        let b = try optionalShortcut(v, "wrongRouteKey")
+                        if let b {
+                            try checkGlobalKey(b)
+                            if b.sameKeys(as: Settings.showIslandKey) || Settings.toggleDotKey.map(b.sameKeys) == true {
+                                throw SettingError(message: "\(b.text) is already another shortcut of T3 Notch")
+                            }
+                        }
+                        Settings.wrongRouteKey = b
+                    }),
         // Island
         SettingSpec(key: "showIslandKey", kind: .shortcut, tab: .island, item: .islandKey,
                     meaning: "Shortcut in any app that opens and closes the island.",

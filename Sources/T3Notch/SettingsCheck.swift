@@ -21,7 +21,7 @@ enum SettingsCheck {
         .island: [.islandKey, .showWhenFinished, .enterSteers, .syncDraft, .showThinking],
         .select: [.holdSelect, .holdKeys, .selectFreeze, .selectComment, .selectSends, .permissions, .browserExtension],
         .routing: [.routeSelections, .routeKey, .routeEndpoint, .routeModel, .routeRules, .routeReads],
-        .shortcuts: [.islandKey, .dotKey, .holdKeys, .chatsKey, .openInT3Key],
+        .shortcuts: [.islandKey, .dotKey, .holdKeys, .wrongRouteKey, .chatsKey, .openInT3Key],
         .connection: [.t3, .environment(""), .newToken, .logs],
         .about: [.updates, .quit],
     ]

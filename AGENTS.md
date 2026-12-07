@@ -84,8 +84,22 @@ dev copy (`pkill -f "/T3 Notch Dev.app/Contents/MacOS/"`) and start the release
   `PanelController.picked` waits for its verdict before the picture flies. The thresholds are constants in
   `enum Routing`.
 - `Sources/T3Notch/RouteSignals.swift`: the evidence routing finds before the call (`RouteSignals.find`:
-  port and source file through `orchestration.searchThreads`, the T3 Code window's chat, the last selection
-  from the same place) and the selection's page path and element excerpt.
+  port and source file through `orchestration.searchThreads`, the T3 Code window's chat, a chat whose
+  latest message links to the page, a correction and the last selection from the same place) and the
+  selection's page path and element excerpt. `RouteCaseSignals.inApp` lists the signals the app sends;
+  each one is there because the eval kept it.
+- `Sources/T3Notch/RouteLearning.swift`: what routing keeps on this Mac (`RouteLearning`: learned cases,
+  the send log, failures) and `RouteCorrection`, which moves a note sent to the wrong chat: `queued-run.cancel`
+  while its run is queued, else `run.interrupt` and one fixed notice, then the note again to the right chat.
+  It never uses `checkpoint.rollback`: restoring files in a shared checkout would undo other work.
+- `Sources/T3Notch/RouteCLI.swift`: `t3notch route log|wrong|cases|suggest-rules`. It runs from the bare
+  binary too. `wrong --should` asks the running app through a file in `requests/` and the distributed
+  notification `<bundle id>.routeCorrect` (`RouteRequest`), so it works on the same Mac only. Test it with
+  `T3NOTCH_ROUTE_EVAL_DIR` set to a scratch folder with fake sends.
+- `Sources/T3Notch/RouteCorrectCheck.swift`: `--route-correct-check <wrong id> <right id> [--busy "…"]`
+  runs a correction against the running T3 with no island and prints each run's state. It sends real
+  messages: use throwaway chats in a scratch project and archive them after. `--busy` sends a long task
+  first, so the note queues and the correction takes it back.
 - `Sources/T3Notch/RouteCheck.swift`: `--route-check`, `--store-route-key` and `--has-route-key`.
   `RouteEval.swift` holds its eval options (`--route-out`, `--route-without`, `--route-instructions`,
   `--route-only`, `--route-signals`). `--route-instructions` replaces the built-in instruction
@@ -94,7 +108,9 @@ dev copy (`pkill -f "/T3 Notch Dev.app/Contents/MacOS/"`) and start the release
   without a key. `--render-card <dir>` draws every state to PNG files (`card-all.png` holds them all) and
   quits; it needs no screen. `--select --select-dry --select-route routed|suggested
   [--select-route-delay s]` runs select mode on fake chats with a forced answer after the click.
-  `--sent-notice [routed]` shows the closed notch's notice of a sent selection on fake chats.
+  `--sent-notice [routed]` shows the closed notch's notice of a sent selection on fake chats. It starts
+  the app: on fry use `--render-card`, which draws the notices too (`sent-routed-wrong-key` has the
+  wrong-route hint).
 - A selection sent now (`.send` with `now`) with the island closed keeps it closed: `land` flies the
   picture to the notice's place left of the notch, and `showSent` shows `SentNoticeView` (in
   `OverlayView.swift`) only after `Store.send` returned true. A failed send goes to `keep`, which opens the

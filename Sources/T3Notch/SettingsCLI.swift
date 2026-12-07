@@ -17,13 +17,19 @@ enum SettingsCLI {
         let args = Array(CommandLine.arguments.dropFirst())
         if args.first == "--install-cli" { exit(CLIInstall.runFromCommandLine(Array(args.dropFirst()))) }
         let asCLI = ProcessInfo.processInfo.environment["T3NOTCH_CLI"] != nil
-        guard asCLI || args.first == "settings" else { return }
+        guard asCLI || args.first == "settings" || args.first == "route" else { return }
         exit(run(args))
     }
 
     @MainActor
     static func run(_ args: [String]) -> Int32 {
         if args.count == 1, ["-v", "-V", "--version"].contains(args[0]) { print(version); return 0 }
+        // Routing reports read the private eval folder, so they work from the bare binary too.
+        if args.first == "route" {
+            var rest = args
+            let json = take("--json", from: &rest)
+            return RouteCLI.run(Array(rest.dropFirst()), json: json)
+        }
         guard Bundle.main.bundleIdentifier != nil else {
             return fail(SettingError(message: "this binary is not inside T3 Notch.app, so it has no settings",
                                      help: "run the app's own binary: \"<app>/Contents/MacOS/T3Notch\" settings, or t3notch"))
@@ -34,10 +40,11 @@ enum SettingsCLI {
         rest.removeFirst()
         switch command {
         case "settings": return settings(rest, json: json)
+        case "route": return RouteCLI.run(rest, json: json)
         case "--help", "-h", "help": print(topHelp); return 0
         default:
             return fail(SettingError(message: "unknown command \(command)",
-                                     help: "commands: settings. Run `t3notch settings --help`"))
+                                     help: "commands: settings, route. Run `t3notch settings --help` or `t3notch route --help`"))
         }
     }
 

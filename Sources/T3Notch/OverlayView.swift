@@ -1230,6 +1230,8 @@ struct SentNotice: Equatable {
     var routed: Bool
     /// It went to a new chat: the project's name, with a plus in place of the arrow.
     var newChat = false
+    /// The wrong-route shortcut's keys, shown quietly when routing chose the chat.
+    var wrongKeys: String?
 
     static func == (a: SentNotice, b: SentNotice) -> Bool { a.id == b.id }
 }
@@ -1258,6 +1260,15 @@ struct SentNoticeView: View {
                 .overlay(RoundedRectangle(cornerRadius: 5, style: .continuous).strokeBorder(.white.opacity(0.2), lineWidth: 0.5))
                 .padding(.leading, Self.thumbInset)
                 .frame(width: Self.wing, alignment: .leading)
+                .overlay(alignment: .trailing) {
+                    // The wrong-route shortcut, in the free part of the wing: in the layout from the
+                    // start, so nothing moves.
+                    if let keys = notice.wrongKeys {
+                        Text("Wrong? \(keys)").font(.system(size: 9, weight: .medium))
+                            .foregroundStyle(.white.opacity(0.4)).lineLimit(1).fixedSize()
+                            .padding(.trailing, 8)
+                    }
+                }
             Color.clear.frame(width: notchWidth)
             HStack(spacing: 5) {
                 Image(systemName: notice.newChat ? "plus" : "arrow.turn.down.right").font(.system(size: 10, weight: .semibold))
