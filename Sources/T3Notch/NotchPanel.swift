@@ -159,9 +159,7 @@ final class PanelController {
         host.sizingOptions = []
         panel.contentView = host
         panel.ignoresMouseEvents = true
-        globalMouseMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged]) { [weak self] _ in
-            MainActor.assumeIsolated { self?.updateMouse() }
-        }
+        watchMouseMonitors()
         localMouseMonitor = NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved, .mouseExited]) { [weak self] event in
             MainActor.assumeIsolated { self?.updateMouse() }
             return event
@@ -382,10 +380,6 @@ final class PanelController {
     /// The open island is a temporary thing: a click in another app, another app in front,
     /// another Space, sleep or the lock screen close it. The draft and the selections stay.
     private func watchLeaving() {
-        outsideClickMonitor = NSEvent.addGlobalMonitorForEvents(
-            matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]) { [weak self] _ in
-            MainActor.assumeIsolated { self?.clickedOutside() }
-        }
         let workspace = NSWorkspace.shared.notificationCenter
         workspace.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil,
                               queue: .main) { [weak self] note in
@@ -899,7 +893,7 @@ final class PanelController {
         hide(returnFocus: false)
         // With clips, the text is pasted after them (see Handoff); without, the link carries it.
         // A paste needs T3 running and Accessibility: without them the selections stay here.
-        let pid = store.runtime?.app?.processIdentifier
+        let pid = store.t3App?.processIdentifier
         let pasteClips = !clips.isEmpty && pid != nil && Permission.accessibility.isGranted
         store.openTargetInT3(prompt: text.isEmpty || pasteClips ? nil : text)
         guard !text.isEmpty || !clips.isEmpty, let chat = store.targetThreadId else { return }
@@ -973,7 +967,7 @@ final class PanelController {
         guard Settings.syncDraft, Permission.accessibility.isGranted, ui.onboarding == nil, !Store.demo,
               let id = store.targetThreadId, store.chatShownInT3 == id,
               let title = store.targetTitle?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty,
-              let pid = store.runtime?.app?.processIdentifier else { return nil }
+              let pid = store.t3App?.processIdentifier else { return nil }
         return (pid, title, id)
     }
 
@@ -1240,16 +1234,64 @@ final class PanelController {
     /// peeks when the pointer rests on the notch while an agent works.
     private func updateMouse() {
         let p = NSEvent.mouseLocation
-        publishIsland()
         if ui.mode == .hidden {
-            panel.ignoresMouseEvents = true
+            // Runs for each move of the pointer in any app: only what changes reaches AppKit.
+            if IslandWindow.current != nil { publishIsland() }
+            if !panel.ignoresMouseEvents { panel.ignoresMouseEvents = true }
             setHovering(false)
             checkNotchHover(p)
             return
         }
+        publishIsland()
         let inside = NSMouseInRect(p, islandScreenRect.insetBy(dx: -4, dy: -4), false)
-        panel.ignoresMouseEvents = !inside
+        if panel.ignoresMouseEvents == inside { panel.ignoresMouseEvents = !inside }
         setHovering(inside)
+    }
+
+    // MARK: - Global monitors
+
+    /// A global monitor wakes the app for each event of its kinds in every app: each move of
+    /// the pointer, each click. So each runs only while it can matter. Moves: while the island
+    /// shows, and while it is closed only when a rest on the notch may open it. Clicks: while
+    /// the island shows (a click elsewhere closes it).
+    private func watchMouseMonitors() {
+        withObservationTracking { updateMouseMonitors() } onChange: { [weak self] in
+            Task { @MainActor in self?.watchMouseMonitors() }
+        }
+    }
+
+    private var globalMouseMask: NSEvent.EventTypeMask = []
+    private var watchingSettings: NSObjectProtocol?
+
+    private func updateMouseMonitors() {
+        let open = ui.mode != .hidden
+        let hover = !open && Settings.expandOnHover && store.targetThreadId != nil && !ui.notchScreenFullscreen
+        let mask: NSEvent.EventTypeMask = open ? [.mouseMoved, .leftMouseDragged] : hover ? .mouseMoved : []
+        if mask != globalMouseMask {
+            if let m = globalMouseMonitor { NSEvent.removeMonitor(m) }
+            globalMouseMonitor = mask.isEmpty ? nil : NSEvent.addGlobalMonitorForEvents(matching: mask) { [weak self] _ in
+                MainActor.assumeIsolated { self?.updateMouse() }
+            }
+            globalMouseMask = mask
+        }
+        if open, outsideClickMonitor == nil {
+            outsideClickMonitor = NSEvent.addGlobalMonitorForEvents(
+                matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]) { [weak self] _ in
+                MainActor.assumeIsolated { self?.clickedOutside() }
+            }
+        } else if !open, let m = outsideClickMonitor {
+            NSEvent.removeMonitor(m)
+            outsideClickMonitor = nil
+        }
+        if !open { hoverDwell?.cancel(); hoverDwell = nil }
+        // "Open on hover" is not observable: its window and `t3notch` both say when it changes.
+        if watchingSettings == nil {
+            watchingSettings = SettingsSync.observe { [weak self] _ in self?.updateMouseMonitors() }
+            NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: nil,
+                                                   queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.updateMouseMonitors() }
+            }
+        }
     }
 
     private func setHovering(_ hovering: Bool) {

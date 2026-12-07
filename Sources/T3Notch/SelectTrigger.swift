@@ -81,13 +81,28 @@ final class SelectTrigger {
                 self.changed()
             }
         }
-        let spoilers: NSEvent.EventTypeMask = [.keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown, .scrollWheel]
+        spoilerHandler = other
         monitors = [
             NSEvent.addGlobalMonitorForEvents(matching: .flagsChanged, handler: flags) as Any,
-            NSEvent.addGlobalMonitorForEvents(matching: spoilers, handler: other) as Any,
             NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { e in flags(e); return e } as Any,
-            NSEvent.addLocalMonitorForEvents(matching: spoilers) { e in other(e); return e } as Any,
+            NSEvent.addLocalMonitorForEvents(matching: Self.spoilers) { e in other(e); return e } as Any,
         ]
+    }
+
+    /// A key, click or scroll in this order ends a hold.
+    private static let spoilers: NSEvent.EventTypeMask = [.keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown, .scrollWheel]
+    private var spoilerHandler: ((NSEvent) -> Void)?
+    /// Sees the keys, clicks and scrolls of other apps. It wakes the app for every one of them,
+    /// so it runs only while the keys are held: only then can they end a hold.
+    private var globalSpoilers: Any?
+
+    private func watchSpoilers(_ on: Bool) {
+        if on, globalSpoilers == nil, let spoilerHandler {
+            globalSpoilers = NSEvent.addGlobalMonitorForEvents(matching: Self.spoilers, handler: spoilerHandler)
+        } else if !on, let m = globalSpoilers {
+            NSEvent.removeMonitor(m)
+            globalSpoilers = nil
+        }
     }
 
     /// Select mode ended by itself (sent, or Esc) while the keys may still be down. If they
@@ -118,6 +133,13 @@ final class SelectTrigger {
     /// `detector.held` changed: start after the delay, or stop now.
     private func changed(delay: TimeInterval = SelectTrigger.delay) {
         generation += 1
+        // Off after the event that ended the hold, not inside its own monitor's call.
+        if detector.held { watchSpoilers(true) } else {
+            DispatchQueue.main.async { [weak self] in
+                guard let self, !self.detector.held else { return }
+                self.watchSpoilers(false)
+            }
+        }
         guard detector.held else { report(false); return }
         guard delay > 0 else { report(Self.enabled); return }
         let started = generation

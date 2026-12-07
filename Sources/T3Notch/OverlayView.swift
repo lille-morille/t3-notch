@@ -240,6 +240,7 @@ struct OverlayView: View {
     private var notchRadius: CGFloat { ui.hasRealNotch ? 10 : 12 }
 
     var body: some View {
+        let _ = IdleCheck.islandBodies &+= 1
         island
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             .environment(\.colorScheme, .dark)

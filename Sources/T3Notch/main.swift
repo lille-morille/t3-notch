@@ -37,13 +37,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     .map { CGDisplayIsInMirrorSet($0) != 0 } ?? false
             }) { return }
             // T3 Code is in view on some display: it shows the reply and the request itself.
-            if let t3 = self.store.runtime?.app?.processIdentifier, T3Visibility.isInView(pid: t3) { return }
+            if let t3 = self.store.t3App?.processIdentifier, T3Visibility.isInView(pid: t3) { return }
             // Finished replies fade; requests that block the agent stay until handled.
             self.panel.peek(autoHide: reason == .finished)
         }
         store.onAttentionElsewhere = { [weak self] key in
             guard let self, self.panel.mode == .hidden, self.store.holdsTarget?() != true else { return }
-            if let t3 = self.store.runtime?.app?.processIdentifier, T3Visibility.isInView(pid: t3) { return }
+            if let t3 = self.store.t3App?.processIdentifier, T3Visibility.isInView(pid: t3) { return }
             // The island holds nothing: it goes to the chat that waits, and shows its request.
             self.store.focusForAttention(key)
             self.store.onAttentionNeeded?(.needsYou)
@@ -297,7 +297,7 @@ MainActor.assumeIsolated { NewChatCheck.runIfAsked() }
 // `--route-check <cases.json>` runs routing against fake chats and quits (see RouteCheck.swift).
 RouteCheck.runIfAsked()
 
-if CommandLine.arguments.contains("--demo") { Store.demo = true }
+if CommandLine.arguments.contains("--demo") || CommandLine.arguments.contains("--idle-check") { Store.demo = true }
 // `--question [kind]` shows a fake question card and sends nothing (see QuestionCheck.swift).
 QuestionCheck.parseArguments()
 // `--select-route routed|suggested` forces routing's answer on the comment card.
@@ -315,5 +315,6 @@ let app = NotchApplication.shared
 app.setActivationPolicy(.accessory)
 let delegate = AppDelegate()
 // `--settings-check <dir>` checks the settings window in place of the app (see SettingsCheck.swift).
-if !MainActor.assumeIsolated({ SettingsCheck.startIfAsked() }) { app.delegate = delegate }
+// `--idle-check` measures the closed island's cost in place of the app (see IdleCheck.swift).
+if !MainActor.assumeIsolated({ SettingsCheck.startIfAsked() || IdleCheck.startIfAsked() }) { app.delegate = delegate }
 app.run()

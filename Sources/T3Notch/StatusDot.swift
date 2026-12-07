@@ -24,7 +24,9 @@ final class StatusDotController {
         panel = NotchPanel()
         panel.allowsKey = false
         panel.level = .statusBar + 1
-        let host = FirstClickHostingView(rootView: StatusDotView(store: store, ui: ui, layout: layout, onClick: onClick))
+        var hover: (Bool) -> Void = { _ in }
+        let host = FirstClickHostingView(rootView: StatusDotView(store: store, ui: ui, layout: layout, onClick: onClick,
+                                                                 onHover: { hover($0) }))
         host.onRightClick = onRightClick // right-click (or ⌃-click) opens settings
         panel.contentView = host
         place()
@@ -36,6 +38,7 @@ final class StatusDotController {
         observe()
         watchFullscreen()
         watchHover()
+        hover = { [weak self] over in self?.pointerMoved(over: over) }
     }
 
     // MARK: Tooltip
@@ -52,18 +55,16 @@ final class StatusDotController {
         tip.ignoresMouseEvents = true
         tip.level = .statusBar + 2
         tip.contentView = NSHostingView(rootView: TooltipView(model: tipModel, text: "Click to show · Right-click for settings"))
-        let check: () -> Void = { [weak self] in self?.pointerMoved() }
-        NSEvent.addGlobalMonitorForEvents(matching: .mouseMoved) { _ in MainActor.assumeIsolated(check) }
-        NSEvent.addLocalMonitorForEvents(matching: [.mouseMoved, .leftMouseDown, .rightMouseDown]) { e in
-            MainActor.assumeIsolated {
-                if e.type == .mouseMoved { check() } else { self.hideTip() } // a click dismisses it
-            }
+        // The dot's own hover (its tracking area) says when the pointer comes and goes: a global
+        // monitor of the pointer would wake the app for every move in every app.
+        NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] e in
+            MainActor.assumeIsolated { self?.hideTip() } // a click dismisses it
             return e
         }
     }
 
-    private func pointerMoved() {
-        let over = !panel.ignoresMouseEvents && NSMouseInRect(NSEvent.mouseLocation, panel.frame, false)
+    private func pointerMoved(over pointer: Bool) {
+        let over = pointer && !panel.ignoresMouseEvents
         guard over != hovering else { return }
         hovering = over
         hoverTask?.cancel()
@@ -117,10 +118,27 @@ final class StatusDotController {
                 }
             }
         }
-        fullscreenTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
+        // Nothing to see while the screens sleep: no fallback check then.
+        center.addObserver(forName: NSWorkspace.screensDidSleepNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.setFullscreenTimer(false) }
+        }
+        center.addObserver(forName: NSWorkspace.screensDidWakeNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.setFullscreenTimer(true); self?.checkFullscreen() }
+        }
+        setFullscreenTimer(true)
+        checkFullscreen()
+    }
+
+    private func setFullscreenTimer(_ on: Bool) {
+        fullscreenTimer?.invalidate()
+        fullscreenTimer = nil
+        guard on else { return }
+        let timer = Timer(timeInterval: 2, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.checkFullscreen() }
         }
-        checkFullscreen()
+        timer.tolerance = 0.5
+        RunLoop.main.add(timer, forMode: .common)
+        fullscreenTimer = timer
     }
 
     private func checkFullscreen() {
@@ -149,13 +167,21 @@ final class StatusDotController {
         func near(_ a: CGFloat, _ b: CGFloat) -> Bool { abs(a - b) <= 2 }
 
         var body = Set<Int32>(), top = Set<Int32>()
+        // Asking for an app's kind is a Launch Services round trip: only for the few windows
+        // as wide as the screen, and once for each app.
+        var regular: [Int32: Bool] = [:]
+        func isRegular(_ pid: Int32) -> Bool {
+            if let known = regular[pid] { return known }
+            let answer = NSRunningApplication(processIdentifier: pid)?.activationPolicy == .regular
+            regular[pid] = answer
+            return answer
+        }
         for w in list {
             guard let pid = w[kCGWindowOwnerPID as String] as? Int32, pid != me,
-                  NSRunningApplication(processIdentifier: pid)?.activationPolicy == .regular,
                   let layer = w[kCGWindowLayer as String] as? Int,
                   let b = w[kCGWindowBounds as String] as? [String: CGFloat],
                   let r = CGRect(dictionaryRepresentation: b as CFDictionary),
-                  near(r.minX, s.minX), r.width >= s.width - 2 else { continue }
+                  near(r.minX, s.minX), r.width >= s.width - 2, isRegular(pid) else { continue }
             let reachesBottom = r.maxY >= s.maxY - 2
             if layer == 0, near(r.minY, s.minY), reachesBottom { return true } // covers everything
             if layer == 0, r.minY > s.minY, r.minY <= s.minY + strip + 2, reachesBottom { body.insert(pid) }
@@ -177,14 +203,20 @@ final class StatusDotController {
         if layout.realNotch != g.hasRealNotch { layout.realNotch = g.hasRealNotch }
         let notch = g.notchRect
         let width = NotchEarView.panelWidth(marked: StatusDotView.marked(ui), realNotch: g.hasRealNotch)
-        panel.setFrame(NSRect(x: notch.maxX - NotchEarView.lead(realNotch: g.hasRealNotch), y: notch.minY,
-                              width: width, height: notch.height), display: true)
+        let frame = NSRect(x: notch.maxX - NotchEarView.lead(realNotch: g.hasRealNotch), y: notch.minY,
+                           width: width, height: notch.height)
+        // Each frame set is a window server round trip: only when the frame changes.
+        if panel.frame != frame { panel.setFrame(frame, display: true) }
     }
+
+    /// The dot shows now (for `--idle-check`).
+    var visibleForCheck: Bool { !panel.ignoresMouseEvents && panel.isVisible }
 
     /// Keeps click-through in step with whether a dot is showing.
     private func observe() {
         withObservationTracking {
-            panel.ignoresMouseEvents = StatusDotView.effective(store: store, ui: ui) == .hidden
+            let ignores = StatusDotView.effective(store: store, ui: ui) == .hidden
+            if panel.ignoresMouseEvents != ignores { panel.ignoresMouseEvents = ignores }
             // Room for the mark of waiting selections, only while it shows.
             place()
         } onChange: {
@@ -220,6 +252,7 @@ private struct StatusDotView: View {
     let ui: OverlayUIState
     let layout: DotLayout
     let onClick: () -> Void
+    let onHover: (Bool) -> Void
 
     /// No dot while the island is open: the island's own header shows the status.
     static func effective(store: Store, ui: OverlayUIState) -> Store.Indicator {
@@ -234,10 +267,11 @@ private struct StatusDotView: View {
     @State private var hovering = false
 
     var body: some View {
+        let _ = IdleCheck.dotBodies &+= 1
         NotchEarView(indicator: Self.effective(store: store, ui: ui), marked: Self.marked(ui),
                      realNotch: layout.realNotch, hovering: hovering)
             .contentShape(Rectangle())
-            .onHover { hovering = $0 }
+            .onHover { hovering = $0; onHover($0) }
             .onTapGesture(perform: onClick)
     }
 }

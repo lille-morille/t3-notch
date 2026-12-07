@@ -38,8 +38,30 @@ final class Store {
     private(set) var runtime: T3Runtime?
     private(set) var environmentId: String?
 
-    /// Active (non-archived) thread shells and projects of every environment, by `key(env, id)`.
-    private(set) var threads: [String: JSON] = [:]
+    /// Active (non-archived) thread shells of every environment, by `key(env, id)`. A reader
+    /// depends on every change to any chat (`shellVersion`). Busy agents change their chats
+    /// several times a second, so what shows only the focused chat reads `targetThread`, which
+    /// changes only with that chat (`targetRevision`).
+    var threads: [String: JSON] {
+        access(keyPath: \.shellVersion)
+        return rows
+    }
+    @ObservationIgnored private var rows: [String: JSON] = [:]
+    /// Bumped when the focused chat's row changes.
+    private var targetRevision = 0
+
+    /// Every change to `rows` goes through here or `setRows`, and bumps `shellVersion` after.
+    private func setRow(_ key: String, _ row: JSON?) {
+        rows[key] = row
+        if key == focusedThreadId { targetRevision &+= 1 }
+    }
+
+    private func setRows(_ new: [String: JSON]) {
+        rows = new
+        targetRevision &+= 1
+    }
+
+    /// Projects of every environment, by `key(env, id)`.
     private(set) var projects: [String: JSON] = [:]
 
     /// The environments the local one links to, by environment id.
@@ -123,20 +145,69 @@ final class Store {
     private var t3WindowTimer: Timer?
     private var readingT3Window = false
 
-    /// Reads the title of T3's window twice a second. T3 names the open chat there
-    /// (`resolveWindowTitle` in `apps/web/src/branding.logic.ts`: "Project / Chat", or
-    /// "Chat"), so the island follows every chat you open in T3, at once. Needs Accessibility.
+    private var watchingT3Window = false
+    /// T3's window app, looked up once for each server: the lookup asks Launch Services.
+    @ObservationIgnored private var t3AppCache: (runtime: T3Runtime, app: NSRunningApplication)?
+
+    /// T3's window app, if it runs.
+    var t3App: NSRunningApplication? {
+        guard let runtime else { return nil }
+        if let c = t3AppCache, c.runtime == runtime, !c.app.isTerminated { return c.app }
+        guard let app = runtime.app else { return nil }
+        t3AppCache = (runtime, app)
+        return app
+    }
+
+    /// Reads the title of T3's window twice a second while T3 is the app in front, and once
+    /// when it leaves the front. T3 names the open chat there (`resolveWindowTitle` in
+    /// `apps/web/src/branding.logic.ts`: "Project / Chat", or "Chat"), so the island follows
+    /// every chat you open in T3, at once. Behind other apps the title does not change, so
+    /// there is nothing to read. Needs Accessibility.
     func watchT3Window() {
-        guard t3WindowTimer == nil, !Store.demo else { return }
-        let timer = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.readT3Window() }
+        guard !watchingT3Window, !Store.demo else { return }
+        watchingT3Window = true
+        let center = NSWorkspace.shared.notificationCenter
+        for name in [NSWorkspace.didActivateApplicationNotification, NSWorkspace.didDeactivateApplicationNotification,
+                     NSWorkspace.screensDidWakeNotification, NSWorkspace.screensDidSleepNotification] {
+            center.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
+                // The app that comes to the front, as `frontmostApplication` can lag behind.
+                let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+                let front = note.name == NSWorkspace.didActivateApplicationNotification ? app?.processIdentifier : nil
+                let name = note.name
+                MainActor.assumeIsolated {
+                    if name == NSWorkspace.screensDidSleepNotification { self?.screensAsleep = true }
+                    if name == NSWorkspace.screensDidWakeNotification { self?.screensAsleep = false }
+                    self?.updateT3WindowTimer(front: front)
+                }
+            }
         }
-        RunLoop.main.add(timer, forMode: .common)
-        t3WindowTimer = timer
+        updateT3WindowTimer()
+    }
+
+    /// NSWorkspace cannot be asked whether the screens sleep: this keeps its last word.
+    @ObservationIgnored private var screensAsleep = false
+
+    private func updateT3WindowTimer(front activated: pid_t? = nil) {
+        let front = activated ?? NSWorkspace.shared.frontmostApplication?.processIdentifier
+        let t3 = t3App?.processIdentifier
+        let wanted = t3 != nil && front == t3 && !screensAsleep
+        if wanted, t3WindowTimer == nil {
+            let timer = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated { self?.readT3Window() }
+            }
+            timer.tolerance = 0.1
+            RunLoop.main.add(timer, forMode: .common)
+            t3WindowTimer = timer
+        } else if !wanted, let timer = t3WindowTimer {
+            timer.invalidate()
+            t3WindowTimer = nil
+        }
+        // A chat opened just before T3 left the front.
+        readT3Window()
     }
 
     private func readT3Window() {
-        guard !readingT3Window, let pid = runtime?.app?.processIdentifier, Permission.accessibility.isGranted
+        guard !readingT3Window, let pid = t3App?.processIdentifier, Permission.accessibility.isGranted
         else { return }
         readingT3Window = true
         // Off the main thread: an app that hangs must not hold the island.
@@ -312,7 +383,19 @@ final class Store {
     /// The status shown by the dot next to the notch while the overlay is hidden.
     enum Indicator: Equatable { case hidden, idle, running, awaitingInput, needsYou, failed, done }
 
-    var indicator: Indicator {
+    /// Kept, not computed on each read: views of it then redraw only when it changes, and not
+    /// on every change to any chat (`trackIndicator`).
+    private(set) var indicator: Indicator = .idle
+
+    /// Works the indicator out again after each change to what it reads.
+    private func trackIndicator() {
+        let now = withObservationTracking { computeIndicator() } onChange: { [weak self] in
+            Task { @MainActor in self?.trackIndicator() }
+        }
+        if now != indicator { indicator = now }
+    }
+
+    private func computeIndicator() -> Indicator {
         // Always at least a grey dot, so the overlay can be opened with the mouse.
         guard connection == .connected, targetThread != nil else { return protocolBreak != nil ? .needsYou : .idle }
         if let request = pendingRequest { return request.kind == "user_input" ? .awaitingInput : .needsYou }
@@ -325,19 +408,25 @@ final class Store {
         return .idle
     }
 
-    /// Other chats that wait for an approval or an answer.
+    /// Other chats that wait for an approval or an answer, in no set order.
     var waitingElsewhere: [String] {
-        if let cached = waitingCache, cached.version == shellVersion, cached.target == targetThreadId { return cached.keys }
-        let keys = sidebarThreads.compactMap { t -> String? in
+        let target = targetThreadId
+        return waiting.filter { $0 != target }
+    }
+
+    /// The chats of the chat list (`sidebarThreads`) that wait for an approval or an answer.
+    /// It needs no sort, so it costs little on each change.
+    var waiting: [String] {
+        if let cached = waitingCache, cached.version == shellVersion { return cached.keys }
+        let keys = threads.compactMap { key, t -> String? in
             let request = t["pendingRuntimeRequest"]
-            guard let key = t["key"].string, key != targetThreadId, request["id"].string != nil,
-                  request["blocking"].bool ?? true else { return nil }
+            guard request["id"].string != nil, request["blocking"].bool ?? true, Self.listed(t) else { return nil }
             return key
         }
-        waitingCache = (shellVersion, targetThreadId, keys)
+        waitingCache = (shellVersion, keys)
         return keys
     }
-    @ObservationIgnored private var waitingCache: (version: Int, target: String?, keys: [String])?
+    @ObservationIgnored private var waitingCache: (version: Int, keys: [String])?
 
     /// Other chats that got a message from the island and have finished since.
     private(set) var doneElsewhere: Set<String> = []
@@ -364,6 +453,7 @@ final class Store {
     init() {
         rpc.onClose = { [weak self] reason in self?.socketClosed(reason) }
         rpc.onProtocolError = { [weak self] reason, raw in self?.reportProtocolBreak(reason, raw: raw) }
+        trackIndicator()
     }
 
     // MARK: - Presence and connection
@@ -379,6 +469,7 @@ final class Store {
         presenceTimer = Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.checkPresence() }
         }
+        presenceTimer?.tolerance = 1
     }
 
     private func checkPresence() {
@@ -472,7 +563,7 @@ final class Store {
         for env in linked.values { env.stop() }
         linked = [:]
         stale = [:]
-        threads = [:]
+        setRows([:])
         projects = [:]
         shellVersion &+= 1
     }
@@ -569,7 +660,7 @@ final class Store {
     private func dropEnvironment(_ environmentId: String) {
         let prefix = environmentId + "/"
         stale[environmentId] = nil
-        threads = threads.filter { !$0.key.hasPrefix(prefix) }
+        setRows(rows.filter { !$0.key.hasPrefix(prefix) })
         projects = projects.filter { !$0.key.hasPrefix(prefix) }
         shellVersion &+= 1
     }
@@ -589,7 +680,7 @@ final class Store {
     private func removeStale(_ environmentId: String) {
         snapshotEndTasks.removeValue(forKey: environmentId)?.cancel()
         guard let keys = stale.removeValue(forKey: environmentId), !keys.isEmpty else { return }
-        for key in keys { threads[key] = nil; projects[key] = nil }
+        for key in keys { setRow(key, nil); projects[key] = nil }
     }
 
     @ObservationIgnored private var snapshotEndTasks: [String: Task<Void, Never>] = [:]
@@ -612,8 +703,8 @@ final class Store {
     /// environment can take seconds to answer (a relay, a Mac that just woke), or be out of reach.
     private func restoreShell(of env: LinkedEnvironment) {
         let prefix = env.id + "/"
-        guard !threads.keys.contains(where: { $0.hasPrefix(prefix) }), let saved = ShellCache.get(env.id) else { return }
-        for t in saved["threads"].array ?? [] { if let o = t.object, let id = o["id"]?.string { threads[Self.key(env.id, id)] = Self.scoped(o, environmentId: env.id, label: env.label) } }
+        guard !rows.keys.contains(where: { $0.hasPrefix(prefix) }), let saved = ShellCache.get(env.id) else { return }
+        for t in saved["threads"].array ?? [] { if let o = t.object, let id = o["id"]?.string { setRow(Self.key(env.id, id), Self.scoped(o, environmentId: env.id, label: env.label)) } }
         for p in saved["projects"].array ?? [] { if let o = p.object, let id = o["id"]?.string { projects[Self.key(env.id, id)] = Self.scoped(o, environmentId: env.id, label: env.label) } }
         shellVersion &+= 1
         focusLastOpened()
@@ -634,13 +725,14 @@ final class Store {
             // Not while a snapshot is only partly in, and not after the link is gone.
             guard self.linked[environmentId] != nil, self.stale[environmentId] == nil else { return }
             let prefix = environmentId + "/"
-            let rows: JSON = .object([
-                "threads": .array(self.threads.filter { $0.key.hasPrefix(prefix) }.map(\.value)),
-                "projects": .array(self.projects.filter { $0.key.hasPrefix(prefix) }.map(\.value)),
-            ])
+            let threads = self.rows.filter { $0.key.hasPrefix(prefix) }.map(\.value)
+            let projects = self.projects.filter { $0.key.hasPrefix(prefix) }.map(\.value)
             self.savedShells.insert(environmentId)
-            let data = rows.encoded()
-            Task.detached(priority: .utility) { ShellCache.write(environmentId, data) }
+            // The encoding takes a quarter of a second for a big environment: not on the main thread.
+            Task.detached(priority: .utility) {
+                let data = JSON.object(["threads": .array(threads), "projects": .array(projects)]).encoded()
+                ShellCache.write(environmentId, data)
+            }
         }
     }
 
@@ -707,7 +799,7 @@ final class Store {
             // A snapshot arrives in parts, and parts can carry different sequences (some
             // only projects). Merge every part. Rows from before this subscription that no
             // part names are removed at `synchronized`; later removals arrive as events.
-            for t in ts { if let o = t.object, let id = o["id"]?.string { let key = Self.key(env, id); threads[key] = Self.scoped(o, environmentId: env, label: label); stale[env]?.remove(key) } }
+            for t in ts { if let o = t.object, let id = o["id"]?.string { let key = Self.key(env, id); setRow(key, Self.scoped(o, environmentId: env, label: label)); stale[env]?.remove(key) } }
             for p in ps { if let o = p.object, let id = o["id"]?.string { let key = Self.key(env, id); projects[key] = Self.scoped(o, environmentId: env, label: label); stale[env]?.remove(key) } }
             endSnapshotSoon(env, linked: label != nil)
             // Select mode can start before the chats load (just after launch).
@@ -716,13 +808,13 @@ final class Store {
             guard let t = item["thread"].object, let id = t["id"]?.string else { return }
             let key = Self.key(env, id)
             stale[env]?.remove(key)
-            let old = threads[key]
-            if item["location"].string == "active" { threads[key] = Self.scoped(t, environmentId: env, label: label) } else { threads[key] = nil }
-            noticeTransition(id: key, old: old, new: threads[key])
-            let openedAt = threads[key]?["opens"]["openedAt"]
+            let old = rows[key]
+            setRow(key, item["location"].string == "active" ? Self.scoped(t, environmentId: env, label: label) : nil)
+            noticeTransition(id: key, old: old, new: rows[key])
+            let openedAt = rows[key]?["opens"]["openedAt"]
             if openedAt != old?["opens"]["openedAt"] { noticeOpen(id: key, at: openedAt) }
         case "thread.removed":
-            if let id = item["threadId"].string { threads[Self.key(env, id)] = nil }
+            if let id = item["threadId"].string { setRow(Self.key(env, id), nil) }
         case "project.updated":
             if let p = item["project"].object, let id = p["id"]?.string { let key = Self.key(env, id); stale[env]?.remove(key); projects[key] = Self.scoped(p, environmentId: env, label: label) }
         case "project.removed":
@@ -741,7 +833,8 @@ final class Store {
 
     /// The focused chat, if it still exists in the sidebar.
     var targetThreadId: String? {
-        guard let id = focusedThreadId, let t = threads[id], t["archivedAt"].isNull, t["deletedAt"].isNull
+        _ = targetRevision
+        guard let id = focusedThreadId, let t = rows[id], t["archivedAt"].isNull, t["deletedAt"].isNull
         else { return nil }
         return id
     }
@@ -761,9 +854,7 @@ final class Store {
     }
 
     /// The focused chat's title, for select mode's destination label.
-    var targetTitle: String? {
-        targetThreadId.flatMap { threads[$0]?["title"].string }
-    }
+    var targetTitle: String? { targetThread?["title"].string }
 
     /// Mirrors T3's sidebar order (`packages/client-runtime/src/state/threadSort.ts`):
     /// pinned threads by `pinOrderKey` (unkeyed ones newest first, after keyed), then
@@ -796,16 +887,47 @@ final class Store {
     @ObservationIgnored private var sidebarCache: (version: Int, rows: [JSON])?
     @ObservationIgnored private var pickerCache: (version: Int, query: String, rows: [JSON])?
 
+    /// A top-level chat that is not deleted or archived: one the chat list shows.
+    private static func listed(_ t: JSON) -> Bool {
+        t["lineage"]["parentThreadId"].isNull && t["deletedAt"].isNull && t["archivedAt"].isNull
+    }
+
+    /// Each row's sort keys are read once, not in each comparison: they are dates in text.
     private func computeSidebarThreads() -> [JSON] {
-        let candidates = threads.values.filter {
-            $0["lineage"]["parentThreadId"].isNull && $0["deletedAt"].isNull && $0["archivedAt"].isNull
+        let now = Date().timeIntervalSince1970 * 1000
+        var pinned: [(row: JSON, order: String?, key: String, created: Double)] = []
+        var active: [(row: JSON, order: String?, key: String, anchor: Double)] = []
+        var settled: [(row: JSON, activity: Double)] = []
+        for t in threads.values where Self.listed(t) {
+            if !t["pinnedAt"].isNull {
+                pinned.append((t, t["pinOrderKey"].string, t["key"].string ?? "", t["createdAt"].epochMs ?? 0))
+            } else if isActive(t, now: now) {
+                active.append((t, t["activeOrderKey"].string, t["key"].string ?? "",
+                               max(t["createdAt"].epochMs ?? 0, t["unsettledAt"].epochMs ?? 0)))
+            } else {
+                settled.append((t, Self.activityMs(t) ?? 0))
+            }
         }
-        let pinned = candidates.filter { !$0["pinnedAt"].isNull }.sorted(by: pinnedBefore)
-        let rest = candidates.filter { $0["pinnedAt"].isNull }
-        let active = rest.filter(isActive).sorted(by: activeBefore)
-        let settled = rest.filter { !isActive($0) }
-            .sorted { (Self.activityMs($0) ?? 0) > (Self.activityMs($1) ?? 0) }
-        return pinned + active + settled
+        // Pinned by `pinOrderKey` (unkeyed ones after, newest first).
+        pinned.sort { a, b in
+            switch (a.order, b.order) {
+            case let (ka?, kb?): return ka != kb ? ka < kb : a.key < b.key
+            case (.some, nil): return true
+            case (nil, .some): return false
+            case (nil, nil): return a.created > b.created
+            }
+        }
+        // Active by `activeOrderKey` (unkeyed ones first, newest first).
+        active.sort { a, b in
+            switch (a.order, b.order) {
+            case let (ka?, kb?): return ka != kb ? ka < kb : a.key < b.key
+            case (nil, .some): return true
+            case (.some, nil): return false
+            case (nil, nil): return a.anchor > b.anchor
+            }
+        }
+        settled.sort { $0.activity > $1.activity }
+        return pinned.map(\.row) + active.map(\.row) + settled.map(\.row)
     }
 
     /// T3's `resolveThreadActivityTimestamp`: the latest of the last user message and the
@@ -816,28 +938,9 @@ final class Store {
         return candidates.max() ?? t["updatedAt"].epochMs
     }
 
-    private func pinnedBefore(_ a: JSON, _ b: JSON) -> Bool {
-        switch (a["pinOrderKey"].string, b["pinOrderKey"].string) {
-        case let (ka?, kb?): return ka != kb ? ka < kb : (a["key"].string ?? "") < (b["key"].string ?? "")
-        case (.some, nil): return true
-        case (nil, .some): return false
-        case (nil, nil): return (a["createdAt"].epochMs ?? 0) > (b["createdAt"].epochMs ?? 0)
-        }
-    }
-
-    private func activeBefore(_ a: JSON, _ b: JSON) -> Bool {
-        let anchor = { (t: JSON) in max(t["createdAt"].epochMs ?? 0, t["unsettledAt"].epochMs ?? 0) }
-        switch (a["activeOrderKey"].string, b["activeOrderKey"].string) {
-        case let (ka?, kb?): return ka != kb ? ka < kb : (a["key"].string ?? "") < (b["key"].string ?? "")
-        case (nil, .some): return true
-        case (.some, nil): return false
-        case (nil, nil): return anchor(a) > anchor(b)
-        }
-    }
-
     /// Not settled or snoozed, so it shows in the sidebar's active list.
-    private func isActive(_ t: JSON) -> Bool {
-        if let until = t["snoozedUntil"].epochMs, until > Date().timeIntervalSince1970 * 1000 { return false }
+    private func isActive(_ t: JSON, now: Double) -> Bool {
+        if let until = t["snoozedUntil"].epochMs, until > now { return false }
         switch t["settledOverride"].string {
         case "settled": return false
         case "unsettled": return true
@@ -845,7 +948,7 @@ final class Store {
         }
     }
 
-    var targetThread: JSON? { targetThreadId.flatMap { threads[$0] } }
+    var targetThread: JSON? { targetThreadId.flatMap { rows[$0] } }
 
     func project(for thread: JSON?) -> JSON? {
         thread.flatMap { projects[Self.projectKey(for: $0)] }
@@ -1590,7 +1693,7 @@ final class Store {
     private(set) var showingInT3Until = Date.distantPast
 
     private func showInT3(_ key: String) {
-        guard !Store.demo, let url = link(to: threads[key])?.url, let t3 = runtime?.app,
+        guard !Store.demo, let url = link(to: threads[key])?.url, let t3 = t3App,
               let app = t3.bundleURL else { return }
         let front = NSWorkspace.shared.frontmostApplication
         showingInT3Until = Date().addingTimeInterval(2.5)
@@ -1613,7 +1716,7 @@ final class Store {
     func openTargetInT3(prompt: String? = nil) {
         // A linked environment's chat opens under that environment's id, as T3 shows it.
         guard var comps = link(to: targetThread) else {
-            runtime?.app?.activate()
+            t3App?.activate()
             return
         }
         if let prompt, !prompt.isEmpty {
