@@ -19,6 +19,8 @@ enum ComposerSyntax {
         var query: String
         /// The word, in UTF-16 units of the draft text. A pick replaces it.
         var range: NSRange
+        /// The word starts the message. T3 offers an agent's own commands only there.
+        var atPromptStart: Bool { range.location == 0 }
     }
 
     /// T3's `detectComposerTrigger`, without `#` (pull requests are not built here).
@@ -54,11 +56,6 @@ enum ComposerSyntax {
     static func isSpace(_ unit: unichar) -> Bool {
         guard let scalar = Unicode.Scalar(unit) else { return false }
         return CharacterSet.whitespacesAndNewlines.contains(scalar)
-    }
-
-    /// Only white space before the word: T3 offers a provider's commands there only.
-    static func atPromptStart(_ text: String, _ range: NSRange) -> Bool {
-        (text as NSString).substring(to: range.location).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     // MARK: What a pick writes

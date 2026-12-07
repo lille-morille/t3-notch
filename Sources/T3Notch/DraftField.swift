@@ -345,8 +345,6 @@ struct DraftField: NSViewRepresentable {
             let state = fieldState()
             let plain = state.plain
             var trigger = ComposerSyntax.trigger(in: plain, caret: plainOffset(of: selection.location))
-            // T3 offers an agent's commands at the start of the message only.
-            if let t = trigger, t.kind == .slash, !ComposerSyntax.atPromptStart(plain, t.range) { trigger = nil }
             // A chip's own text is no word to complete.
             if let t = trigger, state.references.contains(where: {
                 NSIntersectionRange(NSRange(location: $0.offset, length: ($0.source as NSString).length), t.range).length > 0

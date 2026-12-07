@@ -188,12 +188,12 @@ final class ComposerCandidates {
                     menu.show(self.skillRows(chat, query: word.query), for: word)
                 }
             }
-        case .slash: // the field asks only at the start of the message
-            menu.show(commandRows(chat, query: word.query), for: word)
+        case .slash:
+            menu.show(commandRows(chat, word: word), for: word)
             if configs[chat.environmentId] == nil {
                 loadConfig(chat.environmentId) { [weak self] in
                     guard let self else { return }
-                    menu.show(self.commandRows(chat, query: word.query), for: word)
+                    menu.show(self.commandRows(chat, word: word), for: word)
                 }
             }
         case .path:
@@ -358,15 +358,9 @@ final class ComposerCandidates {
     private func skillRows(_ chat: Chat, query: String) -> [ComposerItem] {
         guard let provider = provider(chat) else { return [] }
         let q = query.trimmingCharacters(in: .whitespaces).lowercased()
-        let all = skills(of: provider, cwd: chat.cwd)
-        let ranked: [(Int, JSON)] = all.compactMap { skill in
+        let ranked: [(Int, JSON)] = skills(of: provider, cwd: chat.cwd).compactMap { skill in
             guard !q.isEmpty else { return (0, skill) }
-            let name = (skill["name"].string ?? "").lowercased()
-            let fields: [(String, Int)] = [(name, 0), (Self.skillLabel(skill).lowercased(), 1),
-                                           ((skill["shortDescription"].string ?? "").lowercased(), 20),
-                                           ((skill["description"].string ?? "").lowercased(), 30)]
-            let best = fields.compactMap { value, base in Self.score(value, q, fuzzy: base < 20).map { $0 + base } }.min()
-            return best.map { ($0, skill) }
+            return Self.skillScore(skill, q).map { ($0, skill) }
         }
         return ranked.sorted { ($0.0, $0.1["name"].string ?? "") < ($1.0, $1.1["name"].string ?? "") }.prefix(50).map { _, skill in
             let name = skill["name"].string ?? ""
@@ -375,27 +369,53 @@ final class ComposerCandidates {
         }
     }
 
-    /// The agent's own commands, without the ones that are skills. T3 offers them at the
-    /// start of the message only.
-    private func commandRows(_ chat: Chat, query: String) -> [ComposerItem] {
-        guard let provider = provider(chat) else { return [] }
-        let skillNames = Set(skills(of: provider, cwd: chat.cwd).compactMap { $0["name"].string?.lowercased() })
-        let snapshot = snapshot(of: provider, cwd: chat.cwd)
-        let commands = (snapshot?["slashCommands"].array ?? provider["slashCommands"].array ?? [])
-            .filter { !skillNames.contains(($0["name"].string ?? "").lowercased()) }
-        let q = query.trimmingCharacters(in: .whitespaces).lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        let ranked: [(Int, JSON)] = commands.compactMap { c in
-            guard !q.isEmpty else { return (0, c) }
-            let name = (c["name"].string ?? "").lowercased(), about = (c["description"].string ?? "").lowercased()
-            let best = [Self.score(name, q), Self.score(about, q, fuzzy: false).map { $0 + 20 }].compactMap { $0 }.min()
-            return best.map { ($0, c) }
-        }
-        return ranked.sorted { ($0.0, $0.1["name"].string ?? "") < ($1.0, $1.1["name"].string ?? "") }.prefix(50).compactMap { _, c in
-            guard let name = c["name"].string else { return nil }
-            return ComposerItem(id: "command:\(name)", kind: .command, label: "/" + name,
-                                detail: c["description"].string, insert: "/\(name) ")
-        }
+    /// T3's `scoreProviderSkill`: the name, the shown name, then the descriptions.
+    private static func skillScore(_ skill: JSON, _ q: String) -> Int? {
+        let fields: [(String, Int)] = [((skill["name"].string ?? "").lowercased(), 0), (skillLabel(skill).lowercased(), 1),
+                                       ((skill["shortDescription"].string ?? "").lowercased(), 20),
+                                       ((skill["description"].string ?? "").lowercased(), 30)]
+        return fields.compactMap { value, base in score(value, q, fuzzy: base < 20).map { $0 + base } }.min()
     }
+
+    /// T3's `/` list: at the start of the message the agent's own commands, and anywhere the
+    /// chat's skills as `/skill:name` rows while T3's "Show skills in the slash menu" is on. A
+    /// command with a shown skill's name is left out; a skill row writes `$name`, as `$` does.
+    private func commandRows(_ chat: Chat, word: ComposerSyntax.Trigger) -> [ComposerItem] {
+        guard let provider = provider(chat) else { return [] }
+        let shownSkills = showSkillsInSlashMenu() ? skills(of: provider, cwd: chat.cwd) : []
+        let skillNames = Set(shownSkills.compactMap { $0["name"].string?.lowercased() })
+        let snapshot = snapshot(of: provider, cwd: chat.cwd)
+        let commands = !word.atPromptStart ? [] : (snapshot?["slashCommands"].array ?? provider["slashCommands"].array ?? [])
+            .filter { !skillNames.contains(($0["name"].string ?? "").lowercased()) }
+        let q = word.query.trimmingCharacters(in: .whitespaces).lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        // T3's `searchSlashCommandItems`: by score, then commands before skills, then by name.
+        var ranked: [(score: Int, tie: String, item: ComposerItem)] = []
+        for c in commands {
+            guard let name = c["name"].string else { continue }
+            let about = (c["description"].string ?? "").lowercased()
+            let best = q.isEmpty ? 0 : [Self.score(name.lowercased(), q), Self.score(about, q, fuzzy: false).map { $0 + 20 }].compactMap { $0 }.min()
+            guard let best else { continue }
+            ranked.append((best, "1\u{0}" + name, ComposerItem(id: "command:\(name)", kind: .command, label: "/" + name,
+                                                               detail: c["description"].string, insert: "/\(name) ")))
+        }
+        for skill in shownSkills {
+            guard let name = skill["name"].string else { continue }
+            let best: Int?
+            if q.isEmpty || q == "skill" { best = 0 } else {
+                let sq = q.hasPrefix("skill:") ? String(q.dropFirst("skill:".count)) : q
+                best = (sq.isEmpty ? 0 : Self.skillScore(skill, sq)) ?? ("skill".hasPrefix(q) ? Int.max : nil)
+            }
+            guard let best else { continue }
+            ranked.append((best, "2\u{0}" + name, ComposerItem(id: "skill:\(name)", kind: .skill, label: "/skill:" + name,
+                                                               detail: skill["shortDescription"].string ?? skill["description"].string,
+                                                               insert: "$\(name) ")))
+        }
+        if !q.isEmpty { ranked.sort { ($0.score, $0.tie) < ($1.score, $1.tie) } }
+        return ranked.prefix(50).map(\.item)
+    }
+
+    /// T3's "Show skills in the slash menu", a setting of T3's own window on this Mac.
+    var showSkillsInSlashMenu: () -> Bool = { T3ClientSettings.showSkillsInSlashMenu }
 
     // MARK: Providers
 
