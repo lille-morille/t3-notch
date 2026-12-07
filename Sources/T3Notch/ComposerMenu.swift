@@ -1,9 +1,10 @@
 import AppKit
+import OSLog
 import SwiftUI
 
 /// One row of the composer's list: what it shows and what a pick writes into the draft.
 struct ComposerItem: Identifiable, Equatable {
-    enum Kind: Equatable { case file, folder, project, thread, machine, model, skill, command, pullRequest }
+    enum Kind: Equatable { case file, folder, project, thread, machine, model, skill, command, pullRequest, notice }
     /// What a pick does besides writing `insert`: T3's own commands act on the chat.
     enum Action: Equatable {
         /// `/model`: the list shows the chat's models.
@@ -14,6 +15,8 @@ struct ComposerItem: Identifiable, Equatable {
         case clear
         /// A `#` row: the text is the link; the island keeps the record for the send.
         case pullRequest(ComposerSyntax.PullRequest)
+        /// The quiet `@` row when a machine refuses file search: pair with it again.
+        case pairAgain(environmentId: String)
     }
     let id: String
     let kind: Kind
@@ -37,6 +40,7 @@ struct ComposerItem: Identifiable, Equatable {
         case .model: return "cpu"
         case .skill: return "sparkle"
         case .command: return "terminal"
+        case .notice: return "key"
         case .pullRequest:
             guard case .pullRequest(let pr) = action else { return "arrow.triangle.pull" }
             switch pr.state {
@@ -154,6 +158,9 @@ final class ComposerMenu {
 
 // MARK: - The rows for a chat
 
+/// Which of a call and its timeout ended first (`ComposerCandidates.timed`).
+@MainActor private final class TimedOnce { var done = false }
+
 /// Finds the rows for the chat the message goes to, as T3's composer does
 /// (`composerThreadItems.ts`, `composerModelMentions.ts`, `providerSkillSearch.ts`,
 /// `composerSlashCommandSearch.ts`). Threads, projects and machines come from the store;
@@ -169,8 +176,24 @@ final class ComposerCandidates {
     private var loadingConfig: Set<String> = []
     /// Workspace snapshots asked for already, by environment, instance and folder.
     private var refreshed: Set<String> = []
-    /// Environments whose token may not search files (T3 wants `filesystem:read`).
-    private var noFileSearch: Set<String> = []
+    /// Environments whose token may not search files (T3 wants `filesystem:read`), with T3's
+    /// reason. Only a refusal of the scope counts: other failures are tried again.
+    private var fileSearchRefused: [String: String] = [:]
+    /// Environments paired again once this run because T3 refused their file search.
+    private var pairedAgain: Set<String> = []
+    /// Worktrees T3 no longer finds, by environment and folder: their chats search the
+    /// project's folder for the rest of the run.
+    private var goneWorktrees: Set<String> = []
+    nonisolated static let log = Logger(subsystem: Bundle.main.bundleIdentifier ?? "dev.t3notch.app", category: "composer")
+    /// The live check prints each line too (`--composer-live`).
+    nonisolated(unsafe) static var echo = false
+
+    /// One line in the `composer` log: kinds, counts, times and reasons. Never a query, a
+    /// title or a token.
+    nonisolated static func note(error: Bool = false, _ line: String) {
+        if error { log.error("\(line, privacy: .public)") } else { log.notice("\(line, privacy: .public)") }
+        if echo { print("composer: \(line)"); fflush(stdout) }
+    }
     private var localFiles: [String: (paths: [String], folders: Set<String>, at: Date)] = [:]
 
     /// A fake provider list, for the check (`--composer-menu`).
@@ -184,6 +207,26 @@ final class ComposerCandidates {
     var clipCount: () -> Int = { 0 }
     /// Called when a provider list arrives, so the field can name its skill chips.
     var onVocabulary: (() -> Void)?
+    /// Called when an `@` search has its files too, for the live check.
+    var onSearched: ((ComposerSyntax.Trigger) -> Void)?
+
+    /// Loads the chat's providers (`server.getConfig`) and nothing else, for the live check.
+    func loadProviders(for key: String?, then done: @escaping () -> Void) {
+        guard let chat = chat(key) else { done(); return }
+        loadConfig(chat.environmentId, then: done)
+    }
+
+    /// The chat's machine and its folder (a worktree or the project's, and whether it is on
+    /// this Mac), for the live check. The folder's name stays out.
+    func describeChat(_ key: String?) -> (environmentId: String, folder: String)? {
+        guard let chat = chat(key) else { return nil }
+        var folder = chat.thread?["worktreePath"].string != nil ? "worktree" : chat.cwd != nil ? "project folder" : "none"
+        if let cwd = chat.cwd, chat.environmentId == store.environmentId {
+            folder += FileManager.default.fileExists(atPath: cwd)
+                ? " (on this Mac, git lists \(Self.gitFiles(cwd).count) files)" : " (missing on this Mac)"
+        }
+        return (chat.environmentId, folder)
+    }
 
     // MARK: The chat
 
@@ -254,7 +297,12 @@ final class ComposerCandidates {
 
     /// Fills the list for a word: what is known at once, then the files when they come.
     func search(_ word: ComposerSyntax.Trigger, menu: ComposerMenu, key: String?) {
-        guard let chat = chat(key) else { menu.show([], for: word); return }
+        Self.note("trigger \(String(describing: word.kind)), query of \(word.query.count) characters")
+        guard let chat = chat(key) else {
+            Self.note("no rows: \(key == nil ? "no chat to send to" : "the chat is not in the list")")
+            menu.show([], for: word)
+            return
+        }
         switch word.kind {
         case .skill:
             menu.show(skillRows(chat, query: word.query), for: word)
@@ -275,15 +323,27 @@ final class ComposerCandidates {
         case .pullRequest:
             pullRequestSearch(chat, word: word, menu: menu)
         case .path:
-            let known = threadRows(chat, query: word.query) + machineRows(chat, query: word.query)
-                + modelRows(chat, query: word.query) + projectRows(chat, query: word.query)
+            let known = knownRows(chat, query: word.query)
             menu.show(known, for: word)
             Task { [weak self] in
                 guard let self else { return }
                 let files = await self.fileRows(chat, query: word.query)
                 menu.show(known + files, for: word)
+                self.onSearched?(word)
             }
         }
+    }
+
+    /// The `@` rows the island has at once: chats, machines, models and projects. A bare `@`
+    /// has no word to match, so it shows the projects and the other machines: T3 shows only
+    /// files there, and the list must not look dead while the files load or when they fail.
+    private func knownRows(_ chat: Chat, query: String) -> [ComposerItem] {
+        let start = Date()
+        let threads = threadRows(chat, query: query), machines = machineRows(chat, query: query)
+        let models = modelRows(chat, query: query), projects = projectRows(chat, query: query)
+        let ms = Int(Date().timeIntervalSince(start) * 1000)
+        Self.note("search threads \(threads.count), machines \(machines.count), models \(models.count)\(self.configs[chat.environmentId] == nil ? " (no config yet)" : ""), projects \(projects.count) in \(ms) ms")
+        return threads + machines + models + projects
     }
 
     /// Chats by title, on this machine and the linked ones, not this chat. A word is needed.
@@ -306,13 +366,12 @@ final class ComposerCandidates {
         }
     }
 
-    /// The other machines, by name. A word is needed.
+    /// The other machines, by name. A bare `@` shows them all.
     private func machineRows(_ chat: Chat, query: String) -> [ComposerItem] {
         let q = query.trimmingCharacters(in: .whitespaces).lowercased()
-        guard !q.isEmpty else { return [] }
         var envs: [(String, String)] = store.linked.values.map { ($0.id, $0.label) }
         if let local = store.environmentId { envs.append((local, environmentName(local) ?? "This Mac")) }
-        return envs.filter { $0.0 != chat.environmentId && $0.1.lowercased().contains(q) }
+        return envs.filter { $0.0 != chat.environmentId && (q.isEmpty || $0.1.lowercased().contains(q)) }
             .sorted { $0.1 < $1.1 }
             .map { id, label in
                 let link = ComposerSyntax.contextLink(kind: "environment",
@@ -342,44 +401,133 @@ final class ComposerCandidates {
         return ranked.sorted { ($0.0, $0.1.label) < ($1.0, $1.1.label) }.prefix(8).map(\.1)
     }
 
-    /// Projects on the chat's machine, by name or folder. A word is needed. A pick is a link
-    /// to the project's folder.
+    /// Projects on the chat's machine, by name or folder. A bare `@` shows them all, the most
+    /// recently changed first. A pick is a link to the project's folder.
     private func projectRows(_ chat: Chat, query: String) -> [ComposerItem] {
         let q = query.trimmingCharacters(in: .whitespaces).lowercased()
-        guard !q.isEmpty else { return [] }
         let prefix = chat.environmentId + "/"
-        return store.projects.filter { $0.key.hasPrefix(prefix) }.values.compactMap { p -> ComposerItem? in
+        let rows = store.projects.filter { $0.key.hasPrefix(prefix) }.values.compactMap { p -> (ComposerItem, Double)? in
             guard p["archivedAt"].isNull, p["deletedAt"].isNull, let root = p["workspaceRoot"].string,
                   !root.hasSuffix("/.t3/scratch") else { return nil }
             let title = p["title"].string ?? (root as NSString).lastPathComponent
-            guard title.lowercased().contains(q) || (root as NSString).lastPathComponent.lowercased().contains(q) else { return nil }
-            return ComposerItem(id: "project:\(root)", kind: .project, label: title, detail: "Project",
-                                insert: ComposerSyntax.fileLink(root) + " ")
+            guard q.isEmpty || title.lowercased().contains(q) || (root as NSString).lastPathComponent.lowercased().contains(q) else { return nil }
+            return (ComposerItem(id: "project:\(root)", kind: .project, label: title, detail: "Project",
+                                 insert: ComposerSyntax.fileLink(root) + " "), p["updatedAt"].epochMs ?? 0)
         }
-        .sorted { $0.label.lowercased() < $1.label.lowercased() }
-        .prefix(5).map { $0 }
+        let sorted = q.isEmpty ? rows.sorted { $0.1 > $1.1 } : rows.sorted { $0.0.label.lowercased() < $1.0.label.lowercased() }
+        return sorted.prefix(5).map(\.0)
     }
 
-    /// Files and folders in the chat's folder.
+    /// Files and folders in the chat's folder: T3's search, else git on this Mac. A chat whose
+    /// worktree is gone (merged and cleaned up) searches its project's folder: T3 puts the
+    /// worktree back there for the next turn, so the paths fit. When T3 refuses the search for
+    /// want of `filesystem:read`, the machine is paired again once, silently; a second refusal
+    /// shows one quiet row that offers it. Other failures are tried again on the next key.
     private func fileRows(_ chat: Chat, query: String) async -> [ComposerItem] {
-        guard let cwd = chat.cwd else { return [] }
+        let env = chat.environmentId
+        guard var cwd = chat.cwd else {
+            Self.note("files: the chat has no folder (no worktree, project not in the list)")
+            return []
+        }
+        let root = chat.project?["workspaceRoot"].string
+        if let root, goneWorktrees.contains(env + "\u{1F}" + cwd) { cwd = root }
         let q = query.trimmingCharacters(in: .whitespaces)
-        if !noFileSearch.contains(chat.environmentId), let rpc = store.rpc(for: chat.environmentId) {
-            do {
-                let result = try await rpc.call("projects.searchEntries", ["cwd": .string(cwd), "query": .string(q), "limit": .number(80)])
-                return (result["entries"].array ?? []).compactMap { e in
-                    guard let path = e["path"].string else { return nil }
-                    return Self.fileItem(path, folder: e["kind"].string == "directory")
+        let start = Date()
+        func ms() -> Int { Int(Date().timeIntervalSince(start) * 1000) }
+        if let reason = fileSearchRefused[env] {
+            Self.note("files: T3 refused the search before (\(reason))")
+        } else if let rpc = store.rpc(for: env), rpc.isOpen {
+            var reason = ""
+            for _ in 0..<2 {
+                do {
+                    let folder = cwd
+                    let result = try await Self.timed(10) {
+                        try await rpc.call("projects.searchEntries", ["cwd": .string(folder), "query": .string(q), "limit": .number(80)])
+                    }
+                    let rows = (result["entries"].array ?? []).compactMap { e -> ComposerItem? in
+                        guard let path = e["path"].string else { return nil }
+                        return Self.fileItem(path, folder: e["kind"].string == "directory")
+                    }
+                    Self.note("search files (T3) \(rows.count) in \(ms()) ms")
+                    return rows
+                } catch {
+                    reason = Self.failureReason(error, folder: cwd)
+                    Self.note(error: true, "files: T3's search failed after \(ms()) ms: \(reason)")
+                    guard reason.contains("workspace_root_not_found"), let root, root != cwd else { break }
+                    Self.note("files: the chat's worktree is gone; searching its project's folder")
+                    goneWorktrees.insert(env + "\u{1F}" + cwd)
+                    cwd = root
                 }
-            } catch {
-                // Most likely the token's scope; the error says so. Ask no more this run.
-                noFileSearch.insert(chat.environmentId)
+            }
+            if Self.isScopeRefusal(reason) {
+                if pairedAgain.insert(env).inserted {
+                    Self.note("files: pairing again for filesystem:read")
+                    Task { await store.pairAgain(env) }
+                } else {
+                    fileSearchRefused[env] = reason
+                }
+            }
+        } else {
+            Self.note("files: no open connection to the chat's machine")
+        }
+        let refusal = fileSearchRefused[env].map { _ in [Self.pairAgainRow(env)] } ?? []
+        // Without T3's search: this Mac's own folders only.
+        guard env == store.environmentId else { return refusal }
+        let index = await localIndex(cwd)
+        let rows = Self.rankFiles(index.paths, folders: index.folders, query: q.lowercased())
+        Self.note("search files (git) \(rows.count) in \(ms()) ms")
+        return rows + refusal
+    }
+
+    /// T3's reason for a failed search, short: its failure code and message, without the
+    /// folder, which T3 names in both and the log does not need.
+    private static func failureReason(_ error: Error, folder: String) -> String {
+        var text = "\(error)"
+        for form in [folder, folder.replacingOccurrences(of: "/", with: "\\/")] {
+            text = text.replacingOccurrences(of: form, with: "<folder>")
+        }
+        if let data = text.data(using: .utf8), let json = try? JSON.parse(data),
+           let failure = json.array?.first?["error"] ?? Optional(json["error"]), !failure.isNull {
+            let parts = [failure["_tag"].string, failure["failure"].string, failure["message"].string].compactMap { $0 }
+            if !parts.isEmpty { return String(parts.joined(separator: ": ").prefix(300)) }
+        }
+        return String(text.prefix(300))
+    }
+
+    /// The quiet row's pick: pair the machine again, then search its files again.
+    func pairAgain(_ environmentId: String) {
+        fileSearchRefused[environmentId] = nil
+        Task { await store.pairAgain(environmentId) }
+    }
+
+    /// T3's answer when the token lacks a scope (`RpcAuthorization.ts`).
+    static func isScopeRefusal(_ reason: String) -> Bool {
+        reason.contains("missing required scope") || reason.contains("filesystem:read")
+    }
+
+    private static func pairAgainRow(_ environmentId: String) -> ComposerItem {
+        ComposerItem(id: "pair-again:\(environmentId)", kind: .notice, label: "Files need a new pairing",
+                     detail: "Pair again", insert: "", action: .pairAgain(environmentId: environmentId))
+    }
+
+    /// An answer within `seconds`, or a timeout error. The call itself runs on: T3's socket
+    /// has no way to cancel a request.
+    private static func timed<T>(_ seconds: Double, _ work: @escaping @MainActor () async throws -> T) async throws -> T {
+        let once = TimedOnce()
+        return try await withCheckedThrowingContinuation { (cont: CheckedContinuation<T, Error>) in
+            Task { @MainActor in
+                do {
+                    let value = try await work()
+                    if !once.done { once.done = true; cont.resume(returning: value) }
+                } catch {
+                    if !once.done { once.done = true; cont.resume(throwing: error) }
+                }
+            }
+            Task { @MainActor in
+                try? await Task.sleep(for: .seconds(seconds))
+                if !once.done { once.done = true; cont.resume(throwing: AppError.rpc("no answer in \(Int(seconds)) s")) }
             }
         }
-        // Without T3's search: this Mac's own folders only.
-        guard chat.environmentId == store.environmentId else { return [] }
-        let index = await localIndex(cwd)
-        return Self.rankFiles(index.paths, folders: index.folders, query: q.lowercased())
     }
 
     private static func fileItem(_ path: String, folder: Bool) -> ComposerItem {
@@ -951,7 +1099,7 @@ private struct ComposerRows: View {
                         .font(.system(size: 11)).foregroundStyle(item.tint ?? Self.secondary)
                         .frame(width: 16)
                     Text(item.label).font(.system(size: 13, weight: .medium)).lineLimit(1)
-                        .foregroundStyle(Self.primary)
+                        .foregroundStyle(item.kind == .notice ? Self.secondary : Self.primary)
                         .layoutPriority(1)
                     if let detail = item.detail, !detail.isEmpty {
                         Text(detail).font(.system(size: 12)).foregroundStyle(Self.secondary)

@@ -297,6 +297,9 @@ MainActor.assumeIsolated { NewChatCheck.runIfAsked() }
 // `--route-check <cases.json>` runs routing against fake chats and quits (see RouteCheck.swift).
 RouteCheck.runIfAsked()
 
+// `--composer-live at [query]` runs the `@` list against the real servers, read-only, and quits (see ComposerLive.swift).
+MainActor.assumeIsolated { ComposerLive.runIfAsked() }
+
 if CommandLine.arguments.contains("--demo") || CommandLine.arguments.contains("--idle-check") { Store.demo = true }
 // `--question [kind]` shows a fake question card and sends nothing (see QuestionCheck.swift).
 QuestionCheck.parseArguments()

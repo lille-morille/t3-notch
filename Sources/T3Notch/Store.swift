@@ -81,7 +81,7 @@ final class Store {
     /// local server; `loadEnvironmentId` turns it into a key.
     var focusedThreadId: String? = Store.demo ? nil : UserDefaults.standard.string(forKey: "focusedThreadId") {
         didSet {
-            if !Store.demo { UserDefaults.standard.set(focusedThreadId, forKey: "focusedThreadId") }
+            if !Store.demo, !Store.readOnly { UserDefaults.standard.set(focusedThreadId, forKey: "focusedThreadId") }
             setFocusedAt(Date())
             syncThreadSubscription()
             // A chat picked here is opened for T3 too. A chat that follows T3 is not sent back.
@@ -94,7 +94,7 @@ final class Store {
     private var focusedAt = UserDefaults.standard.object(forKey: "focusedAt") as? Date ?? .distantPast
     private func setFocusedAt(_ date: Date) {
         focusedAt = date
-        if !Store.demo { UserDefaults.standard.set(date, forKey: "focusedAt") }
+        if !Store.demo, !Store.readOnly { UserDefaults.standard.set(date, forKey: "focusedAt") }
     }
 
     /// The chat opened most recently in T3 (`opens.openedAt`, epoch ms), if T3 reports it.
@@ -287,7 +287,7 @@ final class Store {
     /// mode reports only the chat it stops on. A failure is silent and is not sent again.
     private func reportOpenToT3() {
         openReport?.cancel()
-        guard !Store.demo, let id = focusedThreadId else { return }
+        guard !Store.demo, !Store.readOnly, let id = focusedThreadId else { return }
         openReport = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(600))
             // The chat's own server hears of it: a linked environment for a chat that lives there.
@@ -349,6 +349,9 @@ final class Store {
 
     /// Demo mode: no T3 connection; a script feeds fake chats in and receives sends.
     nonisolated(unsafe) static var demo = false
+    /// The live check (`--composer-live`): connects with the saved tokens and changes nothing,
+    /// in T3 or on disk. No token is minted, no pairing asked for, no file written.
+    nonisolated(unsafe) static var readOnly = false
     var onDemoSend: ((String, Bool, Int) -> Void)?
     var onDemoRespond: ((String) -> Void)?
     /// Takes the answers in place of T3; false makes them fail to send.
@@ -518,14 +521,17 @@ final class Store {
                         token = old
                     }
                 }
+                var used = token!
                 do {
-                    try await rpc.connect(httpBase: runtime.httpBase, token: token!)
+                    try await rpc.connect(httpBase: runtime.httpBase, token: used)
                 } catch AppError.auth {
                     // Expired or revoked: mint a fresh token once.
                     Auth.clear()
-                    try await rpc.connect(httpBase: runtime.httpBase, token: try await Auth.issueToken())
+                    used = try await Auth.issueToken()
+                    try await rpc.connect(httpBase: runtime.httpBase, token: used)
                 }
                 connection = .connected
+                Self.logScopes("this Mac", base: runtime.httpBase, token: used)
                 await loadEnvironmentId(runtime)
                 subscribeShell()
                 await refreshLinkedEnvironments()
@@ -626,7 +632,10 @@ final class Store {
                 guard let self else { throw AppError.rpc("closed") }
                 return try await self.requestPairing(id)
             }
-            env.onConnected = { [weak self] env in self?.subscribeShell(of: env) }
+            env.onConnected = { [weak self] env in
+                self?.subscribeShell(of: env)
+                Store.logScopes(env.label, base: env.httpBase, token: env.token)
+            }
             env.onDisconnected = { [weak self] env in self?.environmentClosed(env) }
             env.rpc.onProtocolError = { [weak self] reason, raw in self?.reportProtocolBreak("\(env.label): \(reason)", raw: raw) }
             linked[id] = env
@@ -644,6 +653,7 @@ final class Store {
     /// Asks the local server for a pairing with a linked environment. A token from before
     /// linked environments lacks `access:write`; mint one with it once, then ask again.
     private func requestPairing(_ environmentId: String) async throws -> JSON {
+        if Store.readOnly { throw AppError.auth("read-only check: no new pairing") }
         do {
             return try await rpc.call("peerLinks.pairClient", ["environmentId": .string(environmentId)])
         } catch let error as AppError where "\(error)".contains("missing required scope") && !reissuedForScopes {
@@ -655,6 +665,35 @@ final class Store {
         }
     }
     @ObservationIgnored private var reissuedForScopes = false
+
+    /// T3 refused a request for want of a scope: a new token for this Mac, or a new pairing for
+    /// a linked machine. A pairing carries the scopes of this Mac's token.
+    func pairAgain(_ environmentId: String) async {
+        let local = environmentId == self.environmentId
+        guard local || linked[environmentId] != nil else { return }
+        // A pairing carries only the scopes this Mac's token holds: mint that one first.
+        if local || !Set(LinkedEnvironment.scopes).isSubset(of: Auth.grantedScopes) {
+            do { _ = try await Auth.issueToken() } catch {
+                ComposerCandidates.note(error: true, "no new token: \(error)")
+                return
+            }
+            // Linked environments pair again through the local socket once it is back.
+            reconnectNow()
+        }
+        if !local, let env = linked[environmentId] {
+            LinkedCredentials.set(environmentId, nil)
+            env.reconnectNow()
+        }
+    }
+
+    /// Logs the scopes T3 grants a token, names only: the `@` list needs `filesystem:read`.
+    nonisolated static func logScopes(_ machine: String, base: URL?, token: String?) {
+        guard let base, let token else { return }
+        Task.detached {
+            let scopes = await Auth.serverScopes(httpBase: base, token: token)
+            ComposerCandidates.note("scopes on \(machine): \(scopes?.joined(separator: ", ") ?? "unknown")")
+        }
+    }
 
     private func environmentClosed(_ env: LinkedEnvironment) {
         if threadStreamRpc === env.rpc { threadStreamId = nil; threadStreamRpc = nil; subscribedThreadId = nil }
@@ -736,6 +775,7 @@ final class Store {
             let threads = self.rows.filter { $0.key.hasPrefix(prefix) }.map(\.value)
             let projects = self.projects.filter { $0.key.hasPrefix(prefix) }.map(\.value)
             self.savedShells.insert(environmentId)
+            guard !Store.readOnly else { return }
             // The encoding takes a quarter of a second for a big environment: not on the main thread.
             Task.detached(priority: .utility) {
                 let data = JSON.object(["threads": .array(threads), "projects": .array(projects)]).encoded()

@@ -341,6 +341,10 @@ struct DraftField: NSViewRepresentable {
             let menu = parent.ui.composer
             let selection = text.selectedRange()
             guard selection.length == 0, text.window?.firstResponder === text, !text.hasMarkedText() else {
+                if menu.trigger == nil, selection.location > 0, selection.location <= (text.string as NSString).length,
+                   "@$#/".contains((text.string as NSString).substring(with: NSRange(location: selection.location - 1, length: 1))) {
+                    ComposerCandidates.note("trigger not read: \(selection.length > 0 ? "a selection" : text.hasMarkedText() ? "marked text" : "the field is not first responder")")
+                }
                 menu.update(trigger: nil, anchor: nil); return
             }
             let state = fieldState()

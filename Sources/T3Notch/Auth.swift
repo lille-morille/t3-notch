@@ -54,6 +54,7 @@ enum Auth {
     }
 
     static func store(_ token: String, sessionId: String? = nil, scopes granted: [String]) {
+        guard !Store.readOnly else { return }
         let fm = FileManager.default
         let dir = tokenFile.deletingLastPathComponent()
         try? fm.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
@@ -62,7 +63,23 @@ enum Auth {
         fm.createFile(atPath: infoFile.path, contents: (try? JSONEncoder().encode(info)) ?? Data(), attributes: [.posixPermissions: 0o600])
     }
 
+    /// What T3 says this token may do (`GET /api/auth/session`): the role scopes, then the
+    /// finer permissions such as `filesystem:read` (newer servers list those apart), or nil when
+    /// T3 does not say. Nothing but the names leaves this function.
+    static func serverScopes(httpBase: URL, token: String) async -> [String]? {
+        var req = URLRequest(url: httpBase.appendingPathComponent("api/auth/session"))
+        req.timeoutInterval = 10
+        req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        guard let (data, resp) = try? await URLSession.shared.data(for: req),
+              (resp as? HTTPURLResponse)?.statusCode == 200, let json = try? JSON.parse(data) else { return nil }
+        if json["authenticated"].bool == false { return [] }
+        guard let scopes = json["scopes"].array?.compactMap(\.string) else { return nil }
+        let more = (json["permissions"].array ?? []).compactMap(\.string).filter { !scopes.contains($0) }
+        return scopes + more
+    }
+
     static func clear() {
+        guard !Store.readOnly else { return }
         try? FileManager.default.removeItem(at: tokenFile)
         try? FileManager.default.removeItem(at: infoFile)
     }
@@ -78,6 +95,7 @@ enum Auth {
     /// Runs `t3 auth session issue` with the narrowest scopes the overlay needs, and revokes
     /// the session of the token it replaces, when this app minted that one.
     static func issueToken() async throws -> String {
+        if Store.readOnly { throw AppError.auth("read-only check: no new token") }
         let replaced = info()?.sessionId
         let args = ["auth", "session", "issue"] + scopes.flatMap { ["--scope", $0] }
             + ["--ttl", "30d", "--label", label, "--json"]

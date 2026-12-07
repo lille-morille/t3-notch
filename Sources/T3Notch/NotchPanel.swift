@@ -1504,6 +1504,11 @@ final class PanelController {
         case .pullRequest(let pr):
             let reference = ComposerSyntax.pullRequestReference(pr)
             if let id = reference.record["contextId"].string { store.pullRequestRecords[id] = reference.record }
+        case .pairAgain(let environmentId):
+            composerCandidates.pairAgain(environmentId)
+            store.showNotice("Pairing again for files")
+            ui.composer.close()
+            return true
         }
         return false
     }

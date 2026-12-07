@@ -28,6 +28,7 @@ enum LinkedCredentials {
     static func get(_ environmentId: String) -> Entry? { all()[environmentId] }
 
     static func set(_ environmentId: String, _ entry: Entry?) {
+        guard !Store.readOnly else { return }
         var entries = all()
         entries[environmentId] = entry
         let fm = FileManager.default
@@ -38,6 +39,7 @@ enum LinkedCredentials {
     }
 
     static func clearAll() {
+        guard !Store.readOnly else { return }
         try? FileManager.default.removeItem(at: file)
     }
 }
@@ -58,11 +60,13 @@ enum ShellCache {
     }
 
     static func set(_ environmentId: String, _ rows: JSON?) {
+        guard !Store.readOnly else { return }
         guard let rows else { try? FileManager.default.removeItem(at: file(environmentId)); return }
         write(environmentId, rows.encoded())
     }
 
     nonisolated static func write(_ environmentId: String, _ data: Data) {
+        guard !Store.readOnly else { return }
         let url = file(environmentId)
         let fm = FileManager.default
         try? fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])

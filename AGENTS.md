@@ -362,9 +362,18 @@ it saves the island's own drawing, which has no glass).
 field finds, and the command that a send would dispatch, with its context records, then a fresh-session
 command and the `/side`, `/clear` and `#` parsers on hard cases; then it exits. Quit the copy after each check.
 
-`projects.searchEntries` needs `filesystem:read` (`RpcAuthorization.ts` in T3). When a machine refuses
-it, `ComposerCandidates` remembers that for the run and lists a local project's files with
-`git ls-files` instead.
+`projects.searchEntries` needs `filesystem:read` (`RpcAuthorization.ts` in T3; `/api/auth/session` lists
+it under `permissions`, not `scopes`). When a machine refuses it, `ComposerCandidates` pairs again once,
+then shows a quiet "Files need a new pairing" row. Other failures are tried again on the next key: a chat
+whose worktree is gone (`workspace_root_not_found`) searches its project's folder. A local project falls
+back to `git ls-files`. A bare `@` also lists projects and machines, so the list never stays shut.
+
+`T3Notch --composer-live at [query] [--chat <thread id>] [--machine <name>]` runs that `@` path against
+the real servers with the saved tokens, read-only (`Store.readOnly`: no new token, no pairing, no writes),
+and quits. It prints the scopes each server grants, the chat's machine and folder, the `composer` log
+lines, and the rows by kind: a count and the first title. Run it from inside the installed app
+(`Contents/MacOS/T3Notch`) to use the island's chat; it does not touch the running copy. The app logs the
+same lines under the `composer` category.
 
 ## Recording the demo
 
