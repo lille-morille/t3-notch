@@ -44,11 +44,16 @@ struct Clip: Identifiable, Equatable {
 /// h and l the previous and next sibling. ⏎ adds the highlight and ends, ⌫ removes the last
 /// pick, Esc or ⌘P leave.
 ///
-/// Select mode, ⌃⌥ held in any app (see `SelectTrigger`): shows the element under the pointer
-/// on the live screen and takes no focus. A scroll changes the level. Letting go hides it. A
-/// click freezes the screens and opens a comment field beside the selection: ⏎ sends both to
-/// the chat, Esc leaves. There, ⌃K picks the parent, ⌃J the child, ⌃H and ⌃L the previous
-/// and next sibling, as k, j, h and l do in clip mode.
+/// Select mode, ⌃⌥ held in any app (see `SelectTrigger`), a tap of them, or ⌘P
+/// in the island: shows the element under the pointer and takes no focus. The screen stays
+/// live, or freezes as the mode starts (`Settings.selectFreeze`). A scroll changes the level.
+/// Letting go hides it. A click captures the screens and opens a comment field beside the
+/// selection (or, with `Settings.selectComment` off, acts at once). ⏎ adds the pick to the
+/// island's next message and ⌘⏎ sends it to the chat now, or the other way round
+/// (`Settings.selectSends`). Esc leaves. There, ⌃K picks the parent, ⌃J the child, ⌃H and ⌃L
+/// the previous and next sibling, as k, j, h and l do in clip mode.
+///
+/// Clip mode (`start(depth:)`) is only the scripted demo's now; ⌘P starts select mode.
 ///
 /// Rects are global and top-left-origin (CoreGraphics/Accessibility space) throughout.
 @MainActor
@@ -72,8 +77,13 @@ final class ClipController {
     private var textSelection: ProbeResult?
     /// Screen content, asked for when select mode starts so the click can capture at once.
     private var shareable: Task<ScreenCapture.Content?, Never>?
-    /// ⏎ came before the screens were captured: send when they are (true steers).
+    /// ⏎ came before the screens were captured: act when they are (true sends now).
     private var sendWhenFrozen: Bool?
+    /// The screens froze as select mode started (`Settings.selectFreeze`): picks are cut
+    /// from that picture, taken once.
+    private let freeze = Settings.selectFreeze
+    /// A pick opens the comment field; else it acts at once (`Settings.selectComment`).
+    private let asksComment = Settings.selectComment
     /// The screens are captured (or could not be), after the click.
     private var captured = false
     /// Typed between the click and the comment field's focus.
@@ -82,7 +92,7 @@ final class ClipController {
     private var chatsWhenReady = false
     /// Another app took the keyboard with a comment written: the selection is kept.
     private var kept = false
-    /// ⏎ was pressed: the selection goes to the chat (true steers).
+    /// ⏎ was pressed: the selection goes out (true sends it now, false adds it to the island).
     private var sending: Bool?
     /// The chat that showed when ⏎ was pressed. The end can come a second later, and the
     /// island's chat can change in that time.
@@ -133,9 +143,10 @@ final class ClipController {
         case released
         /// Esc, or another app took the keyboard.
         case cancelled
-        /// ⏎: the selection and its comment, for the chat that showed when ⏎ was pressed
-        /// (`to`, nil with none). `steer` for ⌘⏎.
-        case send(Clip, comment: String, steer: Bool, to: String?)
+        /// ⏎ or ⌘⏎: the selection and its comment, for the chat that showed when it was
+        /// pressed (`to`, nil with none). `now`: send it to the chat at once; else add it to
+        /// the island's next message.
+        case send(Clip, comment: String, now: Bool, to: String?)
         /// The screen could not be captured (Screen Recording is off), so there is no
         /// selection to send. The comment goes to the island.
         case unsent(comment: String)
@@ -435,8 +446,8 @@ final class ClipController {
             let comment = state.comment.trimmingCharacters(in: .whitespacesAndNewlines)
             if kept, let clip = state.clips.first {
                 select.onEnd(.kept(clip, comment: comment))
-            } else if let steer = sending, let clip = state.clips.first {
-                select.onEnd(.send(clip, comment: comment, steer: steer, to: sendTo))
+            } else if let now = sending, let clip = state.clips.first {
+                select.onEnd(.send(clip, comment: comment, now: now, to: sendTo))
             } else {
                 select.onEnd(unsent ? .unsent(comment: comment) : released ? .released : .cancelled)
             }
@@ -479,8 +490,23 @@ final class ClipController {
         state.store = select?.store
         state.onChats = { [weak self] open in self?.setChats(open) }
         state.onChatPicked = { [weak self] i in self?.pickChat(i) }
+        state.enterSends = Settings.selectSends
+        state.asksComment = asksComment
         showOverlays(takesMouse: false)
         if Permission.screenRecording.isGranted { shareable = Task { await ScreenCapture.content() } }
+        if freeze, Permission.screenRecording.isGranted {
+            // The island stays in the picture, so it does not vanish under the frozen screen.
+            let windows = Self.windowFrames()
+            Task { [weak self, shareable] in
+                let frozen = await ScreenCapture.screens(await shareable?.value, island: true)
+                guard let self, !self.finished, self.state.phase == .hover, !frozen.isEmpty else { return }
+                self.state.frozenWindows = windows
+                withAnimation(Motion.hold) {
+                    self.state.frozen = frozen
+                    self.state.freeze = true
+                }
+            }
+        }
         // Text selected in the app in front is the highlight while the pointer is on it. Read
         // off the main thread: the app may not answer.
         probe.selection { [weak self] found in
@@ -502,7 +528,7 @@ final class ClipController {
     func holdEnded() {
         guard select != nil, state.phase == .hover, !finished else { return }
         let flags = NSEvent.modifierFlags
-        if flags.contains(.control), flags.contains(.option) {
+        if SelectTrigger.isHeld(flags) {
             // The keys are still down, so something else was pressed.
             release()
             return
@@ -544,7 +570,7 @@ final class ClipController {
         pressAt = nil
         state.drag = nil
         let flags = NSEvent.modifierFlags
-        if !flags.contains(.control) || !flags.contains(.option) { release() }
+        if !SelectTrigger.isHeld(flags) { release() }
     }
 
     /// An event the tap saw. Returns true to keep it from the app under the pointer.
@@ -576,7 +602,7 @@ final class ClipController {
         let p = event.location
         switch type {
         case .flagsChanged:
-            if !event.flags.contains(.maskControl) || !event.flags.contains(.maskAlternate) { release() }
+            if !SelectTrigger.isHeld(event.flags) { release() }
             return false
         case .mouseMoved:
             hover(p)
@@ -612,12 +638,12 @@ final class ClipController {
                     self.state.setProbe(result)
                     if let h = self.state.highlight { self.annotate(h, region: false) }
                     let flags = NSEvent.modifierFlags
-                    if !flags.contains(.control) || !flags.contains(.option) { self.release() }
+                    if !SelectTrigger.isHeld(flags) { self.release() }
                 }
                 return true
             }
             // Nothing to comment on, and the keys went up during the click: the hold is over.
-            if !event.flags.contains(.maskControl) || !event.flags.contains(.maskAlternate) { release() }
+            if !SelectTrigger.isHeld(event.flags) { release() }
             return true
         case .scrollWheel:
             if state.preset != nil { _ = leavePreset() } else if let e = NSEvent(cgEvent: event) { state.scroll(e) }
@@ -637,9 +663,18 @@ final class ClipController {
             return
         }
         navigation += 1 // drops a hover probe that is still on its way
-        state.frozenWindows = Self.windowFrames()
         if region { selectRegion(rect) }
+        sendTo = select?.target()
+        // No comment: the pick goes at once, as ⏎ would send it.
+        if !asksComment { sendWhenFrozen = state.enterSends }
         withAnimation(Motion.content) { state.phase = .annotate }
+        // Frozen since the start: the picture is there already.
+        if state.freeze {
+            captured = true
+            if let now = sendWhenFrozen { commit(now: now) } else { takeOver(); reportCapture() }
+            return
+        }
+        state.frozenWindows = Self.windowFrames()
         let island = Self.islandInPicture(rect)
         // Capture before the overlays take the pointer and the keyboard. Until then the app
         // keeps what its hover and focus show (a tooltip, an open menu), so the picture has it.
@@ -648,13 +683,13 @@ final class ClipController {
             guard let self, !self.finished else { return }
             self.state.frozen = frozen
             self.captured = true
-            self.takeOver()
-            if let steer = self.sendWhenFrozen { self.send(steer: steer) } else { self.reportCapture() }
+            if let now = self.sendWhenFrozen { self.commit(now: now) } else { self.takeOver(); self.reportCapture() }
         }
         // A slow capture must not keep the comment field waiting.
         Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(400))
-            self?.takeOver()
+            guard let self, self.asksComment else { return }
+            self.takeOver()
         }
     }
 
@@ -673,10 +708,10 @@ final class ClipController {
             guard let self else { return e }
             return MainActor.assumeIsolated { self.key(e) } ? nil : e
         } as Any)
-        // A scroll still changes the level while ⌃⌥ is held, as before the click.
+        // A scroll still changes the level while the select keys are held, as before the click.
         monitors.append(NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] e in
-            let held = e.modifierFlags.isSuperset(of: [.control, .option])
-            // Without ⌃⌥ held, the open chat list scrolls.
+            let held = MainActor.assumeIsolated { SelectTrigger.isHeld(e.modifierFlags) }
+            // Without the select keys held, the open chat list scrolls.
             let listScrolls = MainActor.assumeIsolated { self?.state.chatsOpen == true && !held }
             if listScrolls { return e }
             MainActor.assumeIsolated {
@@ -743,8 +778,8 @@ final class ClipController {
         // An input method is composing: ⏎ and Esc are its keys.
         if editor?.hasMarkedText() == true { return false }
         let mods = e.modifierFlags.intersection([.command, .shift, .control, .option])
-        // ⌃ alone, or with ⌥ still held from the click.
-        let control = mods == .control || mods == [.control, .option]
+        // ⌃ alone, or with the select keys still held from the click.
+        let control = mods == .control || mods == SelectTrigger.keys.union(.control)
         if Settings.showChatsKey.matches(e) {
             setChats(!state.chatsOpen)
             return true
@@ -760,7 +795,8 @@ final class ClipController {
             }
             guard mods.isEmpty || mods == .command else { return false }
             if sendWhenFrozen == nil { sendTo = select?.target() }
-            send(steer: mods == .command)
+            // ⏎ does what the setting says, ⌘⏎ the other.
+            commit(now: mods == .command ? !state.enterSends : state.enterSends)
         case kVK_Tab where mods.subtracting(.shift).isEmpty: // ⇥ / ⇧⇥: the chat it goes to
             guard sendWhenFrozen == nil else { return true } // ⏎ was pressed: the chat is set
             select?.cycle(mods.contains(.shift) ? -1 : 1)
@@ -852,6 +888,8 @@ final class ClipController {
     /// The screen may have changed since the first click: the picture of a new pick is taken
     /// now, so it shows what you picked. The overlays are not in it.
     private func refreeze() {
+        // Frozen since the start: picks are cut from that picture.
+        if state.freeze { return }
         captured = false
         let island = Self.islandInPicture(state.selection)
         Task { [weak self, shareable] in
@@ -859,19 +897,24 @@ final class ClipController {
             guard let self, !self.finished else { return }
             if !frozen.isEmpty { self.state.frozen = frozen }
             self.captured = true
-            if let steer = self.sendWhenFrozen { self.send(steer: steer) } else { self.reportCapture() }
+            if let now = self.sendWhenFrozen { self.commit(now: now) } else { self.reportCapture() }
         }
     }
 
     /// Hands the new picture to `Select.onCapture`, with what is quickly known of where it is.
-    /// The page's address is read off the main thread: the app may not answer.
-    private func reportCapture() {
+    /// The page's address is read off the main thread: the app may not answer. `quick` hands it
+    /// over at once, without the address, for a pick that goes on right away.
+    private func reportCapture(quick: Bool = false) {
         guard select != nil, !finished, let rect = state.selection, let image = state.cropImage(rect) else { return }
         let p = state.probe
         let inWindow = p.pid != 0 && !p.window.isNull && p.window.contains(CGPoint(x: rect.midX, y: rect.midY))
         let app = inWindow ? NSRunningApplication(processIdentifier: p.pid)?.localizedName : nil
         let window = inWindow ? PickReader.windowTitle(p.windowID) : nil
         let web = inWindow ? p.webAreaElement.map(AXRef.init) : nil
+        if quick {
+            select?.onCapture(image, app, window, nil)
+            return
+        }
         let picture = SendableImage(image)
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let host = web.flatMap { ref -> String? in
@@ -911,18 +954,22 @@ final class ClipController {
         }
     }
 
-    /// ⏎: crops the selection out of the frozen screen and ends. `finish` waits for what the
-    /// agent should know about it.
-    private func send(steer: Bool) {
+    /// ⏎ or ⌘⏎: crops the selection out of the frozen screen and ends. `now` sends it to the
+    /// chat at once; else it goes to the island. `finish` waits for what the agent should know
+    /// about it.
+    private func commit(now: Bool) {
         guard state.phase == .annotate, !finished, let rect = state.selection else { return }
         guard captured else {
-            sendWhenFrozen = steer
+            sendWhenFrozen = now
             return
         }
         if let clip = state.crop(rect) {
             state.clips = [clip]
             readContext(of: clip.id, rect: rect)
-            sending = steer
+            sending = now
+            // With no comment field, the click is the pick: routing gets the picture now, so its
+            // verdict can come before the landing.
+            if !asksComment { reportCapture(quick: true) }
             select?.onPick(clip.thumbnail, rect, state.comment.trimmingCharacters(in: .whitespacesAndNewlines))
         } else {
             Permission.screenCaptureFailed()
@@ -978,6 +1025,12 @@ final class ClipState {
     var phase = Phase.clip
     /// Select mode stays on with the keys up: it looks as clip mode does, so the mode shows.
     var latched = false
+    /// Select mode froze the screens as it started: they show frozen while you pick.
+    var freeze = false
+    /// ⏎ in the comment field sends the pick now; ⌘⏎ adds it. False: the other way round.
+    var enterSends = false
+    /// A pick opens the comment field (`Settings.selectComment`).
+    var asksComment = true
     var frozen: [Frozen] = []
     /// Every screen's frame, to choose the one that shows the comment field.
     var screens: [CGRect] = []
@@ -1657,7 +1710,7 @@ private struct ClipOverlayView: View {
         ZStack(alignment: .topLeading) {
             // Select mode stays on the live screen: the frozen picture has no island in it, so
             // showing it made an open island vanish for a moment.
-            if !selecting, let image = state.image(for: screenRect) {
+            if !selecting || state.freeze, let image = state.image(for: screenRect) {
                 Image(decorative: image, scale: CGFloat(image.width) / screenRect.width)
                     .resizable()
                     .frame(width: screenRect.width, height: screenRect.height)
@@ -1727,7 +1780,7 @@ private struct ClipOverlayView: View {
                     .transition(.blurReplace.combined(with: .scale(0.6)))
             }
             // Select mode's comment field, beside the selection, on the screen it is mostly on.
-            if state.active, state.phase == .annotate, state.cardScreen == screenRect, let card = cardFrame {
+            if state.active, state.asksComment, state.phase == .annotate, state.cardScreen == screenRect, let card = cardFrame {
                 CommentCard(state: state)
                     .onGeometryChange(for: CGSize.self, of: { $0.size }) { cardSize = $0 }
                     .offset(x: card.minX, y: card.minY)

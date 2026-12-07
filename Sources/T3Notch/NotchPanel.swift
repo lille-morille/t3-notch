@@ -127,6 +127,16 @@ final class PanelController {
         self.ui = OverlayUIState()
         ui.onClose = { [weak self] in self?.hide() }
         ui.onOpenInT3 = { [weak self] in self?.openInT3() }
+        ui.onOpenSettings = { [weak self] in self?.onOpenSettings?() }
+        ui.onTitleTap = { [weak self] in
+            guard let self, self.ui.onboarding == nil else { return }
+            if self.ui.mode != .expanded {
+                self.expand()
+                if !self.ui.pickerOpen { self.setPicker(true) }
+            } else {
+                self.setPicker(!self.ui.pickerOpen)
+            }
+        }
         ui.onOpenPermission = { [weak self] permission in self?.grantPermissions(startingWith: permission) }
         ui.onRequestFocus = { [weak self] in self?.focusTextField() }
         ui.onSend = { [weak self] in self?.sendDraft(steer: Settings.enterSteers) }
@@ -852,7 +862,7 @@ final class PanelController {
 
     /// The app that had keyboard focus before the island took it.
     private var previousApp: NSRunningApplication?
-    /// Set by the app delegate: opens the settings card.
+    /// Set by the app delegate: opens the settings window.
     var onOpenSettings: (() -> Void)?
 
     private func rememberFrontApp() {
@@ -1338,7 +1348,7 @@ final class PanelController {
         if Settings.showChatsKey.matches(event) {
             setPicker(!ui.pickerOpen); return true
         }
-        if Settings.openInT3Key.matches(event) { // ⌘O by default: open in T3, hide the island
+        if Settings.openInT3Key?.matches(event) == true { // ⌘O by default: open in T3, hide the island
             openInT3(); return true
         }
         // A selection's comment is open: ⏎ is that field's key, not the approval's.
@@ -1372,8 +1382,8 @@ final class PanelController {
             scrollReply(by: 4); return true
         case 43 where cmd: // ⌘, opens settings
             onOpenSettings?(); return true
-        case 35 where cmd: // ⌘P enters clipping mode
-            startClipping(); return true
+        case 35 where cmd: // ⌘P starts select mode, as a tap of the select keys does
+            selectTap(); return true
         case 47 where cmd: // ⌘.
             Task { await store.interruptRun() }; return true
         case 36 where cmd && answers: // ⌘⏎
@@ -1479,9 +1489,9 @@ final class PanelController {
 
     private var clipper: ClipController?
 
-    /// ⌘P: hide the island at once (so it is not in the frozen frame), clip, then come back.
-    /// ⌘P. Without Screen Recording, show the permission buttons and start on its own once
-    /// it is granted. Without Accessibility, clip anyway (hover picks whole windows) and
+    /// The scripted demo's clip mode (⌘P in the island now starts select mode): hide the
+    /// island at once (so it is not in the frozen frame), clip, then come back. Without
+    /// Screen Recording, show the permission buttons and start on its own once it is granted. Without Accessibility, clip anyway (hover picks whole windows) and
     /// offer that button afterwards.
     func startClipping() {
         guard clipper == nil else { return }
@@ -1575,8 +1585,9 @@ final class PanelController {
     /// Routing moved the selection away from this chat (the last opened one).
     private var routedFrom: String?
 
-    /// ⏎ in the comment card. With routing, the selection waits for the verdict (at most
-    /// `Routing.deadline`), and the island goes to the chat it names before the picture flies.
+    /// A pick: ⏎ or ⌘⏎ in the comment card, or the click when there is no card. With routing,
+    /// the selection waits for the verdict (at most `Routing.deadline`), and the island goes to
+    /// the chat it names before the picture flies.
     private func picked(_ image: NSImage, _ rect: CGRect, _ comment: String) {
         guard let route, !route.manual else {
             self.route = nil
@@ -1607,7 +1618,7 @@ final class PanelController {
             return // the hold trigger knows: it reported the end, or gets the same key event
         case .cancelled:
             ui.landing = false
-        case let .send(clip, comment, steer, to):
+        case let .send(clip, comment, now, to):
             let size = clip.thumbnail.size
             selectLog.notice("""
                 send \(Int(size.width), privacy: .public)x\(Int(size.height), privacy: .public) \
@@ -1621,9 +1632,28 @@ final class PanelController {
                 try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
                 try? clip.png.write(to: dir.appendingPathComponent("last.png"))
             }
-            // The selection is context for the chat: it sits in the island as a chip, and the
-            // island's input has the keyboard. `land` opened the island when the click came.
-            _ = (steer, to)
+            // Sent now: the selection and its comment go to the chat as one message, the way
+            // the island sends (steered or queued by its ⏎ setting). With no chat, in the
+            // welcome tour or with `--select-dry`, it goes to the island instead: a first try
+            // must not start an agent. Not sent: it comes back to the island with the reason.
+            // Routing may name another chat: the message waits for the verdict and goes there.
+            if now, !selectSendsNothing, ui.onboarding != .select, let to, Store.clipPlan([clip]) != nil {
+                let waiting = landingRoute
+                Task { [weak self] in
+                    await waiting?.value
+                    guard let self else { return }
+                    self.landingRoute = nil
+                    let dest = self.routedFrom != nil ? self.store.targetThreadId ?? to : to
+                    self.routedFrom = nil
+                    self.ui.landing = false
+                    if await !self.store.send(comment, steer: Settings.enterSteers, clips: [clip], to: dest) { self.keep(clip, comment) }
+                }
+                onSelectEnded?()
+                return
+            }
+            // Added: the selection is context for the chat's next message. It sits in the
+            // island as a chip, and the island's input has the keyboard. `land` opened the
+            // island when the click came.
             // The comment stays with its selection: a click on the chip shows and edits it.
             var clip = clip
             clip.comment = comment.trimmingCharacters(in: .whitespacesAndNewlines)

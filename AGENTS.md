@@ -2,8 +2,16 @@
 
 A Swift Package with no dependencies. The UI is SwiftUI inside an AppKit `NSPanel`. Build it with
 `make app`, or install and run it with `make install`. Both make **T3 Notch Dev** (bundle id
-`dev.t3notch.app.dev`, `BuildInfo.isDev`), which runs beside the release in /Applications and does not
-self-update. `make install` quits and replaces only the dev copy.
+`dev.t3notch.app.dev`, `BuildInfo.isDev`), which does not self-update. The dev copy and the release never
+run together: the one that starts last quits the other (`quitOtherCopy` in `main.swift`). `make install`
+replaces only the dev copy.
+
+`make app` signs the dev copy with an Apple Development certificate, else with "T3 Notch Dev Signing"
+(self-signed, made once by `scripts/make-dev-signing-cert.sh`), so its permissions last across builds.
+
+When the work is pushed and done, ask the user whether to go back to the release. On a yes, quit the
+dev copy (`pkill -f "/T3 Notch Dev.app/Contents/MacOS/"`) and start the release
+(`open "/Applications/T3 Notch.app"`).
 
 ## Files
 
@@ -14,6 +22,8 @@ self-update. `make install` quits and replaces only the dev copy.
   to, sending, approvals, and protocol-break handling.
 - `Sources/T3Notch/NotchPanel.swift`: the panel, notch geometry, and keyboard shortcuts.
 - `Sources/T3Notch/OverlayView.swift`: the SwiftUI view.
+- `Sources/T3Notch/SettingsWindow.swift`: the settings window: tabs on top, settings on the left, and on the
+  right what the setting under the pointer does (`ExplainerPanel`). Check it with `--open-settings`.
 - `Sources/T3Notch/Permissions.swift` and `PermissionGuide.swift`: Screen Recording and Accessibility. A
   request resets the app's own TCC entry first (a grant made under another signature shows on but never
   matches), then asks again; the guide card sits by System Settings until both are on. Check the card with
@@ -27,7 +37,8 @@ self-update. `make install` quits and replaces only the dev copy.
   the hold is off.
 - `Sources/T3Notch/ClipMode.swift`: clip mode (⌘P) and select mode (hold ⌃⌥), the element probe, and the
   overlay that draws both.
-- `Sources/T3Notch/SelectTrigger.swift`: reports while ⌃⌥ is held in any app.
+- `Sources/T3Notch/SelectTrigger.swift`: reports while the select keys are held in any app. They are ⌃⌥ by
+  default; the settings window records others (two or more of ⌃⌥⇧⌘, `Settings.selectHoldKeys`).
 - `Sources/T3Notch/SelectMode.swift`: select mode's event tap, screen capture and comment field. The
   field's chat name (or the chat list's shortcut) opens the island's own `ChatPicker` under it, with its
   own `PickerState`; a pick sets the target chat, as ⇥ does.

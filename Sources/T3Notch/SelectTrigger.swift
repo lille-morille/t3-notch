@@ -1,9 +1,9 @@
 import AppKit
 import Carbon.HIToolbox
 
-/// Reports while ⌃⌥ is held in any app. `onHold(true)` comes once both keys have been down
-/// for `delay` with no other key, modifier, click or scroll, so a ⌃⌥ chord for an app's own
-/// shortcut never shows select mode. `onHold(false)` comes when a key goes up or something
+/// Reports while the select keys (`keys`, ⌃⌥ by default) are held in any app. `onHold(true)`
+/// comes once all of them have been down for `delay` with no other key, modifier, click or
+/// scroll, so a chord for an app's own shortcut never shows select mode. `onHold(false)` comes when a key goes up or something
 /// else is pressed. Off while VoiceOver runs (⌃⌥ is its VO key) and while a password field
 /// has secure input.
 ///
@@ -12,8 +12,43 @@ import Carbon.HIToolbox
 final class SelectTrigger {
     /// How long both keys must stay down before select mode shows.
     static let delay: TimeInterval = 0.15
-    /// The keys of the hold, as the welcome tour draws them. Change them with `flagsChanged`.
-    static let keycaps = [KeyCap(symbol: "⌃", name: "control"), KeyCap(symbol: "⌥", name: "option")]
+    /// The modifiers a hold may use.
+    nonisolated static let candidates: NSEvent.ModifierFlags = [.control, .option, .shift, .command]
+    private nonisolated static let named: [(NSEvent.ModifierFlags, String, String)] = [
+        (.control, "⌃", "control"), (.option, "⌥", "option"), (.shift, "⇧", "shift"), (.command, "⌘", "command"),
+    ]
+
+    /// The keys to hold, set in the settings window. ⌃⌥ by default.
+    static var keys: NSEvent.ModifierFlags { Settings.selectHoldKeys }
+
+    /// Two or more of the candidates. One key alone is down on its way to every shortcut.
+    nonisolated static func usable(_ keys: NSEvent.ModifierFlags) -> Bool {
+        named.filter { keys.contains($0.0) }.count >= 2 && candidates.isSuperset(of: keys)
+    }
+
+    /// All the select keys are down in these flags (others may be too).
+    static func isHeld(_ flags: NSEvent.ModifierFlags) -> Bool { flags.isSuperset(of: keys) }
+    static func isHeld(_ flags: CGEventFlags) -> Bool { isHeld(NSEvent.ModifierFlags(rawValue: UInt(flags.rawValue))) }
+
+    /// Keys as macOS shows them, in ⌃⌥⇧⌘ order: "⌃⌥".
+    nonisolated static func label(_ keys: NSEvent.ModifierFlags) -> String {
+        named.filter { keys.contains($0.0) }.map(\.1).joined()
+    }
+
+    /// Keys in words: "Control and Option", "Control, Option and Shift".
+    nonisolated static func names(_ keys: NSEvent.ModifierFlags) -> String {
+        let words = named.filter { keys.contains($0.0) }.map { $0.2.capitalized }
+        guard words.count > 1 else { return words.first ?? "" }
+        return words.dropLast().joined(separator: ", ") + " and " + words.last!
+    }
+
+    /// The keys of the hold, as the welcome tour draws them.
+    static var keycaps: [KeyCap] {
+        named.filter { keys.contains($0.0) }.map { KeyCap(symbol: $0.1, name: $0.2) }
+    }
+
+    /// The settings window is recording new keys: holding them must not show select mode.
+    static var paused = false
 
     /// A tap is ⌃⌥ down and up again within this time, with nothing else pressed.
     static let tap: TimeInterval = 0.3
@@ -66,9 +101,10 @@ final class SelectTrigger {
     }
 
     private func flagsChanged(_ flags: NSEvent.ModifierFlags, delay: TimeInterval = SelectTrigger.delay) {
-        let mods = flags.intersection([.control, .option, .command, .shift, .function])
-        let other = !mods.subtracting([.control, .option]).isEmpty
-        guard detector.update(control: mods.contains(.control), option: mods.contains(.option), other: other) else { return }
+        let mods = flags.intersection(Self.candidates.union(.function))
+        let keys = Self.keys
+        let other = !mods.subtracting(keys).isEmpty
+        guard detector.update(keysDown: mods.isSuperset(of: keys), anyDown: !mods.isEmpty, other: other) else { return }
         if detector.held {
             downAt = Date()
         } else if let down = downAt {
@@ -97,24 +133,26 @@ final class SelectTrigger {
         onHold(held)
     }
 
-    /// Off by setting, under VoiceOver, and while secure input is on.
+    /// Off by setting, while the settings window records new keys, under VoiceOver, and while
+    /// secure input is on.
     static var enabled: Bool {
-        Settings.controlOptionSelect && !NSWorkspace.shared.isVoiceOverEnabled && !IsSecureEventInputEnabled()
+        Settings.controlOptionSelect && !paused && !NSWorkspace.shared.isVoiceOverEnabled && !IsSecureEventInputEnabled()
     }
 }
 
 /// The hold state machine, kept free of AppKit so it can be tested on its own.
 struct HoldDetector {
-    /// ⌃ and ⌥ are both down, with nothing else pressed since they went down.
+    /// The select keys are all down, with nothing else pressed since they went down.
     private(set) var held = false
     /// Something else happened while the keys were down: no hold until all are up.
     private var spoiled = false
 
     /// Feeds the modifiers that are down now. Returns true when `held` changed.
-    mutating func update(control: Bool, option: Bool, other: Bool) -> Bool {
+    /// `keysDown`: all the select keys are down. `anyDown`: any modifier is.
+    mutating func update(keysDown: Bool, anyDown: Bool, other: Bool) -> Bool {
         if other { spoiled = true }
-        if !control && !option && !other { spoiled = false }
-        let now = control && option && !other && !spoiled
+        if !anyDown { spoiled = false }
+        let now = keysDown && !other && !spoiled
         defer { held = now }
         return now != held
     }

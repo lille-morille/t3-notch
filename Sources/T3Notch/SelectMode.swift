@@ -127,9 +127,10 @@ enum ScreenCapture {
 
 // MARK: - Comment field
 
-/// Select mode's comment field: what you write goes to the chat with the selection. It looks
-/// like a piece of the island, and shows the chat it goes to. A click on that chat, or the
-/// chat list's shortcut, opens the island's chat list beside the card to pick another.
+/// Select mode's comment field: what you write goes with the selection, to the island or
+/// straight to the chat. It looks like a piece of the island, and shows the chat it goes to
+/// and what ⏎ and ⌘⏎ do. A click on that chat, or the chat list's shortcut, opens the
+/// island's chat list beside the card to pick another.
 struct CommentCard: View {
     @Bindable var state: ClipState
     @State private var overChat = false
@@ -143,19 +144,25 @@ struct CommentCard: View {
                 .textFieldStyle(.plain)
                 .font(.system(size: 14))
                 .lineLimit(1...6)
-            Button { state.onChats?(!state.chatsOpen) } label: {
-                HStack(spacing: 5) {
-                    Image(systemName: "arrow.turn.down.right")
-                    Text(state.destination.isEmpty ? "No chat" : state.destination).lineLimit(1)
-                        .contentTransition(.opacity)
-                    Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold))
-                        .rotationEffect(.degrees(state.chatsOpen ? 180 : 0))
+            HStack(spacing: 5) {
+                Button { state.onChats?(!state.chatsOpen) } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "arrow.turn.down.right")
+                        Text(state.destination.isEmpty ? "No chat" : state.destination).lineLimit(1)
+                            .contentTransition(.opacity)
+                        Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold))
+                            .rotationEffect(.degrees(state.chatsOpen ? 180 : 0))
+                    }
+                    .contentShape(Rectangle())
                 }
-                .contentShape(Rectangle())
+                .buttonStyle(.plain)
+                .foregroundStyle(overChat || state.chatsOpen ? .primary : .secondary)
+                .onHover { overChat = $0 }
+                Spacer(minLength: 8)
+                // What the two keys do, as set in Settings → Select.
+                Text(state.enterSends ? "⏎ send  ⌘⏎ add" : "⏎ add  ⌘⏎ send")
+                    .foregroundStyle(.tertiary).fixedSize()
             }
-            .buttonStyle(.plain)
-            .foregroundStyle(overChat || state.chatsOpen ? .primary : .secondary)
-            .onHover { overChat = $0 }
             .font(.system(size: 11))
             .animation(Motion.snappy, value: state.destination)
             .animation(Motion.snappy, value: state.chatsOpen)

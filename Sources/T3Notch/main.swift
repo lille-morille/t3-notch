@@ -8,9 +8,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let updater = Updater()
     private var panel: PanelController!
     private var hotkey: Hotkey!
-    private var dotHotkey: Hotkey!
-    /// The optional shortcut for select mode; nil while none is set.
-    private var selectHotkey: Hotkey?
+    /// Nil while its shortcut is unbound.
+    private var dotHotkey: Hotkey?
     private var selectTrigger: SelectTrigger!
     private var settings: SettingsController!
     private var statusDot: StatusDotController!
@@ -18,14 +17,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var questionCheck: QuestionCheck?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        quitOtherCopy()
         panel = PanelController(store: store)
         hotkey = Hotkey(Settings.showIslandKey, id: 1) { [weak self] in self?.panel.toggle() }
         // Hides or shows the status dot, e.g. while watching a film.
-        dotHotkey = Hotkey(Settings.toggleDotKey, id: 2) { [weak self] in self?.toggleDot() }
+        if let key = Settings.toggleDotKey { dotHotkey = makeDotHotkey(key) }
         selectTrigger = SelectTrigger(onHold: { [weak self] held in self?.panel.selectHold(held) },
                                       onTap: { [weak self] in self?.panel.selectTap() })
         panel.onSelectEnded = { [weak self] in self?.selectTrigger.resume() }
-        if let key = Settings.selectModeKey { selectHotkey = Hotkey(key, id: 3) { [weak self] in self?.panel.selectTap() } }
         BrowserBridge.shared.start()
         store.onAttentionNeeded = { [weak self] reason in
             guard let self, self.panel.mode != .expanded else { return }
@@ -58,16 +57,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             openLogs: { [weak self] in self?.openLogs() },
             quit: { NSApp.terminate(nil) },
             rebind: { [weak self] shortcut, binding in self?.rebind(shortcut, to: binding) ?? false },
-            setSelectKey: { [weak self] binding in self?.setSelectKey(binding) ?? false },
+            unbind: { [weak self] shortcut in self?.unbind(shortcut) },
             pauseShortcuts: { [weak self] paused in
-                for h in [self?.hotkey, self?.dotHotkey, self?.selectHotkey] { paused ? h?.suspend() : h?.resume() }
+                for h in [self?.hotkey, self?.dotHotkey] { paused ? h?.suspend() : h?.resume() }
             },
             showWelcome: { [weak self] in
                 self?.settings.close()
                 self?.panel.startOnboarding()
-            }))
+            },
+            grantPermissions: { [weak self] first in self?.panel.grantPermissions(startingWith: first) }))
         panel.onOpenSettings = { [weak self] in self?.settings.toggle() }
-        // `--open-settings` shows the card at launch, for checking its design.
+        // The island and the settings window would overlap: the island folds away. The window
+        // takes the keyboard, so the island leaves the focus where it is.
+        settings.onOpen = { [weak self] in
+            guard let self, self.panel.mode != .hidden else { return }
+            self.panel.hide(returnFocus: false)
+        }
+        // `--open-settings` shows the settings window at launch, for checking its design.
         if CommandLine.arguments.contains("--open-settings") {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in self?.settings.open() }
         }
@@ -147,7 +153,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard hotkey.rebind(binding) else { return false }
             Settings.showIslandKey = binding
         case .toggleDot:
-            guard dotHotkey.rebind(binding) else { return false }
+            if let dotHotkey {
+                guard dotHotkey.rebind(binding) else { return false }
+            } else {
+                let made = makeDotHotkey(binding)
+                guard made.isRegistered else { made.suspend(); return false }
+                dotHotkey = made
+            }
             Settings.toggleDotKey = binding
         case .showChats:
             // Only inside the island: just not one of its other shortcuts.
@@ -156,35 +168,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case .openInT3:
             guard islandKeyFree(binding, besides: Settings.showChatsKey) else { return false }
             Settings.openInT3Key = binding
-        case .selectMode:
-            return setSelectKey(binding)
+        case .selectHold:
+            return false // modifiers only, set by `SettingsModel.recordHold`
         }
-        return true
-    }
-
-    /// Sets the global shortcut for select mode, or clears it (nil). False if the keys are taken.
-    private func setSelectKey(_ binding: KeyBinding?) -> Bool {
-        guard let binding else {
-            selectHotkey?.suspend()
-            selectHotkey = nil
-            Settings.selectModeKey = nil
-            return true
-        }
-        guard !binding.sameKeys(as: hotkey.binding), !binding.sameKeys(as: dotHotkey.binding) else { return false }
-        if let selectHotkey {
-            guard selectHotkey.rebind(binding) else { return false }
-        } else {
-            let made = Hotkey(binding, id: 3) { [weak self] in self?.panel.selectTap() }
-            guard made.isRegistered else { return false }
-            selectHotkey = made
-        }
-        Settings.selectModeKey = binding
         return true
     }
 
     /// An island shortcut must not be one of its fixed ones or its other rebindable one.
-    private func islandKeyFree(_ binding: KeyBinding, besides other: KeyBinding) -> Bool {
-        !KeyBinding.islandReserved.contains { $0.sameKeys(as: binding) } && !other.sameKeys(as: binding)
+    private func islandKeyFree(_ binding: KeyBinding, besides other: KeyBinding?) -> Bool {
+        !KeyBinding.islandReserved.contains { $0.sameKeys(as: binding) } && other?.sameKeys(as: binding) != true
+    }
+
+    private func makeDotHotkey(_ binding: KeyBinding) -> Hotkey {
+        Hotkey(binding, id: 2) { [weak self] in self?.toggleDot() }
+    }
+
+    /// Removes a shortcut that has another way in (see `SettingsModel.Shortcut.canUnbind`).
+    private func unbind(_ shortcut: SettingsModel.Shortcut) {
+        switch shortcut {
+        case .toggleDot:
+            dotHotkey?.suspend()
+            dotHotkey = nil
+            Settings.toggleDotKey = nil
+        case .openInT3:
+            Settings.openInT3Key = nil
+        case .showIsland, .showChats, .selectHold:
+            break
+        }
     }
 
     @objc private func toggleDot() {
@@ -201,6 +211,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
     @objc private func quit() { NSApp.terminate(nil) }
+
+    /// The release and the dev copy never run together: both would take the notch, the
+    /// shortcuts and the ⌃⌥ hold. The one that starts last quits the other.
+    private func quitOtherCopy() {
+        guard let me = Bundle.main.bundleIdentifier else { return } // the bare binary (`--demo`)
+        let dev = BuildInfo.bundleId + ".dev"
+        guard me == BuildInfo.bundleId || me == dev else { return }
+        let other = me == dev ? BuildInfo.bundleId : dev
+        for app in NSRunningApplication.runningApplications(withBundleIdentifier: other) {
+            app.terminate()
+            // It may be busy, or stuck: then it goes anyway.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3) { if !app.isTerminated { app.forceTerminate() } }
+        }
+    }
 }
 
 

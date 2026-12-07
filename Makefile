@@ -4,10 +4,11 @@
 DEV_NAME := T3 Notch Dev
 DEV_ID := dev.t3notch.app.dev
 APP := build/$(DEV_NAME).app
-# Sign with a stable identity (the first Apple Development certificate) so macOS keeps the
-# Screen Recording and Accessibility permissions across rebuilds. Ad-hoc ("-") changes the
+# Sign with a stable identity so macOS keeps the Screen Recording and Accessibility permissions
+# across rebuilds: the first Apple Development certificate, else "T3 Notch Dev Signing", a
+# self-signed one that `scripts/make-dev-signing-cert.sh` makes. Ad-hoc ("-") changes the
 # signature on every build, which resets them. Override with `make SIGN_ID=... app`.
-SIGN_ID ?= $(shell security find-identity -v -p codesigning | grep "Apple Development" | head -1 | awk '{print $$2}')
+SIGN_ID ?= $(or $(shell security find-identity -v -p codesigning | grep "Apple Development" | head -1 | awk '{print $$2}'),$(shell security find-identity -p codesigning | grep '"T3 Notch Dev Signing"' | head -1 | awk '{print $$2}'))
 INSTALL_DIR := $(HOME)/Applications
 
 .PHONY: build app install run clean
@@ -26,8 +27,9 @@ app: build
 	mkdir -p "$(APP)/Contents/Resources"
 	cp Resources/AppIcon.icns "$(APP)/Contents/Resources/AppIcon.icns"
 	cp -R Extension "$(APP)/Contents/Resources/Extension"
-	@if [ -z "$(SIGN_ID)" ]; then echo "warning: no Apple Development certificate, so the app is signed ad-hoc." \
-		"macOS drops its Screen Recording and Accessibility grants after each build; grant them again from the island." >&2; fi
+	@if [ -z "$(SIGN_ID)" ]; then echo "warning: no signing certificate, so the app is signed ad-hoc." \
+		"macOS drops its Screen Recording and Accessibility grants after each build." \
+		"Run scripts/make-dev-signing-cert.sh once to keep them." >&2; fi
 	codesign --force --sign "$(or $(SIGN_ID),-)" "$(APP)"
 
 # Quits only the dev copy (matched by its path), never the release one.
