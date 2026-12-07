@@ -222,6 +222,37 @@ final class OverlayUIState {
     var onOnboardingPickerClosed: (() -> Void)?
 }
 
+/// The open island's body and its message field's glass, in the window.
+@Observable
+final class ComposerFrames {
+    var body: CGRect = .zero
+    var field: CGRect = .zero
+}
+
+/// The composer's list, above the message field, its left edge at the start of the word it is
+/// for (kept inside the island). The gap is the glass container's spacing, so the list's glass
+/// and the field's do not run together.
+private struct ComposerMenuPlacement: View {
+    let ui: OverlayUIState
+    let frames: ComposerFrames
+    let open: Bool
+
+    var body: some View {
+        let anchor = ui.composer.anchor ?? .zero
+        let x = min(max(anchor.minX - frames.body.minX - 9, 0), max(frames.body.width - ComposerMenuView.width, 0))
+        let bottom = frames.field.minY - frames.body.minY - 14
+        ZStack(alignment: .bottomLeading) {
+            if open {
+                ComposerMenuView(menu: ui.composer)
+                    .transition(.blurReplace.combined(with: .scale(0.97, anchor: .bottomLeading)))
+            }
+        }
+        .alignmentGuide(.top) { d in d.height - bottom }
+        .alignmentGuide(.leading) { _ in -x }
+        .animation(Motion.snappy, value: open)
+    }
+}
+
 /// The island: a black shape that grows out of the notch, with glass controls inside.
 struct OverlayView: View {
     let store: Store
@@ -229,10 +260,9 @@ struct OverlayView: View {
     @Namespace private var glass
     /// The pointer is on the chat's title, which opens the list of chats.
     @State private var titleHovered = false
-    /// The open island's body, in the window, so the composer's list can sit at the caret.
-    @State private var bodyFrame: CGRect = .zero
-    /// The message field's glass, in the window: the list sits above it.
-    @State private var fieldFrame: CGRect = .zero
+    /// Where the composer's list goes. Only the list reads it: the frames change on each frame
+    /// of the island's open and close, and this view's body must not run for each.
+    @State private var frames = ComposerFrames()
     /// The clip thumbnail under the pointer, which shows a preview and a remove mark.
 
     private var shown: Bool { ui.mode != .hidden }
@@ -356,8 +386,11 @@ struct OverlayView: View {
                     // Open, the island keeps one size: a new step or a longer reply moves nothing.
                     .frame(height: ui.mode == .expanded ? bodyHeight : nil, alignment: .top)
                     // The composer's list floats over the reply, so nothing else moves.
-                    .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) { bodyFrame = $0 }
-                    .overlay(alignment: .topLeading) { composerMenu }
+                    .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) { frames.body = $0 }
+                    .overlay(alignment: .topLeading) {
+                        ComposerMenuPlacement(ui: ui, frames: frames,
+                                              open: ui.composer.isOpen && ui.mode == .expanded && !ui.pickerOpen)
+                    }
                     .overlay(alignment: .topTrailing) { composerNotice }
                     .animation(Motion.content, value: store.notice)
                 }
@@ -792,7 +825,7 @@ struct OverlayView: View {
             .padding(.horizontal, 14).padding(.vertical, 10)
             .glassEffect(typing ? .regular.interactive() : .identity, in: .rect(cornerRadius: 16))
             .glassEffectID("field", in: glass) // morphs into the ⌘K search field
-            .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) { fieldFrame = $0 }
+            .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) { frames.field = $0 }
             .frame(height: typing ? nil : 0, alignment: .top)
             .clipped()
             .opacity(typing ? 1 : 0)
@@ -819,25 +852,6 @@ struct OverlayView: View {
                 .allowsHitTesting(false)
                 .transition(.opacity)
         }
-    }
-
-    /// The composer's list, above the message field, its left edge at the start of the word
-    /// it is for (kept inside the island). The gap is the glass container's spacing, so the
-    /// list's glass and the field's do not run together.
-    private var composerMenu: some View {
-        let open = ui.composer.isOpen && ui.mode == .expanded && !ui.pickerOpen
-        let anchor = ui.composer.anchor ?? .zero
-        let x = min(max(anchor.minX - bodyFrame.minX - 9, 0), max(bodyFrame.width - ComposerMenuView.width, 0))
-        let bottom = fieldFrame.minY - bodyFrame.minY - 14
-        return ZStack(alignment: .bottomLeading) {
-            if open {
-                ComposerMenuView(menu: ui.composer)
-                    .transition(.blurReplace.combined(with: .scale(0.97, anchor: .bottomLeading)))
-            }
-        }
-        .alignmentGuide(.top) { d in d.height - bottom }
-        .alignmentGuide(.leading) { _ in -x }
-        .animation(Motion.snappy, value: open)
     }
 
     private var picker: some View {
