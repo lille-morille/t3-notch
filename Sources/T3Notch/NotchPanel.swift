@@ -150,7 +150,7 @@ final class PanelController {
         composerCandidates.onVocabulary = { [weak self] in self?.refreshComposerVocabulary() }
         composerCandidates.clipCount = { [weak self] in self?.ui.clips.count ?? 0 }
         ui.composer.onAction = { [weak self] item, _ in self?.composerAction(item) ?? false }
-        ui.onClose = { [weak self] in self?.hide() }
+        ui.onClose = { [weak self] in self?.hide(cause: "close button") }
         ui.onOpenInT3 = { [weak self] in self?.openInT3() }
         ui.onOpenSettings = { [weak self] in self?.onOpenSettings?() }
         ui.onTitleTap = { [weak self] in
@@ -192,7 +192,7 @@ final class PanelController {
                 self.rememberFrontApp()
                 // Clicking a popped-up (peek) island opens it fully, ready to type and clip.
                 // Not a click on its close button: that folds it away.
-                if self.ui.mode == .peek, !self.ui.overHeaderButton { self.expand() }
+                if self.ui.mode == .peek, !self.ui.overHeaderButton { self.expand(cause: "click on peek") }
             }
         }
         // The tour's keycaps go down while you hold their keys.
@@ -406,18 +406,18 @@ final class PanelController {
             MainActor.assumeIsolated {
                 guard let self, pid != ProcessInfo.processInfo.processIdentifier,
                       Date() > self.store.showingInT3Until else { return }
-                self.leave()
+                self.leave(cause: "other app")
             }
         }
         workspace.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil,
                               queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.leave() }
+            MainActor.assumeIsolated { self?.leave(cause: "space change") }
         }
         // Nothing of a chat shows on the lock screen or after a wake, pinned or not.
         for name in [NSWorkspace.willSleepNotification, NSWorkspace.screensDidSleepNotification,
                      NSWorkspace.sessionDidResignActiveNotification] {
             workspace.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.leave(always: true) }
+                MainActor.assumeIsolated { self?.leave(always: true, cause: "sleep") }
             }
         }
         // A display went away or changed: the open island goes to a display that is there.
@@ -432,7 +432,7 @@ final class PanelController {
         }
         DistributedNotificationCenter.default().addObserver(
             forName: Notification.Name("com.apple.screenIsLocked"), object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.leave(always: true) }
+            MainActor.assumeIsolated { self?.leave(always: true, cause: "screen locked") }
         }
     }
 
@@ -442,19 +442,19 @@ final class PanelController {
         let p = NSEvent.mouseLocation
         if let screen = NSScreen.screens.first(where: { NSMouseInRect(p, $0.frame, false) }),
            p.y >= screen.frame.maxY - NotchGeometry.forScreen(screen).notchSize.height { return }
-        leave()
+        leave(cause: "click outside")
     }
 
     /// Closes the island without taking focus back from where you went. `always`: also a
     /// pinned island and a peek.
-    private func leave(always: Bool = false) {
+    private func leave(always: Bool = false, cause: String) {
         if always {
             guard ui.mode != .hidden, clipper == nil else { return }
         } else {
             guard ui.mode == .expanded, !ui.pinned, ui.onboarding == nil, clipper == nil, !ui.landing,
                   !Store.demo else { return }
         }
-        hide(returnFocus: false)
+        hide(returnFocus: false, cause: cause)
     }
 
     // MARK: - Requests
@@ -835,10 +835,20 @@ final class PanelController {
 
     func toggle() {
         if ui.onboarding == .hotkey { onboardingHotkeyPressed(); return }
-        ui.mode == .expanded ? hide() : expand()
+        ui.mode == .expanded ? hide(cause: "shortcut") : expand(cause: "shortcut")
     }
 
-    func expand() {
+    /// One line in the log for each open, peek and close, with what caused it, so a burst of
+    /// work can be tied to its cause. Without a cause, the line names the caller.
+    private func logIsland(_ what: String, _ cause: String?, _ file: String, _ line: Int) {
+        let why = cause ?? "\(file.split(separator: "/").last ?? ""):\(line)"
+        islandLog.notice("\(what, privacy: .public): \(why, privacy: .public)")
+    }
+
+    private let islandLog = Logger(subsystem: Bundle.main.bundleIdentifier ?? "dev.t3notch.app", category: "island")
+
+    func expand(cause: String? = nil, file: String = #fileID, line: Int = #line) {
+        if ui.mode != .expanded { logIsland("open", cause, file, line) }
         peekHideTask?.cancel()
         composerTargetChanged()
         ui.sendFailed = false
@@ -867,10 +877,11 @@ final class PanelController {
     }
 
     /// Shows the reply without taking focus; fades after a delay unless hovered.
-    func peek(autoHide: Bool, compact: Bool = false) {
+    func peek(autoHide: Bool, compact: Bool = false, cause: String? = nil, file: String = #fileID, line: Int = #line) {
         // A chat that needs you, while the pointer's small peek shows: show the full one.
         // A finished reply after it: the full peek takes a new time to read.
         if ui.mode == .peek, !compact {
+            if ui.peekCompact { logIsland("peek", cause, file, line) }
             if ui.peekCompact { withAnimation(Motion.open) { ui.peekCompact = false } }
             peekHideTask?.cancel()
             ui.peekSticky = !autoHide
@@ -878,6 +889,7 @@ final class PanelController {
             return
         }
         guard ui.mode == .hidden else { return }
+        logIsland(compact ? "small peek" : "peek", cause, file, line)
         ui.peekCompact = compact
         ui.peekSticky = !autoHide && !compact
         place(on: NotchGeometry.screenUnderMouse())
@@ -942,7 +954,8 @@ final class PanelController {
 
     /// Hides the island. `returnFocus: false` when another app is about to take focus
     /// anyway (opening the thread in T3), so the two activations don't fight.
-    func hide(returnFocus shouldReturn: Bool = true) {
+    func hide(returnFocus shouldReturn: Bool = true, cause: String? = nil, file: String = #fileID, line: Int = #line) {
+        if ui.mode != .hidden { logIsland("close", cause, file, line) }
         peekHideTask?.cancel()
         ui.composer.close()
         stopDraftSync()
@@ -1217,7 +1230,7 @@ final class PanelController {
         peekHideTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(seconds))
             guard let self, !Task.isCancelled, self.ui.mode == .peek, !self.ui.hovering else { return }
-            self.hide()
+            self.hide(cause: "peek timeout")
         }
     }
 
@@ -1282,7 +1295,7 @@ final class PanelController {
         }
         hoverSensor.onClick = { [weak self] in
             guard let self, self.ui.mode == .hidden else { return }
-            self.expand()
+            self.expand(cause: "click on notch")
         }
         observeMouseMonitors()
     }
@@ -1363,7 +1376,7 @@ final class PanelController {
             self.hoverDwell = nil
             guard self.ui.mode == .hidden, NSEvent.pressedMouseButtons == 0,
                   NSMouseInRect(NSEvent.mouseLocation, rect, false) else { return }
-            self.peek(autoHide: false, compact: true)
+            self.peek(autoHide: false, compact: true, cause: "hover")
             self.schedulePeekHide(after: 1.5) // stays while hovered
         }
     }
@@ -1460,9 +1473,9 @@ final class PanelController {
                 if ui.clips.contains(where: { $0.id == open }) { focusTextField(); return true }
             }
             if ui.reveal > 0 { ui.returnToReply(); return true } // back from the history
-            hide(); return true
+            hide(cause: "Esc"); return true
         case 13 where mods == .command: // ⌘W
-            hide(); return true
+            hide(cause: "Cmd-W"); return true
         case 6 where mods == .command && moveFits: // ⌘Z right after a move takes it back
             moveBack(); return true
         case 36 where ui.pickerOpen && mods == .command: // ⌘⏎ in the list moves the draft to that chat

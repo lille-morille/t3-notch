@@ -42,7 +42,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // T3 Code is in view on some display: it shows the reply and the request itself.
             if let t3 = self.store.t3App?.processIdentifier, T3Visibility.isInView(pid: t3) { return }
             // Finished replies fade; requests that block the agent stay until handled.
-            self.panel.peek(autoHide: reason == .finished)
+            self.panel.peek(autoHide: reason == .finished, cause: reason == .finished ? "chat finished" : "chat needs you")
         }
         store.onAttentionElsewhere = { [weak self] key in
             guard let self, self.panel.mode == .hidden, self.store.holdsTarget?() != true else { return }
@@ -52,7 +52,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.store.onAttentionNeeded?(.needsYou)
         }
         statusDot = StatusDotController(store: store, ui: panel.ui,
-                                        onClick: { [weak self] in self?.panel.expand() },
+                                        onClick: { [weak self] in self?.panel.expand(cause: "click on dot") },
                                         onRightClick: { [weak self] in self?.settings.toggle() })
         store.start()
         panel.ui.updater = updater
@@ -77,7 +77,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // takes the keyboard, so the island leaves the focus where it is.
         settings.onOpen = { [weak self] in
             guard let self, self.panel.mode != .hidden else { return }
-            self.panel.hide(returnFocus: false)
+            self.panel.hide(returnFocus: false, cause: "settings")
         }
         // `--open-settings` shows the settings window at launch, for checking its design.
         if CommandLine.arguments.contains("--open-settings") {
