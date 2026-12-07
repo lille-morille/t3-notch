@@ -182,6 +182,17 @@ the top probabilities, the time and a summary with the cost. It starts no island
 It reads the key from `T3NOTCH_ROUTE_KEY`, else from the Keychain. The fake pictures come from
 `scripts/route-check/make-shots.py`. Never put real screens or chats in the cases.
 
+Each call's time is split into steps (`RouteTiming`): `prep` (the request body), `dns`, `conn` (TCP and TLS),
+`send`, `wait` (the provider) and `recv`, and whether the connection was new or reused. The app logs the same
+for each call, after `picture N ms after the pick` and `warm-up N ms` lines (`log stream --predicate
+'subsystem == "dev.t3notch.app.dev" && category == "route"'`). The provider keeps a picture it has seen for
+at least 40 minutes and answers it in about 270 ms, so a second run with the same pictures measures the
+cache, not real use: change `--route-quality` (0.71, 0.73, ...) for each latency run. Latency flags:
+`--route-cold` (a new connection for each case), `--route-warm` (the warm-up first), `--route-ab` (both in
+turn, `--route-ab-start warm` to swap), `--route-gap S`, `--route-side N`, `--route-quality Q`, `--route-pad N`
+(made-up chats up to N) and `--route-cases "a|b"`. The provider's time varies by hundreds of ms from minute to
+minute, so compare settings in one run (as `--route-ab` does), not in runs one after the other.
+
 `T3Notch --store-route-key` saves the key it reads on stdin to the app's Keychain entry and quits, so a key
 can go to a Mac over ssh without showing it. Run it from the installed app's binary, so the Keychain entry
 trusts that app. `--has-route-key` says if one is saved.

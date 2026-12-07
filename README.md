@@ -271,9 +271,17 @@ model which chat a selection belongs to. The default is OpenRouter's Decisions e
 The key is in the login Keychain (`<bundle id>.route-key`), never in a file, the settings or a log.
 
 Measured on fry with 12 fake chats and 22 fake cases (`scripts/route-check`), each run twice: 42 right, 0
-wrong, 2 left alone (the chat stayed where it was although another was right). 50 calls: median 285 ms,
-worst 482 ms (an earlier run had one call of 5.5 s; the 1.5 s limit covers that). Cost: about $0.00018 per
+wrong, 2 left alone (the chat stayed where it was although another was right). Cost: about $0.00018 per
 call (about 1,800 input tokens).
+
+**Time.** Nearly all of a call is the provider's own time. With a picture it has not seen, which is every
+first call in real use, a call takes 450 to 1,300 ms (median about 600 to 700 ms, on fry and on leela). With a
+picture it has seen, as in the second call with the comment, it takes about 270 ms. The rest is small: the
+JPEG about 10 ms, the request body under 1 ms, sending it 0 to 50 ms, and DNS, TCP and TLS 20 to 50 ms on a
+new connection. Select mode opens the connection when it starts (a `HEAD` with no key and no data), so the
+first call does not wait for that. A smaller picture (512 px) or `detail: low` saved about 100 and 140 ms in single
+runs, too little against the provider's spread, and `low` lost a hard case; neither is used. The 285 ms
+median measured earlier came from pictures the provider had already seen.
 
 ## How it works
 

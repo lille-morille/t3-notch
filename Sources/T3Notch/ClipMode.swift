@@ -86,6 +86,8 @@ final class ClipController {
     private let asksComment = Settings.selectComment
     /// The screens are captured (or could not be), after the click.
     private var captured = false
+    /// When the click (or the end of the drag) made the selection, for routing's log.
+    private var pickedAt: ContinuousClock.Instant?
     /// Typed between the click and the comment field's focus.
     private var earlyKeys = ""
     /// The chat list's shortcut came in that time: the list opens with the card.
@@ -663,6 +665,7 @@ final class ClipController {
             return
         }
         navigation += 1 // drops a hover probe that is still on its way
+        pickedAt = .now
         if region { selectRegion(rect) }
         sendTo = select?.target()
         // No comment: the pick goes at once, as ⏎ would send it.
@@ -873,6 +876,7 @@ final class ClipController {
         guard state.phase == .annotate, !finished else { return }
         navigation += 1
         let generation = navigation
+        pickedAt = .now
         probe.probe(at: p) { [weak self] result in
             guard let self, self.navigation == generation, !self.finished, !result.frames.isEmpty else { return }
             self.state.region = nil
@@ -912,21 +916,33 @@ final class ClipController {
         let window = inWindow ? PickReader.windowTitle(p.windowID) : nil
         let web = inWindow ? p.webAreaElement.map(AXRef.init) : nil
         let pageHost = inWindow ? p.pageHost : nil
+        // For routing's log: how long the picture took to be ready after the click.
+        let picked = pickedAt
+        let note: @Sendable (Duration?) -> Void = { host in
+            guard let picked else { return }
+            let ms = { (d: Duration) in Int((d.seconds * 1000).rounded()) }
+            let read = host.map { ", page host \(ms($0)) ms" } ?? ""
+            Routing.log.notice("picture \(ms(.now - picked), privacy: .public) ms after the pick\(read, privacy: .public)")
+        }
         if quick {
+            note(nil)
             select?.onCapture(image, app, window, nil)
             return
         }
         let picture = SendableImage(image)
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let reading = ContinuousClock.now
             let host = pageHost ?? web.flatMap { ref -> String? in
                 AXUIElementSetMessagingTimeout(ref.element, 0.2)
                 guard let raw = PickReader.urlValue(ref.element, kAXURLAttribute), let url = URL(string: raw),
                       let host = url.host else { return nil }
                 return url.port.map { "\(host):\($0)" } ?? host
             }
+            let read = ContinuousClock.now - reading
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
                     guard let self, !self.finished else { return }
+                    note(read)
                     self.select?.onCapture(picture.image, app, window, host)
                 }
             }

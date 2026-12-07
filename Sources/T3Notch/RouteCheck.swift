@@ -2,8 +2,17 @@ import AppKit
 
 /// `T3Notch --route-check <cases.json> [--route-repeat N] [--route-detail low|high] [--route-model id]`:
 /// runs routing against fake chats, with no T3 and no island, and prints each decision, its
-/// probabilities and its time. It takes the key from `T3NOTCH_ROUTE_KEY` when set, else from the
-/// Keychain, and never prints it.
+/// probabilities and its time, split into steps (`RouteTiming`).
+///
+/// For latency: `--route-cold` gives each case a new session, so its first call opens a new
+/// connection, as a first call in the app does after a pause. `--route-warm` opens it first
+/// (`DecisionClient.warmUp`), as select mode does when it starts. `--route-ab` does both in turn:
+/// each case gets a new session, and every other case a warm-up, so slow and fast spells of the
+/// provider fall on both halves alike (`--route-ab-start warm` starts with a warm-up). `--route-gap S` waits S seconds
+/// before each case. `--route-side N` and `--route-quality Q` change the picture, `--route-pad N`
+/// adds made-up chats up to N, `--route-cases "a|b"` runs only those cases.
+///
+/// It takes the key from `T3NOTCH_ROUTE_KEY` when set, else from the Keychain, and never prints it.
 ///
 /// The file:
 /// ```
@@ -36,9 +45,22 @@ enum RouteCheck {
         func value(_ flag: String) -> String? {
             args.firstIndex(of: flag).flatMap { args.indices.contains($0 + 1) ? args[$0 + 1] : nil }
         }
-        let repeats = value("--route-repeat").flatMap(Int.init) ?? 1
+        var options = Options()
+        options.repeats = value("--route-repeat").flatMap(Int.init) ?? 1
+        options.detail = value("--route-detail")
+        options.model = value("--route-model")
+        options.cold = args.contains("--route-cold")
+        options.warm = args.contains("--route-warm")
+        options.ab = args.contains("--route-ab")
+        options.abWarmFirst = value("--route-ab-start") == "warm"
+        options.gap = value("--route-gap").flatMap(Double.init) ?? 0
+        options.side = value("--route-side").flatMap(Double.init).map { CGFloat($0) } ?? Routing.imageSide
+        options.quality = value("--route-quality").flatMap(Double.init) ?? Routing.jpegQuality
+        options.pad = value("--route-pad").flatMap(Int.init) ?? 0
+        options.only = value("--route-cases").map { Set($0.split(separator: "|").map(String.init)) }
+        let run = options
         Task.detached {
-            let code = await run(file: file, repeats: repeats, detail: value("--route-detail"), model: value("--route-model"))
+            let code = await Self.run(file: file, run)
             exit(code)
         }
         RunLoop.main.run()
@@ -61,7 +83,24 @@ enum RouteCheck {
 
     struct File: Decodable { var chats: [Chat]; var cases: [Case] }
 
-    static func run(file: URL, repeats: Int, detail: String?, model: String?) async -> Int32 {
+    struct Options: Sendable {
+        var repeats = 1
+        var detail: String?, model: String?
+        var cold = false, warm = false, ab = false, abWarmFirst = false
+        var gap: Double = 0
+        var side = Routing.imageSide
+        var quality = Routing.jpegQuality
+        var pad = 0
+        var only: Set<String>?
+    }
+
+    /// A new session like `DecisionClient.session`, with no open connection.
+    private static func freshSession() -> URLSession {
+        URLSession(configuration: DecisionClient.session.configuration)
+    }
+
+    static func run(file: URL, _ o: Options) async -> Int32 {
+        let (repeats, detail, model) = (o.repeats, o.detail, o.model)
         guard let data = try? Data(contentsOf: file), let spec = try? JSONDecoder().decode(File.self, from: data) else {
             print("route-check: cannot read \(file.path)")
             return 2
@@ -74,18 +113,39 @@ enum RouteCheck {
         var client = DecisionClient(key: key, detail: detail)
         if let model { client.model = model }
         let now = Date()
-        let chats = spec.chats.map { c in
+        var specChats = spec.chats
+        for n in specChats.count..<max(o.pad, specChats.count) {
+            specChats.append(Chat(key: "pad\(n)", title: "Older chat \(n): tidy up module \(n)",
+                                  project: "misc-\(n % 4)", branch: "chore/tidy-\(n)",
+                                  openedMinutesAgo: Double(2000 + n * 90), activeMinutesAgo: Double(1900 + n * 90)))
+        }
+        let chats = specChats.map { c in
             RouteChat(key: c.key, title: c.title, project: c.project, branch: c.branch,
                       openedAt: c.openedMinutesAgo.map { now.addingTimeInterval(-$0 * 60) },
                       activityAt: c.activeMinutesAgo.map { now.addingTimeInterval(-$0 * 60) },
                       status: c.status, lastMessage: Routing.sendsMessages ? c.lastMessage : nil)
         }
         print("model \(client.model) at \(client.endpoint), \(chats.count) chats, threshold \(Routing.threshold)"
-              + (detail.map { ", detail \($0)" } ?? ""))
+              + (detail.map { ", detail \($0)" } ?? "")
+              + ", picture \(Int(o.side)) px q\(o.quality)" + (o.cold ? ", cold" : "") + (o.warm ? ", warm-up" : "")
+              + (o.gap > 0 ? ", gap \(o.gap) s" : ""))
         var right = 0, wrong = 0, leftAlone = 0, failed = 0
         var times: [Double] = [], costs: [Double] = [], tokens: [Int] = []
+        var firsts: [RouteTiming] = [], seconds: [RouteTiming] = [], jpegs: [Double] = [], warmUps: [Double] = []
+        var firstTotals: [Double] = []
+        var abTotals: [Bool: [Double]] = [:]
+        var index = 0
         for _ in 0..<max(repeats, 1) {
-            for c in spec.cases {
+            for c in spec.cases where o.only?.contains(c.name) ?? true {
+                index += 1
+                let warmThis = o.ab ? (index % 2 == 1) == o.abWarmFirst : o.warm
+                if o.gap > 0 { try? await Task.sleep(for: .seconds(o.gap)) }
+                if o.cold || o.ab { client.session = freshSession() }
+                if warmThis {
+                    let t = ContinuousClock.now
+                    await client.warmUp()
+                    warmUps.append((ContinuousClock.now - t).seconds)
+                }
                 var selection = RouteSelection(appName: c.app, windowTitle: c.window, host: c.host)
                 if let image = c.image {
                     let url = URL(fileURLWithPath: image, relativeTo: file.deletingLastPathComponent())
@@ -93,7 +153,9 @@ enum RouteCheck {
                           let cg = CGImageSourceCreateImageAtIndex(src, 0, nil) else {
                         print("\(c.name): cannot read \(url.path)"); failed += 1; continue
                     }
-                    selection.jpeg = DecisionClient.jpeg(cg)
+                    let t = ContinuousClock.now
+                    selection.jpeg = DecisionClient.jpeg(cg, side: o.side, quality: o.quality)
+                    jpegs.append((ContinuousClock.now - t).seconds)
                 }
                 // The last opened chat was opened last: a minute ago, unless it says less.
                 let chats = chats.map { chat -> RouteChat in
@@ -110,6 +172,9 @@ enum RouteCheck {
                     final = a
                     stages.append(describe(a, "early"))
                     record(a, &times, &costs, &tokens)
+                    firsts.append(a.timing)
+                    firstTotals.append(a.seconds)
+                    abTotals[warmThis, default: []].append(a.seconds)
                 case .failure(let f):
                     stages.append("early failed: \(f)")
                 }
@@ -122,6 +187,7 @@ enum RouteCheck {
                         final = a
                         stages.append(describe(a, "comment"))
                         record(a, &times, &costs, &tokens)
+                        seconds.append(a.timing)
                     case .failure(let f):
                         stages.append("comment failed: \(f)")
                     }
@@ -144,6 +210,28 @@ enum RouteCheck {
         print("right \(right), wrong \(wrong), left alone \(leftAlone), failed \(failed)")
         print(String(format: "calls %d, median %.0f ms, worst %.0f ms, best %.0f ms", sorted.count, median * 1000,
                      (sorted.last ?? 0) * 1000, (sorted.first ?? 0) * 1000))
+        func ms(_ v: [Double]) -> String {
+            let v = v.sorted()
+            return v.isEmpty ? "-" : String(Int((v[v.count / 2] * 1000).rounded()))
+        }
+        print("median ms: jpeg \(ms(jpegs))" + (warmUps.isEmpty ? "" : ", warm-up \(ms(warmUps))"))
+        for (name, list) in [("first calls", firsts), ("comment calls", seconds)] where !list.isEmpty {
+            let reused = list.filter { $0.reused == true }.count
+            let kb = list.map(\.bytesSent).reduce(0, +) / max(list.count, 1) / 1024
+            var line = "  \(name) (\(list.count), \(reused) on an open connection):"
+            line += " prep \(ms(list.map(\.prepare))) dns \(ms(list.compactMap(\.dns)))"
+            line += " conn \(ms(list.compactMap(\.connect))) send \(ms(list.compactMap(\.send)))"
+            line += " wait \(ms(list.compactMap(\.wait))) recv \(ms(list.compactMap(\.receive))), body \(kb) KB"
+            print(line)
+        }
+        if !firstTotals.isEmpty { print("  first calls total: median \(ms(firstTotals)) ms") }
+        if o.ab {
+            for warm in [false, true] {
+                let v = abTotals[warm] ?? []
+                print("  \(warm ? "with warm-up" : "new connection"): \(v.count) first calls, median \(ms(v)) ms, "
+                      + "all \(v.map { String(Int(($0 * 1000).rounded())) }.joined(separator: " "))")
+            }
+        }
         if !costs.isEmpty {
             print(String(format: "cost per call: mean $%.7f, max $%.7f; input tokens mean %d", costs.reduce(0, +) / Double(costs.count),
                          costs.max() ?? 0, tokens.isEmpty ? 0 : tokens.reduce(0, +) / tokens.count))
@@ -159,6 +247,6 @@ enum RouteCheck {
 
     private static func describe(_ a: RouteAnswer, _ stage: String) -> String {
         let top = a.ranked.prefix(3).map { String(format: "%@ %.2f", $0.key, $0.p) }.joined(separator: ", ")
-        return String(format: "%@ %.0f ms [%@]", stage, a.seconds * 1000, top)
+        return String(format: "%@ %.0f ms [%@] (%@)", stage, a.seconds * 1000, top, a.timing.summary)
     }
 }

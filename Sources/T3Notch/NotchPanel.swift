@@ -1547,6 +1547,7 @@ final class PanelController {
         // selection already holds one: the next selection goes with it.
         route?.cancel()
         route = inTour || !ui.clips.isEmpty || landingRoute != nil ? nil : RouteSession(store: store)
+        route?.warmUp()
         let islandHadKeys = panel.isKeyWindow
         var select = ClipController.Select(
             title: { [weak self] in self?.store.targetTitle },

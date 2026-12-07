@@ -27,6 +27,7 @@ enum Routing {
     static let maxChats = 30
     /// The picture's longest side, in pixels.
     static let imageSide: CGFloat = 768
+    static let jpegQuality = 0.72
 
     static var enabled: Bool {
         get { UserDefaults.standard.bool(forKey: "routeSelections") }
@@ -154,6 +155,7 @@ struct RouteAnswer: Sendable {
     var seconds: Double
     var cost: Double?
     var inputTokens: Int?
+    var timing = RouteTiming()
 
     /// The top chats, most likely first.
     var ranked: [(key: String, p: Double)] {
@@ -166,6 +168,34 @@ struct RouteAnswer: Sendable {
     /// Where the selection goes: another chat than the last opened one, or nil to leave it.
     func destination(lastOpened: String) -> String? {
         pick != lastOpened && (probabilities[pick] ?? 0) >= Routing.threshold ? pick : nil
+    }
+}
+
+/// Where one call's time went, in seconds. The network parts come from `URLSessionTaskMetrics`
+/// and are nil when it gave none.
+struct RouteTiming: Sendable {
+    /// The request body: the chat lines, base64 and JSON.
+    var prepare: Double = 0
+    var dns: Double?
+    /// TCP and TLS, when the call opened a new connection.
+    var connect: Double?
+    /// The body going out.
+    var send: Double?
+    /// From the last byte sent to the first byte back: the provider's time.
+    var wait: Double?
+    var receive: Double?
+    /// The call ran on a connection that was already open.
+    var reused: Bool?
+    var proto: String?
+    /// The request body's size.
+    var bytesSent: Int = 0
+
+    /// For the log and the route check: "prep 3 dns 12 conn 40 send 8 wait 260 recv 1 ms, new h2 120 KB".
+    var summary: String {
+        func ms(_ v: Double?) -> String { v.map { String(Int(($0 * 1000).rounded())) } ?? "-" }
+        let link = reused.map { $0 ? "reused" : "new" } ?? "?"
+        return "prep \(ms(prepare)) dns \(ms(dns)) conn \(ms(connect)) send \(ms(send)) wait \(ms(wait)) "
+            + "recv \(ms(receive)) ms, \(link) \(proto ?? "?") \(bytesSent / 1024) KB"
     }
 }
 
@@ -193,6 +223,8 @@ struct DecisionClient: Sendable {
     var key: String
     /// `low` or `high` asks the provider for a lower or higher image resolution; nil leaves it.
     var detail: String?
+    /// One session for all calls, so a call can reuse the connection of the one before.
+    var session = DecisionClient.session
 
     static let session: URLSession = {
         let config = URLSessionConfiguration.ephemeral
@@ -205,6 +237,7 @@ struct DecisionClient: Sendable {
     /// One `choice` question: which chat this selection belongs to.
     func route(_ selection: RouteSelection, chats: [RouteChat], lastOpened: String, now: Date = Date())
         async throws(RouteFailure) -> RouteAnswer {
+        let started = ContinuousClock.now
         // Option keys are short and fixed: some models limit key characters, and the model
         // sorts keys, so a chat's place in the list says nothing.
         let options = chats.enumerated().map { (String(format: "chat%02d", $0.offset + 1), $0.element) }
@@ -227,8 +260,9 @@ struct DecisionClient: Sendable {
                 "criteria": criteria,
             ]],
         ]
-        let started = ContinuousClock.now
-        let json = try await post(body)
+        guard let data = try? JSONSerialization.data(withJSONObject: body) else { throw .malformed }
+        var timing = RouteTiming(prepare: (ContinuousClock.now - started).seconds)
+        let json = try await post(data, timing: &timing)
         let seconds = (ContinuousClock.now - started).seconds
         guard let answer = (json["answers"] as? [String: Any])?["chat"] as? [String: Any] else { throw .malformed }
         guard answer["type"] as? String == "choice", let pick = answer["choice"] as? String else { throw .notAnswered }
@@ -242,7 +276,7 @@ struct DecisionClient: Sendable {
         let usage = json["usage"] as? [String: Any]
         return RouteAnswer(pick: pickKey, probabilities: probabilities, seconds: seconds,
                            cost: (usage?["cost"] as? NSNumber)?.doubleValue,
-                           inputTokens: (usage?["input_tokens"] as? NSNumber)?.intValue)
+                           inputTokens: (usage?["input_tokens"] as? NSNumber)?.intValue, timing: timing)
     }
 
     /// `route`, as a result.
@@ -258,21 +292,41 @@ struct DecisionClient: Sendable {
             "model": model, "state": "Key check.",
             "questions": ["ok": ["type": "noul", "instructions": "Is this a key check?"]],
         ]
-        _ = try await post(body)
+        guard let data = try? JSONSerialization.data(withJSONObject: body) else { throw .malformed }
+        var timing = RouteTiming()
+        _ = try await post(data, timing: &timing)
     }
 
-    private func post(_ body: [String: Any]) async throws(RouteFailure) -> [String: Any] {
+    /// Opens the connection to the endpoint's host before the first call, so that call does not
+    /// wait for DNS, TCP and TLS (20 to 50 ms, more when the DNS cache is cold). A `HEAD` of the
+    /// endpoint with no key and no body: the answer (a 404) does not matter, only the open
+    /// connection, which the session's next call reuses. Nil when no reply came.
+    @discardableResult
+    func warmUp() async -> RouteTiming? {
+        guard let url = URL(string: endpoint) else { return nil }
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 5)
+        request.httpMethod = "HEAD"
+        let metrics = MetricsBox()
+        guard (try? await session.data(for: request, delegate: metrics)) != nil else { return nil }
+        var timing = RouteTiming()
+        metrics.fill(&timing)
+        return timing
+    }
+
+    private func post(_ data: Data, timing: inout RouteTiming) async throws(RouteFailure) -> [String: Any] {
         guard let url = URL(string: endpoint) else { throw .network("bad endpoint") }
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.setValue("Bearer " + key, forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("T3 Notch", forHTTPHeaderField: "X-Title")
-        guard let data = try? JSONSerialization.data(withJSONObject: body) else { throw .malformed }
         request.httpBody = data
+        timing.bytesSent = data.count
         let reply: (Data, URLResponse)
+        let metrics = MetricsBox()
+        defer { metrics.fill(&timing) }
         do {
-            reply = try await Self.session.data(for: request)
+            reply = try await session.data(for: request, delegate: metrics)
         } catch let error as URLError where error.code == .timedOut {
             throw .timeout
         } catch {
@@ -336,9 +390,9 @@ struct DecisionClient: Sendable {
     private static func clip(_ s: String, _ n: Int) -> String { s.count <= n ? s : String(s.prefix(n)) + "…" }
 
     /// A small JPEG of the picture: the longest side at most `Routing.imageSide`.
-    static func jpeg(_ image: CGImage) -> Data? {
+    static func jpeg(_ image: CGImage, side: CGFloat = Routing.imageSide, quality: Double = Routing.jpegQuality) -> Data? {
         let w = CGFloat(image.width), h = CGFloat(image.height)
-        let scale = min(1, Routing.imageSide / max(w, h, 1))
+        let scale = min(1, side / max(w, h, 1))
         let size = CGSize(width: max(1, (w * scale).rounded()), height: max(1, (h * scale).rounded()))
         guard let ctx = CGContext(data: nil, width: Int(size.width), height: Int(size.height), bitsPerComponent: 8,
                                   bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!,
@@ -348,7 +402,7 @@ struct DecisionClient: Sendable {
         ctx.fill(CGRect(origin: .zero, size: size))
         ctx.draw(image, in: CGRect(origin: .zero, size: size))
         guard let small = ctx.makeImage() else { return nil }
-        return NSBitmapImageRep(cgImage: small).representation(using: .jpeg, properties: [.compressionFactor: 0.72])
+        return NSBitmapImageRep(cgImage: small).representation(using: .jpeg, properties: [.compressionFactor: quality])
     }
 }
 
@@ -394,6 +448,19 @@ final class RouteSession {
         self.client = DecisionClient(key: key)
     }
 
+    /// Select mode started: open the connection while the keys are held, so the call at the
+    /// click does not wait for it. Sends no picture, no chat and no key.
+    func warmUp() {
+        let client = self.client
+        Task.detached(priority: .userInitiated) {
+            let started = ContinuousClock.now
+            let timing = await client.warmUp()
+            let ms = Int(((ContinuousClock.now - started).seconds * 1000).rounded())
+            let link = timing?.reused.map { $0 ? "reused" : "new" } ?? "failed"
+            Routing.log.notice("warm-up \(ms, privacy: .public) ms, \(link, privacy: .public)")
+        }
+    }
+
     /// Select mode ended without ⏎: the call is of no use.
     func cancel() {
         early?.cancel()
@@ -420,13 +487,15 @@ final class RouteSession {
         let hint = RouteSelection(jpeg: nil, appName: app, windowTitle: window, host: host)
         early = Task.detached(priority: .userInitiated) {
             var s = hint
+            let shrinking = ContinuousClock.now
             s.jpeg = DecisionClient.jpeg(picture.image)
+            let jpeg = (ContinuousClock.now - shrinking).seconds
             await MainActor.run { [weak self] in if self?.generation == mine { self?.selection = s } }
             let outcome = await client.outcome(s, chats: chats, lastOpened: last)
             await MainActor.run { [weak self] in
                 guard let self, self.generation == mine else { return }
                 self.earlyOutcome = outcome
-                Self.note(outcome, stage: "early")
+                Self.note(outcome, stage: "early", jpeg: jpeg)
             }
             return outcome
         }
@@ -468,14 +537,16 @@ final class RouteSession {
         }
     }
 
-    private static func note(_ outcome: Outcome, stage: String) {
+    private static func note(_ outcome: Outcome, stage: String, jpeg: Double? = nil) {
         switch outcome {
         case .success(let a):
             Routing.keyState = .works
             let top = a.ranked.prefix(3).map { String(format: "%.2f", $0.p) }.joined(separator: ",")
+            let shrink = jpeg.map { "jpeg \(Int(($0 * 1000).rounded())) ms, " } ?? ""
             Routing.log.notice("""
                 \(stage, privacy: .public) \(Int(a.seconds * 1000), privacy: .public) ms top=\(top, privacy: .public) \
-                sure=\(a.isSure, privacy: .public) tokens=\(a.inputTokens ?? -1, privacy: .public)
+                sure=\(a.isSure, privacy: .public) tokens=\(a.inputTokens ?? -1, privacy: .public) \
+                (\(shrink, privacy: .public)\(a.timing.summary, privacy: .public))
                 """)
         case .failure(let f):
             if case .refused = f { Routing.keyState = .refused }
@@ -503,6 +574,29 @@ final class RouteSession {
                 status: row.status?.0 ?? (t["settledAt"].isNull ? nil : "settled"),
                 lastMessage: Routing.sendsMessages ? t["latestVisibleMessage"]["text"].string : nil)
         }
+    }
+}
+
+/// Keeps a task's metrics, which `URLSession` hands over before the task completes.
+private final class MetricsBox: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    private let lock = NSLock()
+    private var metrics: URLSessionTaskMetrics?
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didFinishCollecting metrics: URLSessionTaskMetrics) {
+        lock.lock(); self.metrics = metrics; lock.unlock()
+    }
+
+    func fill(_ timing: inout RouteTiming) {
+        lock.lock(); let m = metrics?.transactionMetrics.last; lock.unlock()
+        guard let m else { return }
+        func span(_ a: Date?, _ b: Date?) -> Double? { a.flatMap { a in b.map { $0.timeIntervalSince(a) } } }
+        timing.reused = m.isReusedConnection
+        timing.proto = m.networkProtocolName
+        timing.dns = span(m.domainLookupStartDate, m.domainLookupEndDate)
+        timing.connect = span(m.connectStartDate, m.connectEndDate)
+        timing.send = span(m.requestStartDate, m.requestEndDate)
+        timing.wait = span(m.requestEndDate, m.responseStartDate)
+        timing.receive = span(m.responseStartDate, m.responseEndDate)
     }
 }
 
