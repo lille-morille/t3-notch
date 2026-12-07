@@ -20,7 +20,7 @@ struct ComposerItem: Identifiable, Equatable {
         case .machine: return "server.rack"
         case .model: return "cpu"
         case .skill: return "sparkle"
-        case .command: return "command"
+        case .command: return "terminal"
         }
     }
 }
@@ -543,17 +543,24 @@ struct ComposerMenuView: View {
 private struct ComposerRows: View {
     let menu: ComposerMenu
 
+    /// Fixed colours, not the glass's adaptive ones. The glass picks its text colour from what
+    /// is behind it: a render without the glass drew the labels dark on the dark card, and a
+    /// bright picture under the list could do the same on screen.
+    static let primary = Color.white
+    static let secondary = Color.white.opacity(0.55)
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             ForEach(Array(menu.items.enumerated()), id: \.element.id) { i, item in
                 HStack(spacing: 8) {
                     Image(systemName: item.symbol)
-                        .font(.system(size: 11)).foregroundStyle(.secondary)
+                        .font(.system(size: 11)).foregroundStyle(Self.secondary)
                         .frame(width: 16)
                     Text(item.label).font(.system(size: 13, weight: .medium)).lineLimit(1)
+                        .foregroundStyle(Self.primary)
                         .layoutPriority(1)
                     if let detail = item.detail, !detail.isEmpty {
-                        Text(detail).font(.system(size: 12)).foregroundStyle(.secondary)
+                        Text(detail).font(.system(size: 12)).foregroundStyle(Self.secondary)
                             .lineLimit(1).truncationMode(.middle)
                     }
                     Spacer(minLength: 0)
