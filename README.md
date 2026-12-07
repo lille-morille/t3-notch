@@ -201,6 +201,11 @@ its name is under the field. With **Route picks to their chat** on (Settings →
 send it to another chat (see *Routing* below). There it is a chip. Select more, write a message, and ⏎ sends all of it. Each
 selection keeps its own comment: click a chip to read or change it, and click its ✕ to remove the selection.
 
+Sent to the chat now (⌘⏎, or ⏎ when the keys are swapped), the selection does not open the island. Once T3
+has the message, the notch widens for about 2 s with the selection's picture and the chat it went to (in the
+accent colour when routing chose it). If the send fails, the island opens with the error, and the selection
+and comment wait in its draft. An island that was open stays open.
+
 The agent gets one picture per selection (the selection with what is around it), the app, the element and
 its text, and your comment. In a browser with the extension it also gets the page element: its selector,
 its HTML, the styles that decide its look and, on a development build, its components with file and line.
@@ -267,6 +272,7 @@ model which chat a selection belongs to. The default is OpenRouter's Decisions e
   - Your own ⇥ or a pick from the list is final: a later answer does not change it.
 - A selection that went to another chat shows, for about 2 s, an accent arrow in place of the chat's dot in
   the island, and then an accent arrow beside the chat's name. A click on that arrow or ⌘Z sends it back.
+  A selection sent now shows the chat's name in the accent colour in the notch's notice instead.
 
 **Your rules** (Settings → Routing → Instruction) are your own words for the model, for example "selections
 from Figma go to the chat named Design". They go after the built-in instruction, which stays fixed: it tells

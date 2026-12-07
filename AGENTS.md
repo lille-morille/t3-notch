@@ -54,6 +54,12 @@ dev copy (`pkill -f "/T3 Notch Dev.app/Contents/MacOS/"`) and start the release
   without a key. `--render-card <dir>` draws every state to PNG files (`card-all.png` holds them all) and
   quits; it needs no screen. `--select --select-dry --select-route routed|suggested
   [--select-route-delay s]` runs select mode on fake chats with a forced answer after the click.
+  `--sent-notice [routed]` shows the closed notch's notice of a sent selection on fake chats.
+- A selection sent now (`.send` with `now`) with the island closed keeps it closed: `land` flies the
+  picture to the notice's place left of the notch, and `showSent` shows `SentNoticeView` (in
+  `OverlayView.swift`) only after `Store.send` returned true. A failed send goes to `keep`, which opens the
+  island with the error. The hidden island's panel is off screen, so `showSent` orders it front and takes
+  it away after.
 - The routing instruction: `DecisionClient.instructions` is fixed (the code depends on the chat list and
   the LAST OPENED mark); the user's rules (`Routing.rules`, key `routeRules`) are added after it by
   `instructions(rules:)`. `--route-check` takes rules from the file's `rules` or `--route-rules <file>`,

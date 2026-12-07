@@ -130,9 +130,10 @@ final class ClipController {
         let onEnd: (SelectEnd) -> Void
         /// A scroll changed the level while ⌃⌥ was held. The welcome tour follows it.
         var onScroll: () -> Void = {}
-        /// ⏎ took this: its picture, where it is on the screens (top-left origin), and the
-        /// comment. It comes at once; the end of select mode brings the clip a moment later.
-        var onPick: (NSImage, CGRect, String) -> Void = { _, _, _ in }
+        /// ⏎ took this: its picture, where it is on the screens (top-left origin), the
+        /// comment, and whether it is sent now (else added to the draft). It comes at once; the
+        /// end of select mode brings the clip a moment later.
+        var onPick: (NSImage, CGRect, String, _ now: Bool) -> Void = { _, _, _, _ in }
         /// The picture of the selection was taken (after the click, a drag or a new pick), with
         /// the app, the window title and the page host when known. Routing asks its model then.
         var onCapture: (CGImage, _ app: String?, _ window: String?, _ host: String?) -> Void = { _, _, _, _ in }
@@ -1018,7 +1019,7 @@ final class ClipController {
             // With no comment field, the click is the pick: routing gets the picture now, so its
             // verdict can come before the landing.
             if !asksComment { reportCapture(quick: true) }
-            select?.onPick(clip.thumbnail, rect, state.comment.trimmingCharacters(in: .whitespacesAndNewlines))
+            select?.onPick(clip.thumbnail, rect, state.comment.trimmingCharacters(in: .whitespacesAndNewlines), now)
         } else {
             Permission.screenCaptureFailed()
             unsent = true

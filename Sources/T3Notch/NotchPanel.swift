@@ -1572,7 +1572,7 @@ final class PanelController {
             },
             onEnd: { [weak self] end in self?.selectEnded(end, islandHadKeys: islandHadKeys, inTour: inTour) })
         if inTour { select.onScroll = { [weak self] in self?.onboardingSelectScrolled() } }
-        select.onPick = { [weak self] image, rect, comment in self?.picked(image, rect, comment) }
+        select.onPick = { [weak self] image, rect, comment, now in self?.picked(image, rect, comment, now: now) }
         select.onCapture = { [weak self] image, app, window, host in
             self?.route?.capture(image, app: app, window: window, host: host)
         }
@@ -1603,14 +1603,17 @@ final class PanelController {
     private var landingRoute: Task<Void, Never>?
     /// Routing moved the selection away from this chat (the last opened one).
     private var routedFrom: String?
+    /// A selection is sent now while the island is closed: the island stays closed, and the
+    /// notch shows where it went once the send succeeded.
+    private var sendsQuietly = false
 
     /// A pick: ⏎ or ⌘⏎ in the comment card, or the click when there is no card. With routing,
     /// the selection waits for the verdict (at most `Routing.deadline`), and the island goes to
     /// the chat it names before the picture flies.
-    private func picked(_ image: NSImage, _ rect: CGRect, _ comment: String) {
+    private func picked(_ image: NSImage, _ rect: CGRect, _ comment: String, now: Bool) {
         guard let route, !route.manual else {
             self.route = nil
-            land(image, from: rect)
+            land(image, from: rect, now: now)
             return
         }
         self.route = nil
@@ -1624,7 +1627,36 @@ final class PanelController {
                 withAnimation(Motion.content) { self.store.focusedThreadId = to }
                 self.showRouted(to)
             }
-            self.land(image, from: rect)
+            self.land(image, from: rect, now: now)
+        }
+    }
+
+    /// A selection was sent while the island was closed: the closed notch widens for about
+    /// 2 s with its picture and the chat's name, in the accent colour when routing chose it.
+    func showSent(_ image: NSImage, to key: String, routed: Bool) {
+        guard ui.mode == .hidden else { return } // opened meanwhile: the island shows the chat
+        let notice = SentNotice(thumbnail: image, title: store.threads[key]?["title"].string ?? "Chat", routed: routed)
+        // The closed island has no canvas on screen: show it, without taking clicks. The
+        // notice comes after a layout pass, so it grows out of the notch.
+        orderOutTask?.cancel()
+        if !panel.isVisible { place(on: NotchGeometry.screenUnderMouse()) }
+        panel.ignoresMouseEvents = true
+        panel.orderFrontRegardless()
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.ui.mode == .hidden else { return }
+            self.ui.sentNotice = notice // OverlayView animates it in
+        }
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(2))
+            guard let self, self.ui.sentNotice == notice else { return }
+            self.ui.sentNotice = nil
+            // Once it has shrunk back into the notch, the canvas goes, as after a collapse.
+            self.orderOutTask?.cancel()
+            self.orderOutTask = Task { [weak self] in
+                try? await Task.sleep(for: .milliseconds(450))
+                guard let self, !Task.isCancelled, self.ui.mode == .hidden, self.ui.sentNotice == nil else { return }
+                self.panel.orderOut(nil)
+            }
         }
     }
 
@@ -1667,6 +1699,8 @@ final class PanelController {
             // welcome tour or with `--select-dry`, it goes to the island instead: a first try
             // must not start an agent. Not sent: it comes back to the island with the reason.
             // Routing may name another chat: the message waits for the verdict and goes there.
+            // With the island closed it stays closed: the notch shows where it went, after the
+            // send succeeded. A failed send opens the island with the error and the selection.
             if now, !selectSendsNothing, ui.onboarding != .select, let to, Store.clipPlan([clip]) != nil {
                 let waiting = landingRoute
                 Task { [weak self] in
@@ -1674,9 +1708,15 @@ final class PanelController {
                     guard let self else { return }
                     self.landingRoute = nil
                     let dest = self.routedFrom != nil ? self.store.targetThreadId ?? to : to
+                    let quiet = self.sendsQuietly
+                    self.sendsQuietly = false
                     self.routedFrom = nil
                     self.ui.landing = false
-                    if await !self.store.send(comment, steer: Settings.enterSteers, clips: [clip], to: dest) { self.keep(clip, comment) }
+                    if await !self.store.send(comment, steer: Settings.enterSteers, clips: [clip], to: dest) {
+                        self.keep(clip, comment)
+                    } else if quiet {
+                        self.showSent(clip.thumbnail, to: dest, routed: self.ui.routedTo == dest)
+                    }
                 }
                 onSelectEnded?()
                 return
@@ -1685,6 +1725,7 @@ final class PanelController {
             // island as a chip, and the island's input has the keyboard. `land` opened the
             // island when the click came.
             // The comment stays with its selection: a click on the chip shows and edits it.
+            sendsQuietly = false
             var clip = clip
             clip.comment = comment.trimmingCharacters(in: .whitespacesAndNewlines)
             let arrive = { [weak self] in
@@ -1737,10 +1778,19 @@ final class PanelController {
 
     /// A click in select mode picked something. Its picture flies from where it is on screen
     /// into the notch, and the island opens on the chat it is for, so you see where it went.
-    private func land(_ image: NSImage, from rect: CGRect) {
+    /// Sent now with the island closed, the island stays closed: the picture flies to its place
+    /// in the notch's notice (`showSent`).
+    private func land(_ image: NSImage, from rect: CGRect, now: Bool) {
         ui.landingSlot = nil
-        ui.landing = true
-        if ui.mode != .expanded { expand() }
+        sendsQuietly = now && ui.mode != .expanded && !selectSendsNothing && ui.onboarding != .select
+            && store.targetThreadId != nil
+        if !sendsQuietly {
+            ui.landing = true
+            if ui.mode != .expanded { expand() }
+        } else if !panel.isVisible {
+            place(on: NotchGeometry.screenUnderMouse()) // the flight ends at this screen's notch
+        }
+        let quiet = sendsQuietly
         guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
               let primary = NSScreen.screens.first?.frame.height else { return }
         let start = NSRect(x: rect.minX, y: primary - rect.maxY, width: rect.width, height: rect.height)
@@ -1766,11 +1816,17 @@ final class PanelController {
         Task { [weak self] in
             // The island lays out the free place in its row of selections: wait for it, a
             // few frames at most. It reports where the place ends up, also while it opens.
-            for _ in 0..<12 where self?.ui.landingSlot == nil { try? await Task.sleep(for: .milliseconds(16)) }
+            for _ in 0..<12 where !quiet && self?.ui.landingSlot == nil { try? await Task.sleep(for: .milliseconds(16)) }
             guard let self else { window.orderOut(nil); return }
-            // It ends in that place, or just under the notch when the island has none.
+            // It ends in that place, or just under the notch when the island has none. Sent
+            // quietly, it ends where the notice shows its picture, left of the notch.
             var slot: NSRect
-            if let s = self.ui.landingSlot {
+            if quiet {
+                let notch = self.geometry.notchRect
+                let size = SentNoticeView.thumbSize(notchHeight: notch.height)
+                slot = NSRect(x: notch.minX - SentNoticeView.wing + SentNoticeView.thumbInset,
+                              y: notch.midY - size.height / 2, width: size.width, height: size.height)
+            } else if let s = self.ui.landingSlot {
                 let frame = self.panel.frame
                 slot = NSRect(x: frame.minX + s.minX, y: frame.maxY - s.maxY, width: s.width, height: s.height)
             } else {

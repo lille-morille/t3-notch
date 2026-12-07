@@ -106,10 +106,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if CommandLine.arguments.contains("--select") {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in self?.panel.selectHold(true) }
         }
+        SelectRouteCheck.showNoticeIfAsked(panel)
         if let kind = QuestionCheck.kind {
             questionCheck = QuestionCheck(panel: panel, store: store, kind: kind)
             questionCheck?.run()
-        } else if SelectRouteCheck.kind != nil {
+        } else if SelectRouteCheck.kind != nil || SelectRouteCheck.notice != nil {
             SelectRouteCheck.setUp(store)
         } else if Store.demo {
             demo = DemoController(panel: panel, store: store)

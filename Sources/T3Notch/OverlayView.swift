@@ -77,6 +77,9 @@ final class OverlayUIState {
     /// Routing just sent a selection to this chat: for about 2 s the title shows the accent
     /// arrow in place of the chat's dot, so you see where it went.
     var routedTo: String?
+    /// A selection was just sent to a chat while the island was closed: for about 2 s the
+    /// closed notch widens and shows its picture and the chat (see `SentNoticeView`).
+    var sentNotice: SentNotice?
     /// The list's second action: the whole draft goes to that row's chat.
     var onMoveDraft: ((Int) -> Void)?
     /// The island's frame in the hosting view (top-left origin), for click-through.
@@ -221,6 +224,8 @@ struct OverlayView: View {
     /// The clip thumbnail under the pointer, which shows a preview and a remove mark.
 
     private var shown: Bool { ui.mode != .hidden }
+    /// The closed notch shows where a selection was just sent.
+    private var noticing: Bool { !shown && ui.sentNotice != nil }
     private var compact: Bool { ui.mode == .peek && ui.peekCompact && store.pendingRequest == nil }
     /// The small peek under the pointer comes and goes with less motion than a full open.
     private var calm: Bool { ui.peekCompact && ui.mode != .expanded }
@@ -245,9 +250,17 @@ struct OverlayView: View {
             .blur(radius: shown ? 0 : (calm ? 6 : 12))
             .scaleEffect(shown ? 1 : (calm ? 0.98 : 0.9), anchor: .top)
             .animation(shown ? (calm ? Motion.hover : Motion.open.delay(0.06)) : .smooth(duration: 0.16), value: shown)
-            // The shape: notch-sized when hidden, content-sized when shown.
-            .frame(width: shown ? openWidth : ui.notchSize.width,
+            // The shape: notch-sized when hidden, content-sized when shown, and a little wider
+            // than the notch while it shows where a selection went.
+            .frame(width: shown ? openWidth : ui.notchSize.width + (noticing ? 2 * SentNoticeView.wing : 0),
                    height: shown ? nil : ui.notchSize.height, alignment: .top)
+            .overlay(alignment: .top) {
+                if noticing, let notice = ui.sentNotice {
+                    SentNoticeView(notice: notice, notchWidth: ui.notchSize.width, height: ui.notchSize.height)
+                        .transition(.blurReplace)
+                }
+            }
+            .animation(Motion.snappy, value: ui.sentNotice)
             .background(.black)
             .clipShape(UnevenRoundedRectangle(bottomLeadingRadius: shown ? 26 : notchRadius,
                                               bottomTrailingRadius: shown ? 26 : notchRadius,
@@ -256,7 +269,7 @@ struct OverlayView: View {
             // The tour's successes stretch the island a little and let it spring back.
             .modifier(IslandBreath(trigger: ui.onboardingSuccess, big: ui.onboarding == .done))
             // A drawn notch on screens without one fades rather than sitting there black.
-            .opacity(shown || ui.hasRealNotch ? 1 : 0)
+            .opacity(shown || noticing || ui.hasRealNotch ? 1 : 0)
             .animation(Motion.content, value: layoutKey)
             .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) { frame in
                 ui.islandFrame = frame
@@ -1145,5 +1158,55 @@ private struct ClipThumb: View {
             .animation(Motion.snappy, value: hovering)
             .animation(Motion.snappy, value: open)
             .accessibilityLabel(clip.comment.isEmpty ? clip.label : clip.comment)
+    }
+}
+
+/// Where a selection that was sent at once went.
+struct SentNotice: Equatable {
+    let id = UUID()
+    var thumbnail: NSImage
+    var title: String
+    /// Routing chose the chat, not the user: the name is in the accent colour.
+    var routed: Bool
+
+    static func == (a: SentNotice, b: SentNotice) -> Bool { a.id == b.id }
+}
+
+/// The closed notch, widened: the selection's picture left of the notch, the arrow and the
+/// chat's name right of it. It says only what happened, so it comes after the send succeeded.
+struct SentNoticeView: View {
+    let notice: SentNotice
+    let notchWidth: CGFloat
+    let height: CGFloat
+
+    /// The room added on each side of the notch.
+    static let wing: CGFloat = 120
+    /// The picture's place in the left wing, from its outer edge.
+    static let thumbInset: CGFloat = 12
+    static func thumbSize(notchHeight: CGFloat) -> CGSize { CGSize(width: 30, height: max(notchHeight - 12, 12)) }
+
+    var body: some View {
+        let thumb = Self.thumbSize(notchHeight: height)
+        HStack(spacing: 0) {
+            Image(nsImage: notice.thumbnail)
+                .resizable()
+                .aspectRatio(contentMode: .fill)
+                .frame(width: thumb.width, height: thumb.height)
+                .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 5, style: .continuous).strokeBorder(.white.opacity(0.2), lineWidth: 0.5))
+                .padding(.leading, Self.thumbInset)
+                .frame(width: Self.wing, alignment: .leading)
+            Color.clear.frame(width: notchWidth)
+            HStack(spacing: 5) {
+                Image(systemName: "arrow.turn.down.right").font(.system(size: 10, weight: .semibold))
+                Text(notice.title).font(.system(size: 12, weight: .semibold)).lineLimit(1).truncationMode(.tail)
+            }
+            .foregroundStyle(notice.routed ? Color.accentColor : Color.white.opacity(0.9))
+            .padding(.leading, 8)
+            .padding(.trailing, 12)
+            .frame(width: Self.wing, alignment: .leading)
+        }
+        .frame(height: height)
+        .environment(\.colorScheme, .dark)
     }
 }

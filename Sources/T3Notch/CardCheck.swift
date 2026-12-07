@@ -9,11 +9,15 @@ import SwiftUI
 ///   runs select mode on fake chats, and after the click a forced answer comes to the card
 ///   (after 0.8 s by default, so the update shows). ⏎ with the routed chat chosen by the model
 ///   shows the landing mark in the island.
+/// - `T3Notch --sent-notice [routed]` shows the closed notch's notice of a sent selection on
+///   the fake chats, 1.5 s after launch. It sends nothing.
 @MainActor
 enum SelectRouteCheck {
     enum Kind: String { case routed, suggested }
 
     nonisolated(unsafe) static var kind: Kind?
+    /// `--sent-notice [routed]`: shows the notice of a sent selection on the fake chats.
+    nonisolated(unsafe) static var notice: Bool?
     private static let stayId = "card-stay"
     private static let modelId = "card-model"
     /// The answer the card shows now, and whether the user swapped it.
@@ -22,6 +26,10 @@ enum SelectRouteCheck {
     /// Reads `--select-route`. The check runs on fake chats, as the demo does.
     static func parseArguments() {
         let args = CommandLine.arguments
+        if let i = args.firstIndex(of: "--sent-notice") {
+            notice = args.indices.contains(i + 1) && args[i + 1] == "routed"
+            Store.demo = true
+        }
         guard let i = args.firstIndex(of: "--select-route") else { return }
         kind = args.indices.contains(i + 1) ? Kind(rawValue: args[i + 1]) ?? .routed : .routed
         Store.demo = true
@@ -43,7 +51,7 @@ enum SelectRouteCheck {
             "projects": [["id": "p-card", "title": "shop-web", "workspaceRoot": "/tmp/shop-web"]],
         ]])
         store.focusedThreadId = Store.key("demo", stayId)
-        print("select-route-check: \(kind?.rawValue ?? "?") on fake chats")
+        print("select-route-check: \(kind?.rawValue ?? (notice != nil ? "sent notice" : "?")) on fake chats")
         fflush(stdout)
     }
 
@@ -75,16 +83,37 @@ enum SelectRouteCheck {
         }
         // The model's choice (not the user's) lands: the island marks where it went.
         let pick = select.onPick
-        select.onPick = { [weak panel] image, rect, comment in
+        select.onPick = { [weak panel] image, rect, comment, now in
             if let r = shown, r.toModel, !r.chosen, let panel {
                 panel.store.focusedThreadId = model.key
                 panel.showRouted(model.key)
             }
-            pick(image, rect, comment)
+            pick(image, rect, comment, now)
         }
     }
 
     // MARK: Pictures
+
+    /// A made-up selection: a page with a blue bar and two lines.
+    static var fakePicture: NSImage {
+        NSImage(size: NSSize(width: 160, height: 100), flipped: false) { r in
+            NSColor(white: 0.95, alpha: 1).setFill(); r.fill()
+            NSColor.systemBlue.setFill(); NSRect(x: 0, y: 70, width: 160, height: 30).fill()
+            NSColor(white: 0.6, alpha: 1).setFill(); NSRect(x: 16, y: 40, width: 100, height: 10).fill()
+            NSRect(x: 16, y: 20, width: 70, height: 10).fill()
+            return true
+        }
+    }
+
+    /// `--sent-notice [routed]`: the closed notch shows the notice of a sent selection, 1.5 s
+    /// after launch, for the focused chat. It sends nothing.
+    static func showNoticeIfAsked(_ panel: PanelController) {
+        guard let routed = notice else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak panel] in
+            guard let panel else { return }
+            panel.showSent(fakePicture, to: panel.store.targetThreadId ?? "", routed: routed)
+        }
+    }
 
     /// `--render-card <dir>`: the card in each state, as PNG files.
     static func renderIfAsked() {
@@ -130,6 +159,25 @@ enum SelectRouteCheck {
                 card(s.1, s.2, s.3)
             }
         }, "card-all.png")
+        // The closed notch after a selection was sent at once (`SentNoticeView`), on a 190×32
+        // notch: the real notch is drawn darker so the wings show.
+        let picture = fakePicture
+        let notices: [(String, SentNotice)] = [
+            ("sent", SentNotice(thumbnail: picture, title: "Fix checkout total rounding", routed: false)),
+            ("sent-routed", SentNotice(thumbnail: picture, title: "Dark mode", routed: true)),
+        ]
+        func notice(_ n: SentNotice) -> some View {
+            SentNoticeView(notice: n, notchWidth: 190, height: 32)
+                .background(alignment: .center) { Color(white: 0.12).frame(width: 190) }
+                .background(.black)
+                .clipShape(UnevenRoundedRectangle(bottomLeadingRadius: 10, bottomTrailingRadius: 10, style: .continuous))
+        }
+        write(VStack(alignment: .leading, spacing: 10) {
+            ForEach(Array(notices.enumerated()), id: \.offset) { _, n in
+                Text(n.0).font(.system(size: 11, weight: .medium)).foregroundStyle(.black.opacity(0.7))
+                notice(n.1)
+            }
+        }, "notice-all.png")
         exit(0)
     }
 }

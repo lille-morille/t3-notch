@@ -207,7 +207,9 @@ private struct StatusDotView: View {
 
     /// No dot while the island is open: the island's own header shows the status.
     static func effective(store: Store, ui: OverlayUIState) -> Store.Indicator {
-        ui.mode == .hidden && !ui.notchScreenFullscreen && !ui.dotHiddenByUser ? store.indicator : .hidden
+        // The notice of a sent selection widens the notch over the dot's place.
+        ui.mode == .hidden && ui.sentNotice == nil && !ui.notchScreenFullscreen && !ui.dotHiddenByUser
+            ? store.indicator : .hidden
     }
 
     static let markWidth: CGFloat = 14
