@@ -106,12 +106,38 @@ enum SelectRouteCheck {
     }
 
     /// `--sent-notice [routed]`: the closed notch shows the notice of a sent selection, 1.5 s
-    /// after launch, for the focused chat. It sends nothing.
+    /// after launch, for the focused chat. It sends nothing. `routed` also shows the "Wrong?"
+    /// control and prints where its window is. `--sent-notice-click` then sends a mouse-down to
+    /// that window (in the app, not at a place on the screen) and prints whether the chat list
+    /// opened; it needs `T3NOTCH_ROUTE_EVAL_DIR` with a send log, where it saves the failure.
     static func showNoticeIfAsked(_ panel: PanelController) {
         guard let routed = notice else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak panel] in
             guard let panel else { return }
-            panel.showSent(fakePicture, to: panel.store.targetThreadId ?? "", routed: routed)
+            panel.showSent(fakePicture, to: panel.store.targetThreadId ?? "", routed: routed, wrongRoute: routed)
+            guard routed else { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak panel] in
+                guard let panel else { return }
+                let hint = WrongRouteControl.rect(notch: panel.notchRectForCheck)
+                guard let w = panel.wrongControlForCheck.windowForCheck else { print("sent-notice: FAIL: no Wrong? control"); return }
+                print("sent-notice: Wrong? control window \(NSStringFromRect(w.frame)), hint \(NSStringFromRect(hint)), "
+                      + "takes clicks \(!w.ignoresMouseEvents), on screen \(w.isVisible)")
+                fflush(stdout)
+                guard CommandLine.arguments.contains("--sent-notice-click") else { return }
+                guard ProcessInfo.processInfo.environment["T3NOTCH_ROUTE_EVAL_DIR"] != nil else {
+                    print("sent-notice: set T3NOTCH_ROUTE_EVAL_DIR to a scratch folder to click"); return
+                }
+                let mid = NSPoint(x: w.frame.width / 2, y: w.frame.height / 2)
+                if let down = NSEvent.mouseEvent(with: .leftMouseDown, location: mid, modifierFlags: [], timestamp: 0,
+                                                 windowNumber: w.windowNumber, context: nil, eventNumber: 0,
+                                                 clickCount: 1, pressure: 1) { w.sendEvent(down) }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak panel] in
+                    guard let panel else { return }
+                    print("sent-notice: after the click: island \(panel.mode), chat list open \(panel.pickerOpenForCheck), "
+                          + "control gone \(panel.wrongControlForCheck.windowForCheck == nil)")
+                    fflush(stdout)
+                }
+            }
         }
     }
 
@@ -188,9 +214,12 @@ enum SelectRouteCheck {
             ("sent-new", SentNotice(thumbnail: picture, title: "Home", routed: false, newChat: true)),
             ("sent-new-routed", SentNotice(thumbnail: picture, title: "Home", routed: true, newChat: true)),
             ("sent-routed-wrong-key", SentNotice(thumbnail: picture, title: "Dark mode", routed: true,
-                                                 wrongKeys: KeyBinding.wrongRoute.label)),
+                                                 wrongRoute: true, wrongKeys: KeyBinding.wrongRoute.label)),
+            ("sent-routed-wrong-hover", SentNotice(thumbnail: picture, title: "Dark mode", routed: true,
+                                                   wrongRoute: true, wrongKeys: KeyBinding.wrongRoute.label, hover: true)),
+            ("sent-routed-wrong-unbound", SentNotice(thumbnail: picture, title: "Dark mode", routed: true, wrongRoute: true)),
             ("sent-new-routed-wrong-key", SentNotice(thumbnail: picture, title: "Home", routed: true, newChat: true,
-                                                     wrongKeys: KeyBinding.wrongRoute.label)),
+                                                     wrongRoute: true, wrongKeys: KeyBinding.wrongRoute.label)),
         ]
         func notice(_ n: SentNotice) -> some View {
             SentNoticeView(notice: n, notchWidth: 190, height: 32)

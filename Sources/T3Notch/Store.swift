@@ -577,7 +577,7 @@ final class Store {
                 Self.logScopes("this Mac", base: runtime.httpBase, token: used)
                 await loadEnvironmentId(runtime)
                 // The models a new chat can get from the routing rules, before the first selection.
-                if !Routing.rules.isEmpty, let env = environmentId { _ = providers(of: env) }
+                if let env = environmentId { loadRouteModels(env) }
                 subscribeShell()
                 await refreshLinkedEnvironments()
                 watchLinks()
@@ -679,6 +679,7 @@ final class Store {
             }
             env.onConnected = { [weak self] env in
                 self?.subscribeShell(of: env)
+                self?.loadRouteModels(env.id)
                 Store.logScopes(env.label, base: env.httpBase, token: env.token)
             }
             env.onDisconnected = { [weak self] env in self?.environmentClosed(env) }
@@ -1724,15 +1725,18 @@ final class Store {
                                "threadId": .string(threadId), "requestId": .string(req.id), "answers": .object(answers)])
     }
 
+    // No view reads these: a change wakes nothing.
     /// A fixed line for the agent that goes with the next message's first selection only.
-    var agentNote: String?
+    @ObservationIgnored var agentNote: String?
     /// The model routing chose for a new chat (by its new-chat key), used when it is made.
-    var newChatModels: [String: NewChatModel] = [:]
+    @ObservationIgnored var newChatModels: [String: NewChatModel] = [:]
     /// Each environment's providers from `server.getConfig` (`providers(of:)`).
-    var providerCache: [String: (providers: [JSON], at: Date)] = [:]
+    @ObservationIgnored var providerCache: [String: (providers: [JSON], at: Date)] = [:]
+    /// The models the routing rules name, by environment, with the rules they came from.
+    @ObservationIgnored var ruleModelCache: [String: (rules: String, models: [NewChatModel])] = [:]
 
     /// The id of the last message `send` dispatched to an existing chat.
-    private(set) var lastSentMessageId: String?
+    @ObservationIgnored private(set) var lastSentMessageId: String?
 
     /// A command on the chat `key`, which need not be the island's: `commandId` and
     /// `threadId` are added.

@@ -308,7 +308,8 @@ model which chat a selection belongs to. The default is OpenRouter's Decisions e
   the island, and then an accent arrow beside the chat's name. A click on that arrow or ⌘Z sends it back.
   A selection sent now shows the chat's name in the accent colour in the notch's notice instead.
 - **Wrong chat?** When routing chose the chat of a selection sent now, the notice shows `Wrong? ⌥⇧W`.
-  The shortcut (Settings → Shortcuts) also works after the notice is gone. It opens the chat list on the
+  Click it, or press the shortcut (Settings → Shortcuts), which also works after the notice is gone. The
+  notice stays while the pointer is on it. It opens the chat list on the
   model's second choice. Pick the right chat, and the app takes the note back: it cancels the run when
   the run is still queued. Otherwise it stops the run and tells that chat, in one short line, to ignore
   the note. Then it sends the note to the right chat, unchanged.
@@ -359,7 +360,7 @@ Name the model as T3 shows it, and the effort in the same sentence:
 Start new work chats with Opus 5.5 at high effort. Start new personal chats with Sonnet 5.5 at low effort.
 ```
 
-Routing offers only models that T3 offers now (at most 3), and the card shows the model after the
+Routing offers only models that T3 offers now (at most 3, read when T3 Notch connects), and the card shows the model after the
 project's name. A model T3 no longer offers at the send gives the project's default model. With no model in
 your rules, a new chat gets the project's default model, as before. See what a new chat would get with
 `T3Notch --new-chat-payload "<project>" --model "<model>" --effort <effort>`. In
@@ -442,7 +443,8 @@ t3notch settings reset showIslandKey
 - Output is TOON, or JSON with `--json`. Every level has `--help`.
 
 **Wrong routes.** A note that routing sent to a chat carries a short line for the agent there (not shown to
-the user): T3 Notch's routing chose this chat, and `t3notch route wrong` reports a wrong one. The line goes
+the user): T3 Notch's routing chose this chat, and `t3notch route wrong` (run on the Mac that runs T3 Notch,
+over SSH from another machine) reports a wrong one. The line goes
 only when the model chose the chat, never when the user picked it.
 
 ```sh
@@ -462,8 +464,13 @@ t3notch route suggest-rules                # rule lines from the failures, print
   not answer in 20 s.
 - `suggest-rules` makes its lines on this Mac from the failures with a known right chat. It makes no model
   call and changes nothing: edit the lines, then add them with `t3notch settings set routeRules`.
-- It reads the files of the Mac it runs on. An agent on another Mac (for example over SSH) has no send log
-  there: run the command on the Mac that runs T3 Notch.
+- It reads the files of the Mac it runs on, so run it on the Mac that runs T3 Notch. An agent on another
+  machine runs it there over SSH. `$T3CODE_THREAD_ID` does not cross SSH, so give the chat id, expanded on
+  the agent's side:
+
+  ```sh
+  ssh <the Mac that runs T3 Notch> "~/.local/bin/t3notch route wrong --chat $T3CODE_THREAD_ID"
+  ```
 
 The files, all private, in `~/.local/share/t3-notch/route-eval/`:
 

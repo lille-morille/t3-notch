@@ -1205,6 +1205,7 @@ final class PanelController {
                 self.ui.mode = mode
                 if mode == .expanded { self.ui.peekCompact = false }
             }
+            if mode != .hidden { self.wrongControl.hide() } // the open island has no notice
             self.updateMouse()
         }
         if afterLayout { DispatchQueue.main.async(execute: apply) } else { apply() }
@@ -1770,6 +1771,10 @@ final class PanelController {
     private(set) var lastSend: RouteLearning.Send?
     /// The wrong-route shortcut opened the chat list: a pick sends the note there.
     private var wrongRoutePending: (send: RouteLearning.Send, failure: URL?)?
+    private let wrongControl = WrongRouteControl()
+    var wrongControlForCheck: WrongRouteControl { wrongControl }
+    var pickerOpenForCheck: Bool { ui.pickerOpen }
+    var notchRectForCheck: NSRect { geometry.notchRect }
     /// ⏎ was pressed and routing decides where the selection lands; the landing waits for it.
     private var landingRoute: Task<Void, Never>?
     /// Routing moved the selection away from this chat (the last opened one).
@@ -1808,11 +1813,11 @@ final class PanelController {
 
     /// A selection was sent while the island was closed: the closed notch widens for about
     /// 2 s with its picture and the chat's name, in the accent colour when routing chose it.
-    func showSent(_ image: NSImage, to key: String, routed: Bool) {
+    func showSent(_ image: NSImage, to key: String, routed: Bool, wrongRoute: Bool? = nil) {
         guard ui.mode == .hidden else { return } // opened meanwhile: the island shows the chat
         let notice = SentNotice(thumbnail: image, title: store.title(of: key) ?? "Chat", routed: routed,
-                                newChat: Store.isNewChat(key),
-                                wrongKeys: lastSend?.routed == true ? Settings.wrongRouteKey?.label : nil)
+                                newChat: Store.isNewChat(key), wrongRoute: wrongRoute ?? (lastSend?.routed == true),
+                                wrongKeys: Settings.wrongRouteKey?.label)
         // The closed island has no canvas on screen: show it, without taking clicks. The
         // notice comes after a layout pass, so it grows out of the notch.
         orderOutTask?.cancel()
@@ -1822,10 +1827,16 @@ final class PanelController {
         DispatchQueue.main.async { [weak self] in
             guard let self, self.ui.mode == .hidden else { return }
             self.ui.sentNotice = notice // OverlayView animates it in
+            if notice.wrongRoute { self.showWrongControl() }
         }
         Task { [weak self] in
             try? await Task.sleep(for: .seconds(2))
-            guard let self, self.ui.sentNotice == notice else { return }
+            // While the pointer is on "Wrong?", the notice stays.
+            while let self, self.wrongControl.hovering, self.ui.sentNotice?.id == notice.id {
+                try? await Task.sleep(for: .milliseconds(300))
+            }
+            guard let self, self.ui.sentNotice?.id == notice.id else { return }
+            self.wrongControl.hide()
             self.ui.sentNotice = nil
             // Once it has shrunk back into the notch, the canvas goes, as after a collapse.
             self.orderOutTask?.cancel()
@@ -1835,6 +1846,18 @@ final class PanelController {
                 self.panel.orderOut(nil)
             }
         }
+    }
+
+    /// The sent notice's "Wrong?" control: a click marks the send as the wrong chat.
+    private func showWrongControl() {
+        wrongControl.onHover = { [weak self] on in self?.ui.sentNotice?.hover = on }
+        wrongControl.onClick = { [weak self] in
+            guard let self else { return }
+            self.wrongControl.hide()
+            self.ui.sentNotice = nil
+            self.markWrongRoute()
+        }
+        wrongControl.show(over: WrongRouteControl.rect(notch: geometry.notchRect))
     }
 
     /// Routing chose the chat (not the user): the title shows the accent arrow for about 2 s.

@@ -112,7 +112,9 @@ dev copy (`pkill -f "/T3 Notch Dev.app/Contents/MacOS/"`) and start the release
   [--select-route-delay s]` runs select mode on fake chats with a forced answer after the click.
   `--sent-notice [routed]` shows the closed notch's notice of a sent selection on fake chats. It starts
   the app: on fry use `--render-card`, which draws the notices too (`sent-routed-wrong-key` has the
-  wrong-route hint).
+  wrong-route control, `sent-routed-wrong-hover` with the pointer on it). The panel lets the pointer
+  through while closed, so `WrongRouteControl` puts a small clear window with a tracking area over the
+  control only while the notice shows; it takes the click and keeps the notice while hovered.
 - A selection sent now (`.send` with `now`) with the island closed keeps it closed: `land` flies the
   picture to the notice's place left of the notch, and `showSent` shows `SentNoticeView` (in
   `OverlayView.swift`) only after `Store.send` returned true. A failed send goes to `keep`, which opens the
@@ -311,7 +313,8 @@ fixed "new chat when unsure" fallback sent ambiguous chat cases and every work c
 Rules can name a model and effort for new chats (`Store.ruleModels`): a model counts when its name, short
 name, slug or one of T3's aliases is a whole word in the rules, and an effort when the same sentence says
 `<effort> effort` or `effort <effort>`. Only models from `server.getConfig` (`Store.providers(of:)`,
-cached 5 minutes, loaded at connect when there are rules) that are ready and not legacy, at most 3. Each
+cached 5 minutes, loaded when each environment connects; `loadRouteModels` matches the rules off the main
+thread into `ruleModelCache`) that are ready and not legacy, at most 3. Each
 named project then also gets one option per model, keyed `new:<env>/<projectId>~<n>`, with `| model:
 <label>` on its line, and the base option says `| the project's default model`; the instruction gets
 `Routing.modelsNote`. `RouteAnswer.foldingModels` adds the scores of one project's options into one place

@@ -137,24 +137,35 @@ extension Store {
             return (Self.newChatKey(project: key), title)
         }, rules: rules, models: { key in
             guard let env = self.newChatProject(key)?["environmentId"].string else { return [] }
-            return Self.ruleModels(self.providers(of: env), rules: rules)
+            let providers = self.providers(of: env)
+            if let kept = self.ruleModelCache[env], kept.rules == rules { return kept.models }
+            return Self.ruleModels(providers, rules: rules)
         })
     }
 
     /// The providers `server.getConfig` gave for an environment, kept 5 minutes. A stale or
     /// missing list is asked for again (a failed ask after 30 s); until it comes, new chats get
-    /// no model options.
+    /// no model options. Each environment's list is first asked for when it connects
+    /// (`loadRouteModels`), so the first selection has it.
     func providers(of env: String) -> [JSON] {
         let hit = providerCache[env]
-        let stale = hit.map { Date().timeIntervalSince($0.at) > 300 } ?? true
-        if stale, let rpc = rpc(for: env) {
-            providerCache[env] = (hit?.providers ?? [], Date().addingTimeInterval(-270))
-            Task { [weak self] in
-                guard let config = try? await rpc.call("server.getConfig", [:]) else { return }
-                self?.providerCache[env] = (config["providers"].array ?? [], Date())
-            }
-        }
+        if hit.map({ Date().timeIntervalSince($0.at) > 300 }) ?? true { loadRouteModels(env) }
         return hit?.providers ?? []
+    }
+
+    /// Asks the environment for its models, and matches them to the routing rules off the main
+    /// thread (`ruleModelCache`).
+    func loadRouteModels(_ env: String) {
+        guard let rpc = rpc(for: env) else { return }
+        providerCache[env] = (providerCache[env]?.providers ?? [], Date().addingTimeInterval(-270))
+        let rules = Routing.rules
+        Task { [weak self] in
+            guard let config = try? await rpc.call("server.getConfig", [:]) else { return }
+            let providers = config["providers"].array ?? []
+            let models = await Task.detached(priority: .utility) { Store.ruleModels(providers, rules: rules) }.value
+            self?.providerCache[env] = (providers, Date())
+            self?.ruleModelCache[env] = (rules, models)
+        }
     }
 
     /// The models the rules name, from the providers `server.getConfig` gave. A model counts

@@ -1230,10 +1230,14 @@ struct SentNotice: Equatable {
     var routed: Bool
     /// It went to a new chat: the project's name, with a plus in place of the arrow.
     var newChat = false
-    /// The wrong-route shortcut's keys, shown quietly when routing chose the chat.
+    /// Routing chose the chat: a quiet "Wrong?" control (`WrongRouteControl`), with the
+    /// wrong-route shortcut's keys when one is set.
+    var wrongRoute = false
     var wrongKeys: String?
+    /// The pointer is on the "Wrong?" control.
+    var hover = false
 
-    static func == (a: SentNotice, b: SentNotice) -> Bool { a.id == b.id }
+    static func == (a: SentNotice, b: SentNotice) -> Bool { a.id == b.id && a.hover == b.hover }
 }
 
 /// The closed notch, widened: the selection's picture left of the notch, the arrow and the
@@ -1261,12 +1265,13 @@ struct SentNoticeView: View {
                 .padding(.leading, Self.thumbInset)
                 .frame(width: Self.wing, alignment: .leading)
                 .overlay(alignment: .trailing) {
-                    // The wrong-route shortcut, in the free part of the wing: in the layout from the
-                    // start, so nothing moves.
-                    if let keys = notice.wrongKeys {
-                        Text("Wrong? \(keys)").font(.system(size: 9, weight: .medium))
-                            .foregroundStyle(.white.opacity(0.4)).lineLimit(1).fixedSize()
+                    // The wrong-route control, in the free part of the wing: in the layout from the
+                    // start, so nothing moves. `WrongRouteControl` takes its click.
+                    if notice.wrongRoute {
+                        Text(notice.wrongKeys.map { "Wrong? \($0)" } ?? "Wrong?").font(.system(size: 9, weight: .medium))
+                            .foregroundStyle(.white.opacity(notice.hover ? 0.85 : 0.4)).lineLimit(1).fixedSize()
                             .padding(.trailing, 8)
+                            .animation(Motion.snappy, value: notice.hover)
                     }
                 }
             Color.clear.frame(width: notchWidth)

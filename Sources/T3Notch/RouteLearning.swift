@@ -36,7 +36,9 @@ enum RouteLearning {
 
     /// The line the agent gets with a note the model routed (`Store.agentNote`).
     static let agentNote = "T3 Notch's automatic routing chose this chat for the selection. If the user says it is the "
-        + "wrong chat, run `t3notch route wrong` on the Mac that runs T3 Notch (see `t3notch route --help`)."
+        + "wrong chat, run `t3notch route wrong` on the Mac that runs T3 Notch (see `t3notch route --help`). "
+        + "From another machine, run it there over SSH with your chat id: "
+        + "`ssh <the Mac that runs T3 Notch> \"~/.local/bin/t3notch route wrong --chat $T3CODE_THREAD_ID\"`."
 
     /// `--select-dry` and checks: nothing is kept.
     nonisolated(unsafe) static var dry = false
