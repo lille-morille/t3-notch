@@ -10,6 +10,8 @@ final class OverlayUIState {
     var pickerOpen = false
     /// The ⌘K list's search, highlight and pointer.
     let picker = PickerState()
+    /// The list for `@`, `$` and `/` in the message field.
+    let composer = ComposerMenu()
     /// Where the caret is in the draft's text (UTF-16), so T3's field can show it there too.
     @ObservationIgnored var draftCaret: Int?
     var hovering = false
@@ -221,6 +223,10 @@ struct OverlayView: View {
     @Namespace private var glass
     /// The pointer is on the chat's title, which opens the list of chats.
     @State private var titleHovered = false
+    /// The open island's body, in the window, so the composer's list can sit at the caret.
+    @State private var bodyFrame: CGRect = .zero
+    /// The message field's glass, in the window: the list sits above it.
+    @State private var fieldFrame: CGRect = .zero
     /// The clip thumbnail under the pointer, which shows a preview and a remove mark.
 
     private var shown: Bool { ui.mode != .hidden }
@@ -342,6 +348,9 @@ struct OverlayView: View {
                     }
                     // Open, the island keeps one size: a new step or a longer reply moves nothing.
                     .frame(height: ui.mode == .expanded ? bodyHeight : nil, alignment: .top)
+                    // The composer's list floats over the reply, so nothing else moves.
+                    .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) { bodyFrame = $0 }
+                    .overlay(alignment: .topLeading) { composerMenu }
                 }
                 if case .failed(let message) = ui.updater?.state {
                     Text(message).font(.caption).foregroundStyle(.red.opacity(0.9)).lineLimit(3)
@@ -763,7 +772,8 @@ struct OverlayView: View {
             }
             DraftField(ui: ui, draft: ui.draft, clips: ui.clips,
                           labels: ui.clips.map { $0.comment.isEmpty ? $0.label : $0.comment },
-                          editing: ui.editingClip, landing: ui.landing, onSubmit: { ui.onSend?() })
+                          editing: ui.editingClip, landing: ui.landing, vocabulary: ui.composer.vocabulary,
+                          onSubmit: { ui.onSend?() })
             .overlay(alignment: .topLeading) {
                 if ui.draft.isEmpty && ui.clips.isEmpty {
                     Text("Message").font(.system(size: 14)).foregroundStyle(.tertiary).allowsHitTesting(false)
@@ -773,6 +783,7 @@ struct OverlayView: View {
             .padding(.horizontal, 14).padding(.vertical, 10)
             .glassEffect(typing ? .regular.interactive() : .identity, in: .rect(cornerRadius: 16))
             .glassEffectID("field", in: glass) // morphs into the ⌘K search field
+            .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) { fieldFrame = $0 }
             .frame(height: typing ? nil : 0, alignment: .top)
             .clipped()
             .opacity(typing ? 1 : 0)
@@ -785,6 +796,25 @@ struct OverlayView: View {
                 ui.onTypingChange?(now)
             }
             .animation(Motion.open, value: typing)
+    }
+
+    /// The composer's list, above the message field, its left edge at the start of the word
+    /// it is for (kept inside the island). The gap is the glass container's spacing, so the
+    /// list's glass and the field's do not run together.
+    private var composerMenu: some View {
+        let open = ui.composer.isOpen && ui.mode == .expanded && !ui.pickerOpen
+        let anchor = ui.composer.anchor ?? .zero
+        let x = min(max(anchor.minX - bodyFrame.minX - 9, 0), max(bodyFrame.width - ComposerMenuView.width, 0))
+        let bottom = fieldFrame.minY - bodyFrame.minY - 14
+        return ZStack(alignment: .bottomLeading) {
+            if open {
+                ComposerMenuView(menu: ui.composer)
+                    .transition(.blurReplace.combined(with: .scale(0.97, anchor: .bottomLeading)))
+            }
+        }
+        .alignmentGuide(.top) { d in d.height - bottom }
+        .alignmentGuide(.leading) { _ in -x }
+        .animation(Motion.snappy, value: open)
     }
 
     private var picker: some View {

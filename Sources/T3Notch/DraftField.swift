@@ -6,6 +6,11 @@ import SwiftUI
 ///
 /// The model stays plain: `ui.draft` is the text without chips, and each clip in `ui.clips`
 /// has its `offset` in that text. So the draft still goes to T3's field as it is.
+///
+/// A reference (`@` a file, chat, machine or model, `$` a skill) is T3's own text in the
+/// draft, such as `[Store.swift](Sources/Store.swift)`. The field shows that text as one
+/// chip (`ReferenceAttachment`), which ⌫ removes whole. So the draft, the saved draft, T3's
+/// field and the sent message all carry T3's format.
 struct DraftField: NSViewRepresentable {
     let ui: OverlayUIState
     // Read in the parent's body, so a change brings an update here.
@@ -14,6 +19,8 @@ struct DraftField: NSViewRepresentable {
     let labels: [String]
     let editing: UUID?
     let landing: Bool
+    /// The names of the destination chat's skills and models, for their chips.
+    let vocabulary: ComposerSyntax.Vocabulary
     let onSubmit: () -> Void
 
     static let font = NSFont.systemFont(ofSize: 14)
@@ -68,6 +75,10 @@ struct DraftField: NSViewRepresentable {
             guard ui.hoveredClip != id else { return }
             withAnimation(Motion.snappy) { ui.hoveredClip = id }
         }
+        // A pick in the composer's list takes the place of the word typed for it.
+        ui.composer.replace = { [weak coordinator = context.coordinator] range, insert in
+            coordinator?.replace(range, with: insert)
+        }
         return scroll
     }
 
@@ -99,20 +110,52 @@ struct DraftField: NSViewRepresentable {
 
         // MARK: The model changed
 
-        /// What the field has now: the text without chips, and each chip's place in it.
-        private func fieldState() -> (plain: String, chips: [(id: UUID, offset: Int, label: String, editing: Bool)]) {
-            guard let storage = text?.textStorage else { return ("", []) }
+        /// What the field has now: the text without chips, each chip's place in it, and each
+        /// reference's place and text.
+        private func fieldState() -> (plain: String, chips: [(id: UUID, offset: Int, label: String, editing: Bool)],
+                                      references: [Reference]) {
+            guard let storage = text?.textStorage else { return ("", [], []) }
             let plain = NSMutableString()
             var chips: [(UUID, Int, String, Bool)] = []
+            var references: [Reference] = []
             let whole = storage.string as NSString
             storage.enumerateAttribute(.attachment, in: NSRange(location: 0, length: storage.length)) { value, range, _ in
                 if let chip = value as? ChipAttachment {
                     chips.append((chip.clipID, plain.length, chip.label, chip.editing))
+                } else if let reference = value as? ReferenceAttachment {
+                    // One attachment for each character of the range; normally one.
+                    for _ in 0..<range.length {
+                        references.append(Reference(offset: plain.length, source: reference.source, label: reference.label))
+                        plain.append(reference.source)
+                    }
                 } else {
                     plain.append(whole.substring(with: range).replacingOccurrences(of: "\u{FFFC}", with: ""))
                 }
             }
-            return (plain as String, chips)
+            return (plain as String, chips, references)
+        }
+
+        struct Reference: Equatable {
+            var offset: Int
+            var source: String
+            var label: String
+        }
+
+        /// The references the draft's text holds, as the field must show them. A chip the
+        /// field has already stays a chip when the space after it goes.
+        private func references(in draft: String, keeping now: [Reference]) -> [ComposerSyntax.Token] {
+            let strict = ComposerSyntax.tokens(in: draft, vocabulary: parent.vocabulary)
+            guard !now.isEmpty else { return strict }
+            let s = draft as NSString
+            let kept = Set(now.map { "\($0.offset)\u{1F}\($0.source)" })
+            let loose = ComposerSyntax.tokens(in: draft, vocabulary: parent.vocabulary, loose: true).filter {
+                kept.contains("\($0.range.location)\u{1F}\(s.substring(with: $0.range))")
+            }
+            var all = strict
+            for token in loose where !strict.contains(where: { NSIntersectionRange($0.range, token.range).length > 0 }) {
+                all.append(token)
+            }
+            return all.sorted { $0.range.location < $1.range.location }
         }
 
         func modelChanged() {
@@ -122,7 +165,11 @@ struct DraftField: NSViewRepresentable {
             let now = fieldState()
             var clips = ui.clips
             let labels = clips.map { $0.comment.isEmpty ? $0.label : $0.comment }
+            let tokens = references(in: ui.draft, keeping: now.references)
+            let draftString = ui.draft as NSString
+            let wanted = tokens.map { Reference(offset: $0.range.location, source: draftString.substring(with: $0.range), label: $0.label) }
             let same = now.plain == ui.draft
+                && now.references == wanted
                 && now.chips.map(\.id) == clips.map(\.id)
                 && zip(now.chips, clips).allSatisfy { $0.offset == $1.offset }
                 && now.chips.map(\.label) == labels
@@ -132,6 +179,7 @@ struct DraftField: NSViewRepresentable {
                 // so what you can undo is too.
                 let looksOnly = now.plain == ui.draft && now.chips.map(\.id) == clips.map(\.id)
                     && zip(now.chips, clips).allSatisfy { $0.offset == $1.offset }
+                    && now.references.map(\.offset) == wanted.map(\.offset) && now.references.map(\.source) == wanted.map(\.source)
                 let old = now.plain as NSString, new = ui.draft as NSString
                 // The text changed from outside (T3's field, a message that came back): a chip
                 // before the change stays, a chip after it moves with the text.
@@ -163,19 +211,20 @@ struct DraftField: NSViewRepresentable {
                 var at = 0, caretAfter: Int?
                 for clip in order {
                     let offset = clip.offset!
-                    built.append(NSAttributedString(string: new.substring(with: NSRange(location: at, length: offset - at)), attributes: DraftField.attributes))
+                    appendText(NSRange(location: at, length: offset - at), of: new, tokens: tokens, to: built)
                     built.append(chip(for: clip, editing: ui.editingClip == clip.id))
                     if clip.id == landed { caretAfter = built.length }
                     at = offset
                 }
-                built.append(NSAttributedString(string: new.substring(from: at), attributes: DraftField.attributes))
-                let keep = old == new && landed == nil ? text.selectedRange() : nil
+                appendText(NSRange(location: at, length: new.length - at), of: new, tokens: tokens, to: built)
+                // The caret keeps its place in the text, whether the words beside it became chips or not.
+                let keep = old == new && landed == nil ? plainOffset(of: text.selectedRange().location) : nil
                 applying = true
                 storage.setAttributedString(built)
                 text.typingAttributes = DraftField.attributes
                 if !looksOnly { text.undoManager?.removeAllActions() }
                 let end = NSRange(location: caretAfter ?? built.length, length: 0)
-                text.setSelectedRange(keep.map { NSRange(location: min($0.location, built.length), length: 0) } ?? end)
+                text.setSelectedRange(keep.map { NSRange(location: min(storageLocation(ofPlain: $0), built.length), length: 0) } ?? end)
                 applying = false
                 text.scrollRangeToVisible(text.selectedRange())
                 text.enclosingScrollView?.invalidateIntrinsicContentSize()
@@ -198,13 +247,111 @@ struct DraftField: NSViewRepresentable {
         }
 
         /// A place in the field's text, chips included, as a place in the text without them.
+        /// A reference counts as its text.
         private func plainOffset(of location: Int) -> Int {
             guard let storage = text?.textStorage else { return 0 }
-            var chips = 0
+            var plain = 0
             storage.enumerateAttribute(.attachment, in: NSRange(location: 0, length: min(location, storage.length))) { value, range, _ in
-                if value != nil { chips += range.length }
+                if let reference = value as? ReferenceAttachment {
+                    plain += (reference.source as NSString).length * range.length
+                } else if value == nil {
+                    plain += range.length
+                }
             }
-            return max(min(location, storage.length) - chips, 0)
+            return plain
+        }
+
+        /// The other way: a place in the draft's text as a place in the field. A place inside
+        /// a reference's text is the place after its chip.
+        func storageLocation(ofPlain target: Int) -> Int {
+            guard let storage = text?.textStorage else { return 0 }
+            var plain = 0, result = storage.length
+            storage.enumerateAttribute(.attachment, in: NSRange(location: 0, length: storage.length)) { value, range, stop in
+                if value is ChipAttachment { return }
+                if let reference = value as? ReferenceAttachment {
+                    let each = (reference.source as NSString).length
+                    for i in 0..<range.length {
+                        if plain >= target { result = range.location + i; stop.pointee = true; return }
+                        plain += each
+                    }
+                } else if target - plain < range.length {
+                    result = range.location + max(target - plain, 0); stop.pointee = true; return
+                } else {
+                    plain += range.length
+                }
+            }
+            return result
+        }
+
+        /// A piece of the draft's text, with its references as chips. A reference that is
+        /// cut by the piece's ends (a selection chip inside it) stays text.
+        private func appendText(_ range: NSRange, of text: NSString, tokens: [ComposerSyntax.Token], to built: NSMutableAttributedString) {
+            var at = range.location
+            for token in tokens where token.range.location >= at && NSMaxRange(token.range) <= NSMaxRange(range) {
+                built.append(NSAttributedString(string: text.substring(with: NSRange(location: at, length: token.range.location - at)),
+                                                attributes: DraftField.attributes))
+                built.append(reference(token, source: text.substring(with: token.range)))
+                at = NSMaxRange(token.range)
+            }
+            built.append(NSAttributedString(string: text.substring(with: NSRange(location: at, length: NSMaxRange(range) - at)),
+                                            attributes: DraftField.attributes))
+        }
+
+        private func reference(_ token: ComposerSyntax.Token, source: String) -> NSAttributedString {
+            let symbol: String
+            switch token.kind {
+            case .file(let path):
+                let folder = parent.vocabulary.folders.contains(path) || path.hasPrefix("/")
+                    || ((path as NSString).pathExtension.isEmpty && !ComposerSyntax.extensionless.contains((path as NSString).lastPathComponent))
+                symbol = folder ? "folder" : "doc"
+            case .context(let kind, _): symbol = kind == "environment" ? "server.rack" : kind == "thread" ? "bubble.left" : "link"
+            case .skill: symbol = "sparkle"
+            case .model: symbol = "cpu"
+            }
+            let s = NSMutableAttributedString(attachment: ReferenceAttachment(source: source, label: token.label, symbol: symbol))
+            s.addAttributes(DraftField.attributes, range: NSRange(location: 0, length: s.length))
+            return s
+        }
+
+        /// A pick from the composer's list replaces the typed word (a range of the draft's
+        /// text). As in T3, a space already after the word is taken in, so none doubles. The
+        /// change goes through the text system, so ⌘Z takes it back.
+        func replace(_ range: NSRange, with insert: String) {
+            guard let text, let storage = text.textStorage else { return }
+            let start = storageLocation(ofPlain: range.location)
+            var end = max(storageLocation(ofPlain: NSMaxRange(range)), start)
+            if insert.hasSuffix(" "), end < storage.length, (storage.string as NSString).character(at: end) == 0x20 { end += 1 }
+            let insertString = insert as NSString
+            let tokens = ComposerSyntax.tokens(in: insert, vocabulary: parent.vocabulary)
+            let built = NSMutableAttributedString()
+            appendText(NSRange(location: 0, length: insertString.length), of: insertString, tokens: tokens, to: built)
+            let target = NSRange(location: start, length: end - start)
+            guard text.shouldChangeText(in: target, replacementString: built.string) else { return }
+            storage.replaceCharacters(in: target, with: built)
+            text.setSelectedRange(NSRange(location: start + built.length, length: 0))
+            text.didChangeText()
+            text.typingAttributes = DraftField.attributes
+            text.scrollRangeToVisible(text.selectedRange())
+        }
+
+        /// Tells the composer's list what word is before the caret, and where it starts.
+        private func reportTrigger() {
+            guard let text else { return }
+            let menu = parent.ui.composer
+            let selection = text.selectedRange()
+            guard selection.length == 0, text.window?.firstResponder === text, !text.hasMarkedText() else {
+                menu.update(trigger: nil, anchor: nil); return
+            }
+            let state = fieldState()
+            let plain = state.plain
+            var trigger = ComposerSyntax.trigger(in: plain, caret: plainOffset(of: selection.location))
+            // T3 offers an agent's commands at the start of the message only.
+            if let t = trigger, t.kind == .slash, !ComposerSyntax.atPromptStart(plain, t.range) { trigger = nil }
+            // A chip's own text is no word to complete.
+            if let t = trigger, state.references.contains(where: {
+                NSIntersectionRange(NSRange(location: $0.offset, length: ($0.source as NSString).length), t.range).length > 0
+            }) { trigger = nil }
+            menu.update(trigger: trigger, anchor: trigger.flatMap { windowRect(at: storageLocation(ofPlain: $0.range.location)) })
         }
 
         private func chip(for clip: Clip, editing: Bool) -> NSAttributedString {
@@ -214,6 +361,30 @@ struct DraftField: NSViewRepresentable {
             let s = NSMutableAttributedString(attachment: chip)
             s.addAttributes(DraftField.attributes, range: NSRange(location: 0, length: s.length))
             return s
+        }
+
+        /// The line box at a place in the field, in the window, top-left origin.
+        private func windowRect(at location: Int) -> CGRect? {
+            guard let text, let layout = text.layoutManager, let container = text.textContainer,
+                  let content = text.window?.contentView else { return nil }
+            layout.ensureLayout(for: container)
+            let length = text.textStorage?.length ?? 0
+            var rect: NSRect
+            if layout.numberOfGlyphs == 0 {
+                rect = NSRect(x: 0, y: 0, width: 0, height: DraftField.lineHeight)
+            } else if location >= length {
+                let last = layout.boundingRect(forGlyphRange: NSRange(location: layout.numberOfGlyphs - 1, length: 1), in: container)
+                rect = layout.extraLineFragmentRect.height > 0
+                    ? NSRect(x: 0, y: layout.extraLineFragmentRect.minY, width: 0, height: last.height)
+                    : NSRect(x: last.maxX, y: last.minY, width: 0, height: last.height)
+            } else {
+                let glyph = layout.glyphIndexForCharacter(at: location)
+                rect = layout.boundingRect(forGlyphRange: NSRange(location: glyph, length: 1), in: container)
+            }
+            rect.origin.x += text.textContainerOrigin.x
+            rect.origin.y += text.textContainerOrigin.y
+            let inWindow = text.convert(rect, to: nil)
+            return CGRect(x: inWindow.minX, y: content.bounds.height - inWindow.maxY, width: inWindow.width, height: inWindow.height)
         }
 
         /// Where a selection that is flying in will sit: at the caret. In the window, top-left origin.
@@ -246,6 +417,7 @@ struct DraftField: NSViewRepresentable {
         func textViewDidChangeSelection(_ notification: Notification) {
             guard !applying, let text else { return }
             parent.ui.draftCaret = plainOffset(of: text.selectedRange().location)
+            reportTrigger()
         }
 
         func textDidChange(_ notification: Notification) {
@@ -254,7 +426,7 @@ struct DraftField: NSViewRepresentable {
             var stray: [NSRange] = []
             let whole = storage.string as NSString
             storage.enumerateAttribute(.attachment, in: NSRange(location: 0, length: storage.length)) { value, range, _ in
-                guard !(value is ChipAttachment) else { return }
+                guard !(value is ChipAttachment), !(value is ReferenceAttachment) else { return }
                 var search = range
                 while search.length > 0 {
                     let found = whole.range(of: "\u{FFFC}", options: [], range: search)
@@ -283,6 +455,11 @@ struct DraftField: NSViewRepresentable {
             }
             applying = false
             text.enclosingScrollView?.invalidateIntrinsicContentSize()
+            reportTrigger()
+        }
+
+        func textDidEndEditing(_ notification: Notification) {
+            parent.ui.composer.update(trigger: nil, anchor: nil)
         }
 
         func textView(_ textView: NSTextView, shouldChangeTextIn range: NSRange, replacementString: String?) -> Bool {
@@ -311,6 +488,23 @@ final class DraftTextView: NSTextView {
     var onPictures: (([Clip]) -> Void)?
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    /// A copied reference is its text, as T3 writes it; a selection chip is left out.
+    override func writeSelection(to pboard: NSPasteboard, types: [NSPasteboard.PasteboardType]) -> Bool {
+        guard let storage = textStorage, selectedRange().length > 0 else { return super.writeSelection(to: pboard, types: types) }
+        let range = selectedRange()
+        let whole = storage.string as NSString
+        var out = ""
+        storage.enumerateAttribute(.attachment, in: range) { value, sub, _ in
+            if let reference = value as? ReferenceAttachment {
+                out += String(repeating: reference.source, count: sub.length)
+            } else if value == nil {
+                out += whole.substring(with: sub)
+            }
+        }
+        pboard.clearContents()
+        return pboard.setString(out, forType: .string)
+    }
 
     /// The pictures on a pasteboard: copied image data (a screenshot), or image files.
     private static func pictures(on pasteboard: NSPasteboard) -> [Clip] {
@@ -439,6 +633,47 @@ final class ChipAttachment: NSTextAttachment {
         }
         // Sits on the text line: a little under the baseline, as tall as the line allows.
         bounds = NSRect(x: 0, y: -5, width: size.width, height: size.height)
+    }
+
+    required init?(coder: NSCoder) { fatalError("not coded") }
+}
+
+/// A reference in the message text: a file, a chat, a machine, a skill or a model. It stands
+/// for its T3 text (`source`) and shows a symbol and a name in the one accent colour.
+final class ReferenceAttachment: NSTextAttachment {
+    let source: String
+    let label: String
+
+    @MainActor init(source: String, label: String, symbol: String) {
+        self.source = source
+        self.label = label
+        super.init(data: nil, ofType: nil)
+        let accent = NSColor(calibratedRed: 0.47, green: 0.71, blue: 1, alpha: 1)
+        let text = NSAttributedString(string: label, attributes: [.font: NSFont.systemFont(ofSize: 13), .foregroundColor: accent])
+        let config = NSImage.SymbolConfiguration(pointSize: 10, weight: .medium)
+            .applying(.init(paletteColors: [accent.withAlphaComponent(0.85)]))
+        let glyph = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?.withSymbolConfiguration(config)
+        let pad: CGFloat = 5, gap: CGFloat = 4, side: CGFloat = 1
+        let glyphWidth = glyph.map { ceil($0.size.width) } ?? 0
+        let textWidth = min(ceil(text.size().width), 220)
+        // As tall as the text line, so a reference never makes its line taller.
+        let height = DraftField.lineHeight
+        let size = NSSize(width: side + pad + glyphWidth + gap + textWidth + pad + side, height: height)
+        image = NSImage(size: size, flipped: false) { rect in
+            let body = rect.insetBy(dx: side, dy: 0)
+            // A faint ground of the accent, so the reference reads as one thing that ⌫ removes whole.
+            accent.withAlphaComponent(0.12).setFill()
+            NSBezierPath(roundedRect: body, xRadius: 5, yRadius: 5).fill()
+            if let glyph {
+                glyph.draw(in: NSRect(x: body.minX + pad, y: body.midY - glyph.size.height / 2,
+                                      width: glyph.size.width, height: glyph.size.height))
+            }
+            let line = text.size().height
+            text.draw(with: NSRect(x: body.minX + pad + glyphWidth + gap, y: body.midY - line / 2, width: textWidth, height: line),
+                      options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
+            return true
+        }
+        bounds = NSRect(x: 0, y: DraftField.font.descender, width: size.width, height: size.height)
     }
 
     required init?(coder: NSCoder) { fatalError("not coded") }

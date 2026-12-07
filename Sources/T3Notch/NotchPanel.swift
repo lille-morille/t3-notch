@@ -120,11 +120,19 @@ final class PanelController {
     var onboardingHidOnce = false
     /// How many successes the tour has had; each plays the next note up.
     var onboardingNote = 0
+    /// The rows of the composer's list, for the chat the message goes to.
+    let composerCandidates: ComposerCandidates
 
     init(store: Store) {
         self.store = store
         self.geometry = NotchGeometry.forScreen(NotchGeometry.screenUnderMouse())
         self.ui = OverlayUIState()
+        self.composerCandidates = ComposerCandidates(store: store)
+        ui.composer.onQuery = { [weak self] word in
+            guard let self else { return }
+            self.composerCandidates.search(word, menu: self.ui.composer, key: self.store.targetThreadId)
+        }
+        composerCandidates.onVocabulary = { [weak self] in self?.refreshComposerVocabulary() }
         ui.onClose = { [weak self] in self?.hide() }
         ui.onOpenInT3 = { [weak self] in self?.openInT3() }
         ui.onOpenSettings = { [weak self] in self?.onOpenSettings?() }
@@ -245,6 +253,7 @@ final class PanelController {
     /// Another chat is the focused one. What you wrote stays with the chat you wrote it for,
     /// and the island shows what waits for the new chat.
     private func targetChanged(to key: String?) {
+        composerTargetChanged()
         guard let key, key != draftOwner else { return }
         var next = shelf.take(key) ?? ChatDraft()
         if let old = draftOwner {
@@ -815,6 +824,7 @@ final class PanelController {
 
     func expand() {
         peekHideTask?.cancel()
+        composerTargetChanged()
         ui.sendFailed = false
         // A chat opened in T3 while the island held work for another chat.
         store.focusLastOpened()
@@ -918,6 +928,7 @@ final class PanelController {
     /// anyway (opening the thread in T3), so the two activations don't fight.
     func hide(returnFocus shouldReturn: Bool = true) {
         peekHideTask?.cancel()
+        ui.composer.close()
         stopDraftSync()
         onboardingSelectHidden(selecting: clipper != nil)
         if shouldReturn { returnFocus() } else { panel.resignKey() }
@@ -1334,6 +1345,7 @@ final class PanelController {
         if handleOnboardingKey(event) { return true }
         // An input method is composing: every key is its own until the text is in.
         if (panel.firstResponder as? NSTextView)?.hasMarkedText() == true { return false }
+        if ui.composer.isOpen, panel.firstResponder is DraftTextView, let used = handleComposerKey(event) { return used }
         if let used = handleCardKey(event) { return used }
         // ⌃N, ⌃P and ⌃K are text keys while there is text to move in.
         if let step = Self.vimStep(event), ui.pickerOpen || (ui.draft.isEmpty && ui.editingClip == nil) {
@@ -1413,6 +1425,34 @@ final class PanelController {
             }
             return false
         }
+    }
+
+    /// The keys of the composer's list while it is open: ↑ ↓ ⌃J ⌃K ⌃N ⌃P move, ⏎ and Tab
+    /// take the row, Esc closes the list and nothing more. Nil for a key that is the field's.
+    private func handleComposerKey(_ event: NSEvent) -> Bool? {
+        let mods = event.modifierFlags.intersection([.command, .shift, .option, .control])
+        if let step = Self.vimStep(event) { ui.composer.picker.move(by: step); return true }
+        guard mods.isEmpty else { return nil }
+        switch event.keyCode {
+        case 125: ui.composer.picker.move(by: 1); return true   // ↓
+        case 126: ui.composer.picker.move(by: -1); return true  // ↑
+        case 36, 76, 48: ui.composer.accept(); return true      // ⏎, keypad ⏎, Tab
+        case 53: ui.composer.dismiss(); return true             // Esc
+        default: return nil
+        }
+    }
+
+    /// The message goes to another chat (or the island opens): the list's rows and the chip
+    /// names follow that chat.
+    private func composerTargetChanged() {
+        ui.composer.close()
+        composerCandidates.prepare(for: store.targetThreadId)
+        refreshComposerVocabulary()
+    }
+
+    private func refreshComposerVocabulary() {
+        let vocabulary = composerCandidates.vocabulary(for: store.targetThreadId)
+        if ui.composer.vocabulary != vocabulary { ui.composer.vocabulary = vocabulary }
     }
 
     /// ⌃J / ⌃N move down, ⌃K / ⌃P move up. Returns nil for any other key.
@@ -1908,6 +1948,7 @@ final class PanelController {
     }
 
     func setPicker(_ open: Bool) {
+        if open { ui.composer.close() }
         withAnimation(Motion.content) {
             ui.pickerOpen = open
             // Start on the focused chat, so ⏎ keeps it.

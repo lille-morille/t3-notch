@@ -129,8 +129,9 @@ private struct PickerRows: View {
     }
 }
 
-/// The one highlight that slides to the selected row, and keeps that row in view.
-private struct PickerHighlight: View {
+/// The one highlight that slides to the selected row, and keeps that row in view. The rows
+/// sit in the coordinate space "pickerRows". The composer's list uses it too.
+struct PickerHighlight: View {
     let ui: PickerState
     let proxy: ScrollViewProxy
 
