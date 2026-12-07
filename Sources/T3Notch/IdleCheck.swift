@@ -8,6 +8,7 @@ import Darwin
 ///
 /// - quiet: nothing changes;
 /// - busy: other chats change four times a second, as busy agents in T3 make them do;
+/// - focused: the focused chat's agent works, and its row changes four times a second;
 /// - pointer: the pointer moves 60 times a second away from the notch, as it does while you
 ///   work in other apps. A helper process posts the moves at the pointer's own place, so the
 ///   pointer stays where it is and the posting costs this process nothing.
@@ -83,6 +84,14 @@ enum IdleCheck {
                 try? await Task.sleep(for: .milliseconds(250))
             }
         }
+        // The focused chat's agent works: its row changes, its status stays "running".
+        let focused = await measure(for: length) {
+            for _ in 0..<4 {
+                tick += 1
+                store.demoApply(["kind": "thread.updated", "location": "active", "thread": thread(0, tick: tick, running: true)])
+                try? await Task.sleep(for: .milliseconds(250))
+            }
+        }
         let pointer = await measure(for: length) {
             let helper = Process()
             helper.executableURL = URL(fileURLWithPath: CommandLine.arguments[0]).standardizedFileURL
@@ -100,7 +109,8 @@ enum IdleCheck {
             failures.append("open on hover is on, but no notch has a sensor")
         }
         if panel.mouseMonitorForCheck { failures.append("a global mouse monitor runs while the island is closed") }
-        for (name, m, limit) in [("quiet", quiet, quietLimit), ("busy", busy, busyLimit), ("pointer", pointer, quietLimit)] {
+        for (name, m, limit) in [("quiet", quiet, quietLimit), ("busy", busy, busyLimit), ("focused", focused, busyLimit),
+                                 ("pointer", pointer, quietLimit)] {
             print(String(format: "%@: cpu %.2f%% (%.1f ms/s), wake-ups %.1f/s, island bodies %d, dot bodies %d, pointer events %d",
                          name, m.cpu, m.cpu * 10, m.wakeups, m.island, m.dot, m.mouse))
             if m.cpu > limit { failures.append(String(format: "%@ cpu %.2f%% > %.2f%%", name, m.cpu, limit)) }
@@ -171,7 +181,7 @@ enum IdleCheck {
 
     /// A chat row as T3's shell stream sends it. Its times move with `tick`. Two chats wait for
     /// an approval all the time, so the dot shows a count.
-    private static func thread(_ i: Int, tick: Int) -> JSON {
+    private static func thread(_ i: Int, tick: Int, running: Bool = false) -> JSON {
         let base = Date().addingTimeInterval(Double(-i * 600 + tick))
         let stamp = stamps.string(from: base)
         return .object([
@@ -179,8 +189,8 @@ enum IdleCheck {
             "providerInstanceId": "claudeAgent", "lineage": ["parentThreadId": .null],
             "createdAt": .string(stamp), "updatedAt": .string(stamp), "latestUserMessageAt": .string(stamp),
             "latestRunStartedAt": .string(stamp), "latestRunCompletedAt": tick % 2 == 0 ? .string(stamp) : .null,
-            "status": i == 0 ? "idle" : (tick % 2 == 0 ? "idle" : "running"),
-            "activityRunStatus": i == 0 ? "idle" : (tick % 2 == 0 ? "idle" : "running"),
+            "status": running ? "running" : i == 0 ? "idle" : (tick % 2 == 0 ? "idle" : "running"),
+            "activityRunStatus": running ? "running" : i == 0 ? "idle" : (tick % 2 == 0 ? "idle" : "running"),
             "deletedAt": .null, "archivedAt": .null, "settledAt": i > 40 ? .string(stamp) : .null, "pinnedAt": .null,
             "branch": .null, "opens": ["openedAt": .number(base.timeIntervalSince1970 * 1000)],
             "pendingRuntimeRequest": i == 5 || i == 7

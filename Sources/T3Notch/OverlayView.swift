@@ -90,6 +90,10 @@ final class OverlayUIState {
     var notchScreenFullscreen = false
     /// Select mode runs (the hold, or a selection being made).
     var selecting = false
+    /// The island's window is on screen. Off screen the island holds no content, so a chat's
+    /// changes do not make it draw. The window comes on screen a run loop turn before the
+    /// island opens, so the content is in place, unseen, when the open animation starts.
+    var canvasOnScreen = false
     /// Hidden with ⌥⇧Space (or the menu); remembered across launches.
     var dotHiddenByUser = UserDefaults.standard.bool(forKey: "statusDotHidden") {
         didSet { UserDefaults.standard.set(dotHiddenByUser, forKey: "statusDotHidden") }
@@ -251,7 +255,7 @@ struct OverlayView: View {
     // MARK: Island
 
     private var island: some View {
-        content
+        Group { if ui.canvasOnScreen { content } }
             .frame(width: openWidth, alignment: .leading)
             .fixedSize(horizontal: false, vertical: true)
             // Content arrives after the shape opens and leaves before it closes.
@@ -279,7 +283,7 @@ struct OverlayView: View {
             .modifier(IslandBreath(trigger: ui.onboardingSuccess, big: ui.onboarding == .done))
             // A drawn notch on screens without one fades rather than sitting there black.
             .opacity(shown || noticing || ui.hasRealNotch ? 1 : 0)
-            .animation(Motion.content, value: layoutKey)
+            .animation(Motion.content, value: ui.canvasOnScreen ? layoutKey : [])
             .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) { frame in
                 ui.islandFrame = frame
                 ui.onIslandFrameChange?()

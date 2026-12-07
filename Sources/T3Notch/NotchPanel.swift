@@ -26,6 +26,19 @@ final class NotchPanel: NSPanel {
     var allowsKey = true
     override var canBecomeKey: Bool { allowsKey }
     override var canBecomeMain: Bool { false }
+
+    /// Told when the panel comes on screen or leaves it.
+    var onScreenChange: ((Bool) -> Void)?
+
+    override func orderFrontRegardless() {
+        super.orderFrontRegardless()
+        onScreenChange?(true)
+    }
+
+    override func orderOut(_ sender: Any?) {
+        super.orderOut(sender)
+        onScreenChange?(false)
+    }
 }
 
 /// Geometry of the notch on one screen.
@@ -157,6 +170,10 @@ final class PanelController {
         ui.onIslandFrameChange = { [weak self] in self?.updateMouse() }
         ui.onOnboardingStep = { [weak self] step in self?.go(to: step) }
         ui.onOnboardingPickerClosed = { [weak self] in self?.onboardingPickerClosed() }
+        panel.onScreenChange = { [weak self] on in
+            guard let self, self.ui.canvasOnScreen != on else { return }
+            self.ui.canvasOnScreen = on
+        }
         let host = FirstClickHostingView(rootView: OverlayView(store: store, ui: ui))
         host.sizingOptions = []
         panel.contentView = host
