@@ -115,6 +115,16 @@ dev copy (`pkill -f "/T3 Notch Dev.app/Contents/MacOS/"`) and start the release
   `RouteEval.swift` holds its eval options (`--route-out`, `--route-without`, `--route-instructions`,
   `--route-only`, `--route-signals`). `--route-instructions` replaces the built-in instruction
   (`DecisionClient.builtIn`); the rules still go after it.
+- `Sources/T3Notch/RouteIdleCheck.swift`: `--route-idle-check <chats>` (3000 is a Mac with a linked
+  server) runs 20 selects on that many fake chats, with no T3, window, Keychain key or call that leaves the
+  Mac, while other chats change. It prints the main thread's CPU time per select start, pick and send, and
+  fails when the 90th percentile of any of them is 5 ms or more, when the routing index gives other chats
+  than a pass through every chat, or when the fresh-link signal is wrong. Run it after a change to routing
+  or the store. Its rules: routing reads the per-chat index (`RouteIndex`, kept in `setRow` and `setRows`),
+  never sorts or searches `store.threads` or `sidebarThreads`; the candidate list stays until a chat
+  changes (`RouteSession.chats`); the signals, the searches, the local guess, the call, the routing memory
+  and the files run off the main thread, on the candidate chats only. The main thread gives only the
+  T3 Code window's chat (from the title index) and the servers to search.
 - `Sources/T3Notch/CardCheck.swift`: the comment card's routing states (`CardRoute` in `SelectMode.swift`)
   without a key. `--render-card <dir>` draws every state to PNG files (`card-all.png` holds them all) and
   quits; it needs no screen. `--select --select-dry --select-route routed|suggested

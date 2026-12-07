@@ -69,12 +69,15 @@ extension Store {
     var destinationTitle: String? { destination.flatMap(title(of:)) }
 
     /// The projects a new chat can start in: not T3's scratch place for chats without one.
-    /// The ones with the latest chat activity first.
+    /// The ones with the latest chat activity first, from the routing index (`RouteIndex`).
+    /// Reads the chats (observed).
     var newChatProjects: [JSON] {
-        var latest: [String: Double] = [:]
-        for t in threads.values {
-            let k = Self.projectKey(for: t)
-            latest[k] = max(latest[k] ?? 0, Self.activityMs(t) ?? 0)
+        access(keyPath: \.shellVersion)
+        let latest: [String: Double]
+        if let c = projectActivityCache, c.revision == routeIndex.revision { latest = c.latest }
+        else {
+            latest = routeIndex.projectActivity()
+            projectActivityCache = (routeIndex.revision, latest)
         }
         return projects.values
             .filter { !($0["workspaceRoot"].string ?? "").hasSuffix("/.t3/scratch") && $0["deletedAt"].isNull }
@@ -132,15 +135,30 @@ extension Store {
     func routeNewChats(rules: String) -> [RouteChat] {
         guard !rules.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return [] }
         let projects = newChatProjects
+        if rulesNameCache.rules != rules { rulesNameCache = (rules, [:]) }
+        var names = rulesNameCache.names
+        defer { rulesNameCache.names = names }
         return Self.routeNewChats(projects.compactMap { p in
             guard let key = p["key"].string, let title = p["title"].string else { return nil }
             return (Self.newChatKey(project: key), title)
-        }, rules: rules, models: { key in
+        }, rules: rules, names: { title in
+            if let known = names[title] { return known }
+            let named = Self.rulesName(title, rules: rules)
+            names[title] = named
+            return named
+        }, models: { key in
             guard let env = self.newChatProject(key)?["environmentId"].string else { return [] }
             let providers = self.providers(of: env)
             if let kept = self.ruleModelCache[env], kept.rules == rules { return kept.models }
             return Self.ruleModels(providers, rules: rules)
         })
+    }
+
+    /// The rules name this project title as a whole word. A regular expression each, so the
+    /// store keeps the answers per title until the rules change (`rulesNameCache`).
+    nonisolated static func rulesName(_ title: String, rules: String) -> Bool {
+        !title.isEmpty && rules.range(of: "\\b\(NSRegularExpression.escapedPattern(for: title))\\b",
+                                      options: [.regularExpression, .caseInsensitive]) != nil
     }
 
     /// The providers `server.getConfig` gave for an environment, kept 5 minutes. A stale or
@@ -151,6 +169,12 @@ extension Store {
         let hit = providerCache[env]
         if hit.map({ Date().timeIntervalSince($0.at) > 300 }) ?? true { loadRouteModels(env) }
         return hit?.providers ?? []
+    }
+
+    /// `--route-idle-check`: an environment's models, as if it had sent them.
+    func setRouteModelsForCheck(_ env: String, providers: [JSON], rules: String) {
+        providerCache[env] = (providers, Date())
+        ruleModelCache[env] = (rules, Self.ruleModels(providers, rules: rules))
     }
 
     /// Asks the environment for its models, and matches them to the routing rules off the main
@@ -239,11 +263,9 @@ extension Store {
     /// keyed `<new-chat key>~<n>`, after the one with the project's default model. The answer
     /// folds them back into one place and keeps the model (`RouteAnswer.foldingModels`).
     nonisolated static func routeNewChats(_ projects: [(key: String, title: String)], rules: String,
+                                          names: ((String) -> Bool)? = nil,
                                           models: (String) -> [NewChatModel] = { _ in [] }) -> [RouteChat] {
-        let named = projects.filter { p in
-            !p.title.isEmpty && rules.range(of: "\\b\(NSRegularExpression.escapedPattern(for: p.title))\\b",
-                                            options: [.regularExpression, .caseInsensitive]) != nil
-        }.prefix(maxRouteNewChats)
+        let named = projects.filter { p in names?(p.title) ?? rulesName(p.title, rules: rules) }.prefix(maxRouteNewChats)
         var out = named.map { RouteChat(key: $0.key, title: $0.title, isNew: true) }
         for (n, p) in named.enumerated() {
             for (i, m) in models(p.key).enumerated() where out.count < maxRouteNewOptions {

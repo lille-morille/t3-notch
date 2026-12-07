@@ -88,8 +88,11 @@ enum RouteKey {
 
     nonisolated(unsafe) private static var cached: String??
     private static let lock = NSLock()
+    /// `--route-idle-check`: a key that never leaves the Mac, in place of the Keychain's.
+    nonisolated(unsafe) static var testKey: String?
 
     static func read() -> String? {
+        if let testKey { return testKey }
         lock.lock(); defer { lock.unlock() }
         if let cached { return cached }
         var out: CFTypeRef?
@@ -145,6 +148,9 @@ struct RouteChat: Sendable, Codable {
     /// The chat's last message. Always sent: with it the model tells apart chats with names that
     /// look alike (79 to 102 right of 144 in the eval, scripts/route-eval/README.md).
     var lastMessage: String?
+    /// When the last message was written, for a fresh link to the selected page
+    /// (`RouteSignals.linked`). Not sent.
+    var lastMessageAt: Date?
     /// Facts that tie this chat to the selection (`RouteEvidence`).
     var evidence: [String]?
     /// Not a chat: a new chat in the project `title` names (`Store.newChatKey`). The model
@@ -275,8 +281,10 @@ struct DecisionClient: Sendable {
     var rules = Routing.rules
     /// `low` or `high` asks the provider for a lower or higher image resolution; nil leaves it.
     var detail: String?
-    /// One session for all calls, so a call can reuse the connection of the one before.
-    var session = DecisionClient.session
+    /// One session for all calls, so a call can reuse the connection of the one before. Nil for
+    /// `DecisionClient.session`, which is made at the first call, off the main thread (it takes
+    /// some ms).
+    var session: URLSession?
     /// The built-in instruction; the route check can replace it to compare wordings.
     var builtIn = DecisionClient.instructions
 
@@ -362,7 +370,7 @@ struct DecisionClient: Sendable {
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 5)
         request.httpMethod = "HEAD"
         let metrics = MetricsBox()
-        guard (try? await session.data(for: request, delegate: metrics)) != nil else { return nil }
+        guard (try? await (session ?? Self.session).data(for: request, delegate: metrics)) != nil else { return nil }
         var timing = RouteTiming()
         metrics.fill(&timing)
         return timing
@@ -381,7 +389,7 @@ struct DecisionClient: Sendable {
         let metrics = MetricsBox()
         defer { metrics.fill(&timing) }
         do {
-            reply = try await session.data(for: request, delegate: metrics)
+            reply = try await (session ?? Self.session).data(for: request, delegate: metrics)
         } catch let error as URLError where error.code == .timedOut {
             throw .timeout
         } catch {
@@ -547,7 +555,7 @@ final class RouteSession {
         let chats = Self.chats(store, lastOpened: last) + store.routeNewChats(rules: Routing.rules)
         guard chats.count > 1 else { return nil }
         // A model chosen for an earlier selection that never made its new chat goes.
-        store.newChatModels = [:]
+        if !store.newChatModels.isEmpty { store.newChatModels = [:] }
         self.lastOpened = last
         self.chats = chats
         self.client = DecisionClient(key: key)
@@ -589,32 +597,42 @@ final class RouteSession {
         earlyOutcome = nil
         sentChats = nil
         trace = nil
+        shownGuess = nil
         let picture = SendableImage(image)
-        let (client, chats, last, store) = (self.client, self.chats, lastOpened, self.store)
+        let (client, chats, last, rules) = (self.client, self.chats, lastOpened, Routing.rules)
         let hint = RouteSelection(jpeg: nil, appName: app, windowTitle: window, host: host, path: path, element: element,
                                   pickedBy: pickedBy)
-        // What needs no search shows on the card at once. The answer after the searches (or the
-        // model's) confirms or replaces it in place.
-        let quick = RouteSignals.quick(hint, chats: chats, store: store)
-        shownGuess = quick.signals.localGuess().map(Self.answer)
-        if let g = shownGuess, !manual {
-            onAnswer?(g)
-            Routing.log.notice("local guess shown at once, sure=\(g.isSure, privacy: .public)")
-        }
+        // The main thread gives only what needs the store: both from small lists. The rest runs
+        // off it (`--route-idle-check`).
+        let t3Chat = RouteSignals.t3Chat(of: hint, store: store)
+        let servers = RouteSignals.servers(of: chats, store: store)
         early = Task.detached(priority: .userInitiated) {
+            // What needs no search shows on the card at once. The answer after the searches (or
+            // the model's) confirms or replaces it in place.
+            let quick = RouteSignals.quick(hint, chats: chats, t3Chat: t3Chat)
+            let guess = quick.signals.localGuess().map(Self.answer)
+            await MainActor.run { [weak self] in
+                guard let self, self.generation == mine, let guess else { return }
+                self.shownGuess = guess
+                if !self.manual {
+                    self.onAnswer?(guess)
+                    Routing.log.notice("local guess shown at once, sure=\(guess.isSure, privacy: .public)")
+                }
+            }
             var s = hint
             let shrinking = ContinuousClock.now
-            async let signals = RouteSignals.find(hint, chats: chats, store: store, quick: quick)
+            async let signals = RouteSignals.find(hint, chats: chats, servers: servers, quick: quick)
             s.jpeg = DecisionClient.jpeg(picture.image)
             let jpeg = (ContinuousClock.now - shrinking).seconds
             await MainActor.run { [weak self] in if self?.generation == mine { self?.selection = s } }
             let found = await signals
             let sent = chats.map { c in var c = c; c.evidence = found.evidence(for: c.key); return c }
+            let trace = RouteTrace(selection: s, chats: chats, signals: found.signals, lastOpened: last,
+                                   hard: found.hard != nil, rules: rules)
             let manual = await MainActor.run { [weak self] () -> Bool in
                 guard let self, self.generation == mine else { return true }
                 self.sentChats = sent
-                self.trace = RouteTrace(selection: s, chats: chats, signals: found.signals, lastOpened: last,
-                                        hard: found.hard != nil, rules: Routing.rules)
+                self.trace = trace
                 return self.manual
             }
             // A hard match or strong local evidence answers with no call. A chat chosen by hand
@@ -747,24 +765,37 @@ final class RouteSession {
     }
 
     /// The chats the model chooses from: the last opened one, then the most recently opened or
-    /// active ones, at most `Routing.maxChats`.
+    /// active ones, at most `Routing.maxChats`. From the store's routing index, and kept until a
+    /// chat changes (`Store.routeChatsCache`): a select start goes through no list of all chats.
     static func chats(_ store: Store, lastOpened: String) -> [RouteChat] {
-        let all = store.sidebarThreads
-        func recent(_ t: JSON) -> Double { max(t["opens"]["openedAt"].double ?? 0, Store.activityMs(t) ?? 0) }
-        let sorted = all.sorted { recent($0) > recent($1) }
-        var picked = all.filter { $0["key"].string == lastOpened }
-        for t in sorted where picked.count < Routing.maxChats && t["key"].string != lastOpened { picked.append(t) }
-        return picked.compactMap { t in
-            guard let key = t["key"].string else { return nil }
-            let row = ThreadRow(thread: t, project: store.project(for: t), now: Date())
+        let version = store.shellVersion
+        if let c = store.routeChatsCache, c.version == version, c.lastOpened == lastOpened { return c.chats }
+        let index = store.routeIndex
+        let latest: [String]
+        if let c = store.routeLatestCache, c.revision == index.revision { latest = c.keys }
+        else {
+            // One more than needed: the last opened chat is put first, not counted twice.
+            latest = index.latest(Routing.maxChats + 1)
+            store.routeLatestCache = (index.revision, latest)
+        }
+        let first = index.rows[lastOpened]?.listed == true ? [lastOpened] : []
+        let keys = first + latest.filter { $0 != lastOpened }.prefix(Routing.maxChats - first.count)
+        let rows = store.threads
+        let now = Date()
+        let chats = keys.compactMap { key -> RouteChat? in
+            guard let t = rows[key] else { return nil }
+            let row = ThreadRow(thread: t, project: store.project(for: t), now: now)
             return RouteChat(
                 key: key, title: t["title"].string ?? "Untitled", project: store.projectTitle(for: t),
                 branch: t["branch"].string,
                 openedAt: t["opens"]["openedAt"].double.map { Date(timeIntervalSince1970: $0 / 1000) },
                 activityAt: Store.activityMs(t).map { Date(timeIntervalSince1970: $0 / 1000) },
                 status: row.status?.0 ?? (t["settledAt"].isNull ? nil : "settled"),
-                lastMessage: t["latestVisibleMessage"]["text"].string)
+                lastMessage: t["latestVisibleMessage"]["text"].string,
+                lastMessageAt: t["latestVisibleMessage"]["updatedAt"].epochMs.map { Date(timeIntervalSince1970: $0 / 1000) })
         }
+        store.routeChatsCache = (version, lastOpened, chats)
+        return chats
     }
 }
 

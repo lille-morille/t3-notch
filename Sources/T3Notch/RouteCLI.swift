@@ -91,7 +91,7 @@ enum RouteCLI {
         }
         var did = ["saved the failure case", "recorded the correction for the next selection from that place"]
         if let s = RouteLearning.selection(of: send), let key = shouldKey {
-            RouteSignals.remember(s, key, corrected: true)
+            RouteSignals.remember(s, key, corrected: true, wait: true)
             SettingsSync.post(key: "routeCorrections")
         }
         if let expect { RouteLearning.relabel(sentAt: send.at, to: expect) }

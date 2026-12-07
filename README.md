@@ -403,6 +403,11 @@ first call does not wait for that. A smaller picture (512 px) or `detail: low` s
 runs, too little against the provider's spread, and `low` lost a hard case; neither is used. The 285 ms
 median measured earlier came from pictures the provider had already seen.
 
+**The Mac's own work.** Routing keeps what it reads of each chat as the chat changes, and does the rest of
+its work off the main thread. With 3,000 chats, a select start takes about 0.7 ms of the main thread, a
+pick about 0.2 ms and a send about 0.2 ms (medians of main-thread CPU time; before, 21 to 27 ms, 4.7 to 6.8 ms
+and 0.5 ms). `T3Notch --route-idle-check 3000` measures it on fake chats.
+
 ## For agents
 
 `t3notch` reads and changes every setting in the settings window, so an agent can set up T3 Notch for you.

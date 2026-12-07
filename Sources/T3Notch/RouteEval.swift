@@ -109,7 +109,7 @@ struct RouteCaseSignals: Codable, Sendable {
 
     /// Fills the signals the app keeps in memory (`RouteSignals`): the last selection from this
     /// place and a correction from it.
-    @MainActor mutating func addMemory(of s: RouteSelection, keys: Set<String>) {
+    mutating func addMemory(of s: RouteSelection, keys: Set<String>) {
         if let place = RouteSignals.place(of: s) {
             let kind = place.hasPrefix("page:") ? "page" : "window"
             if let key = RouteSignals.lastPicks()[place], keys.contains(key) { lastPick = .init(kind: kind, chats: [key]) }

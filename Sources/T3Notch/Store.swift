@@ -56,6 +56,7 @@ final class Store {
             rowCounts[String(env), default: 0] += row == nil ? -1 : 1
         }
         rows[key] = row
+        routeIndex.set(key, row)
         if key == focusedThreadId { targetRevision &+= 1 }
         let waits = row.map(Self.waits) ?? false
         if waits != waitingKeys.contains(key) {
@@ -72,6 +73,7 @@ final class Store {
 
     private func setRows(_ new: [String: JSON]) {
         rows = new
+        routeIndex.reset(new)
         rowCounts = [:]
         for key in new.keys { if let env = key.split(separator: "/").first { rowCounts[String(env), default: 0] += 1 } }
         targetRevision &+= 1
@@ -82,6 +84,14 @@ final class Store {
         }
         lastOpenedKnown = false
     }
+
+    /// What routing reads of each chat, kept with each change to `rows`.
+    @ObservationIgnored private(set) var routeIndex = RouteIndex()
+    /// Routing's caches (`RouteSession.chats`, `routeNewChats`), each with what it was made from.
+    @ObservationIgnored var routeLatestCache: (revision: Int, keys: [String])?
+    @ObservationIgnored var routeChatsCache: (version: Int, lastOpened: String, chats: [RouteChat])?
+    @ObservationIgnored var projectActivityCache: (revision: Int, latest: [String: Double])?
+    @ObservationIgnored var rulesNameCache: (rules: String, names: [String: Bool]) = ("", [:])
 
     /// How many rows each environment has, kept with each change to `rows`.
     @ObservationIgnored private var rowCounts: [String: Int] = [:]
@@ -107,7 +117,7 @@ final class Store {
     private(set) var linked: [String: LinkedEnvironment] = [:]
 
     /// The key of a thread or project of an environment. Environment ids never hold "/".
-    static func key(_ environmentId: String, _ id: String) -> String { environmentId + "/" + id }
+    nonisolated static func key(_ environmentId: String, _ id: String) -> String { environmentId + "/" + id }
 
     /// The key of the project a thread row belongs to.
     static func projectKey(for thread: JSON) -> String {
@@ -287,9 +297,9 @@ final class Store {
     private func noticeT3Window(_ title: String) {
         guard title != t3WindowTitle else { return }
         // A title that names no chat yet is looked up again once the chats change: they may
-        // still be loading. Not on each read: the lookup goes through every chat.
+        // still be loading.
         if let miss = unmatchedT3Title, miss.title == title, miss.version == shellVersion { return }
-        guard let key = Self.chat(named: title, in: threads, projectTitle: { [self] in projectTitle(for: $0) }) else {
+        guard let key = chat(named: title) else {
             unmatchedT3Title = (title, shellVersion)
             return
         }
@@ -302,6 +312,13 @@ final class Store {
     /// The chat a T3 window title names: the title is the chat's own, or ends in " / " and the
     /// chat's title after the project's. A match with the project beats one without. Two
     /// chats that match equally well name no chat: a guess could send to the wrong one.
+    /// `chat(named:in:projectTitle:)` from the title index, with no pass through every chat.
+    /// Reads the chats (observed).
+    func chat(named title: String) -> String? {
+        access(keyPath: \.shellVersion)
+        return routeIndex.chat(named: title) { [self] key in projectTitle(for: rows[key]) }
+    }
+
     static func chat(named title: String, in threads: [String: JSON], projectTitle: (JSON) -> String?) -> String? {
         var best: (key: String, score: Int)?
         var tied = false
@@ -419,7 +436,7 @@ final class Store {
     var onDemoAnswer: (([String: JSON]) -> Bool)?
 
     func demoConnect() { connection = .connected; environmentId = "demo" }
-    func demoApply(_ item: JSON) { applyShell(item, environmentId: "demo") }
+    func demoApply(_ item: JSON, environmentId: String = "demo") { applyShell(item, environmentId: environmentId) }
     func demoSetRequestItem(_ requestId: String, _ item: JSON) { requestItems[requestId] = item }
 
     // The subscribed thread's live detail. `subscribedThreadId` is a key.

@@ -91,12 +91,14 @@ enum RouteLearning {
         return c
     }
 
+    /// "20261207T152529Z" in UTC. No date formatter: a new one took ms of the main thread at
+    /// each send.
     private static func stamp(_ d: Date) -> String {
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "en_US_POSIX")
-        f.timeZone = TimeZone(identifier: "UTC")
-        f.dateFormat = "yyyyMMdd'T'HHmmss'Z'"
-        return f.string(from: d)
+        var t = time_t(d.timeIntervalSince1970.rounded(.down))
+        var c = tm()
+        gmtime_r(&t, &c)
+        return String(format: "%04d%02d%02dT%02d%02d%02dZ", c.tm_year + 1900, c.tm_mon + 1, c.tm_mday,
+                      c.tm_hour, c.tm_min, c.tm_sec)
     }
 
     /// The selection landed in `destination`: keeps it as a learned case.
