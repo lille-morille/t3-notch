@@ -74,6 +74,9 @@ final class OverlayUIState {
     /// A mark beside the chat's name takes it back.
     var moveBack: String?
     var onMoveBack: (() -> Void)?
+    /// Routing just sent a selection to this chat: for about 2 s the title shows the accent
+    /// arrow in place of the chat's dot, so you see where it went.
+    var routedTo: String?
     /// The list's second action: the whole draft goes to that row's chat.
     var onMoveDraft: ((Int) -> Void)?
     /// The island's frame in the hosting view (top-left origin), for click-through.
@@ -393,7 +396,14 @@ struct OverlayView: View {
         return HStack(spacing: 0) {
             HStack(spacing: 7) {
                 if let title {
-                    StatusDotGlyph(indicator: store.indicator == .hidden ? .idle : store.indicator)
+                    if ui.routedTo != nil, ui.routedTo == store.targetThreadId {
+                        Image(systemName: "arrow.turn.down.right").font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(Color.accentColor)
+                            .transition(.blurReplace)
+                    } else {
+                        StatusDotGlyph(indicator: store.indicator == .hidden ? .idle : store.indicator)
+                            .transition(.blurReplace)
+                    }
                     Text(title).font(.callout.weight(.semibold)).lineLimit(1)
                         .id(store.targetThreadId) // a new thread blurs in instead of morphing letters
                         .transition(.blurReplace)
@@ -433,6 +443,7 @@ struct OverlayView: View {
             }
             .help("Switch chat  \(Settings.showChatsKey.label)")
             .animation(Motion.snappy, value: ui.pickerOpen)
+            .animation(Motion.snappy, value: ui.routedTo)
             .frame(width: wingWidth, alignment: .leading)
             Spacer(minLength: 0)
             Group {

@@ -256,8 +256,16 @@ model which chat a selection belongs to. The default is OpenRouter's Decisions e
   key, on an error or after the 1.5 s, the selection goes where it went before.
 - No call when the island's draft already holds a selection (the next one goes with it), or when you pick a
   chat in the comment card (⇥ or its list).
-- A selection that went to another chat shows an accent arrow beside the chat's name. A click on it or ⌘Z
-  sends it back.
+- The comment card shows the answer as it comes. The name on the left is where the selection goes; a chip
+  beside it is the other chat, and ⇥ (or a click on the chip) swaps the two. Accent means the model chose or
+  suggests that chat:
+  - **Routed** (another chat has at least 0.6): the name is in the accent colour, and the chip is the last
+    opened chat.
+  - **Suggested** (another chat has from 0.3 up to 0.6): the selection stays with the last opened chat, and
+    the chip, tinted in the accent colour, offers the other one.
+  - Your own ⇥ or a pick from the list is final: a later answer does not change it.
+- A selection that went to another chat shows, for about 2 s, an accent arrow in place of the chat's dot in
+  the island, and then an accent arrow beside the chat's name. A click on that arrow or ⌘Z sends it back.
 
 **What goes to the provider**, for each call:
 

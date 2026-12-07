@@ -136,6 +136,9 @@ final class ClipController {
         /// The picture of the selection was taken (after the click, a drag or a new pick), with
         /// the app, the window title and the page host when known. Routing asks its model then.
         var onCapture: (CGImage, _ app: String?, _ window: String?, _ host: String?) -> Void = { _, _, _, _ in }
+        /// ⇥ or a click on the card's chip chose one of routing's two chats (by id): the
+        /// selection goes there, as a chat picked by hand does.
+        var chooseRoute: (String) -> Void = { _ in }
     }
 
     enum SelectEnd {
@@ -492,6 +495,7 @@ final class ClipController {
         state.store = select?.store
         state.onChats = { [weak self] open in self?.setChats(open) }
         state.onChatPicked = { [weak self] i in self?.pickChat(i) }
+        state.onSwap = { [weak self] in self?.swapRoute() }
         state.enterSends = Settings.selectSends
         state.asksComment = asksComment
         showOverlays(takesMouse: false)
@@ -802,6 +806,9 @@ final class ClipController {
             commit(now: mods == .command ? !state.enterSends : state.enterSends)
         case kVK_Tab where mods.subtracting(.shift).isEmpty: // ⇥ / ⇧⇥: the chat it goes to
             guard sendWhenFrozen == nil else { return true } // ⏎ was pressed: the chat is set
+            // With routing's chip, ⇥ swaps its two chats; else it goes to the next chat.
+            if state.route != nil { swapRoute(); return true }
+            byHand = true
             select?.cycle(mods.contains(.shift) ? -1 : 1)
             state.destination = select?.title() ?? ""
         case kVK_ANSI_K where control, kVK_ANSI_P where control: keyboardStep(1)
@@ -847,8 +854,32 @@ final class ClipController {
         let rows = select.store.pickerRows(query: state.picker.query)
         guard rows.indices.contains(i), let id = rows[i]["key"].string else { return }
         select.choose(id)
+        byHand = true
         state.destination = select.title() ?? ""
+        withAnimation(Motion.snappy) { state.route = nil }
         setChats(false)
+    }
+
+    /// A chat was chosen by hand (⇥ or the list): routing's answers no longer show.
+    private var byHand = false
+
+    /// Routing's answer came: the card's chat row shows it. A chat chosen by hand, a swap of
+    /// the chip, or ⏎ is final, so a later answer changes nothing.
+    func showRoute(_ route: CardRoute?) {
+        guard select != nil, !finished, !byHand, sendWhenFrozen == nil, sending == nil,
+              state.route?.chosen != true, state.route != route else { return }
+        withAnimation(Motion.snappy) { state.route = route }
+    }
+
+    /// ⇥ or a click on the chip: the selection goes to the other of routing's two chats. The
+    /// choice is the user's, so it is final; another ⇥ swaps back.
+    private func swapRoute() {
+        guard var route = state.route, let select, !finished, sendWhenFrozen == nil else { return }
+        route.toModel.toggle()
+        route.chosen = true
+        withAnimation(Motion.snappy) { state.route = route }
+        select.chooseRoute(route.destination.key)
+        state.destination = select.title() ?? ""
     }
 
     /// Gives the keyboard to the comment field or to the list's search field, once SwiftUI
@@ -1075,6 +1106,10 @@ final class ClipState {
     var destination = ""
     /// Select mode: the chat list is open beside the comment card.
     var chatsOpen = false
+    /// Select mode: routing's answer on the comment card, a pair of chats that ⇥ swaps. Nil
+    /// without one, or once a chat was picked by hand.
+    var route: CardRoute?
+    @ObservationIgnored var onSwap: (() -> Void)?
     /// That list's search and highlight, and where its rows come from.
     let picker = PickerState()
     @ObservationIgnored var store: Store?

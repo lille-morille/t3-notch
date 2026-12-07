@@ -18,6 +18,9 @@ enum Routing {
     /// probability. Probabilities sum to 1, so it is then also clearly above the last opened
     /// chat. Chosen from the test set in the route check (see README).
     static let threshold = 0.6
+    /// Below the move limit, from this probability up, the comment card offers that chat as a
+    /// suggestion (a chip ⇥ takes). The selection stays with the last opened chat.
+    static let suggestAt = 0.3
     /// An answer from before the comment that gives its chat less than this asks again with the
     /// comment, at ⏎. Clear selections got 0.96 to 1.00 in the test set, unclear ones 0.26 to 0.89.
     static let sureAt = 0.9
@@ -168,6 +171,13 @@ struct RouteAnswer: Sendable {
     /// Where the selection goes: another chat than the last opened one, or nil to leave it.
     func destination(lastOpened: String) -> String? {
         pick != lastOpened && (probabilities[pick] ?? 0) >= Routing.threshold ? pick : nil
+    }
+
+    /// Another chat the comment card offers, without moving the selection: the model's pick
+    /// when it is not the last opened chat and scores from `suggestAt` up to the move limit.
+    func suggestion(lastOpened: String) -> String? {
+        let p = probabilities[pick] ?? 0
+        return pick != lastOpened && p >= Routing.suggestAt && p < Routing.threshold ? pick : nil
     }
 }
 
@@ -434,6 +444,9 @@ final class RouteSession {
     private let client: DecisionClient
     /// A chat was chosen in the comment card: no routing.
     private(set) var manual = false
+    /// Each answer as it comes (the early one, then the one with the comment), for the
+    /// comment card. Not after a chat was chosen by hand.
+    var onAnswer: ((RouteAnswer) -> Void)?
     private var selection: RouteSelection?
     private var early: Task<Outcome, Never>?
     private var earlyOutcome: Outcome?
@@ -496,6 +509,7 @@ final class RouteSession {
                 guard let self, self.generation == mine else { return }
                 self.earlyOutcome = outcome
                 Self.note(outcome, stage: "early", jpeg: jpeg)
+                if case .success(let a) = outcome, !self.manual { self.onAnswer?(a) }
             }
             return outcome
         }
@@ -514,9 +528,12 @@ final class RouteSession {
         if !comment.isEmpty, !sure, var s = selection {
             s.comment = comment
             let (client, chats) = (self.client, self.chats)
-            second = Task.detached(priority: .userInitiated) {
+            second = Task.detached(priority: .userInitiated) { [weak self] in
                 let outcome = await client.outcome(s, chats: chats, lastOpened: last)
-                await MainActor.run { Self.note(outcome, stage: "comment") }
+                await MainActor.run { [weak self] in
+                    Self.note(outcome, stage: "comment")
+                    if case .success(let a) = outcome, self?.manual == false { self?.onAnswer?(a) }
+                }
                 return outcome
             }
         }

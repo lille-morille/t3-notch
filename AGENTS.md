@@ -50,6 +50,10 @@ dev copy (`pkill -f "/T3 Notch Dev.app/Contents/MacOS/"`) and start the release
   `PanelController.picked` waits for its verdict before the picture flies. The thresholds are constants in
   `enum Routing`.
 - `Sources/T3Notch/RouteCheck.swift`: `--route-check`, `--store-route-key` and `--has-route-key`.
+- `Sources/T3Notch/CardCheck.swift`: the comment card's routing states (`CardRoute` in `SelectMode.swift`)
+  without a key. `--render-card <dir>` draws every state to PNG files (`card-all.png` holds them all) and
+  quits; it needs no screen. `--select --select-dry --select-route routed|suggested
+  [--select-route-delay s]` runs select mode on fake chats with a forced answer after the click.
 - `Sources/T3Notch/Transcript.swift`: the chat history, the reply's scroll control (`ReplyScroller`) and
   `EdgeFade`, which fades a scroll area's edge while there is more beyond it. The reply, the chat list and
   the question card use it. Its state is the view's own and flips only at an edge, so a scroll redraws

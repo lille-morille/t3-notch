@@ -1,0 +1,135 @@
+import AppKit
+import SwiftUI
+
+/// Checks of the comment card's routing states, with no API key and no T3.
+///
+/// - `T3Notch --render-card <dir>` draws the card in each state to PNG files in `<dir>` and quits.
+///   It needs no screen and no permission.
+/// - `T3Notch --select --select-dry --select-route routed|suggested [--select-route-delay s]`
+///   runs select mode on fake chats, and after the click a forced answer comes to the card
+///   (after 0.8 s by default, so the update shows). ⏎ with the routed chat chosen by the model
+///   shows the landing mark in the island.
+@MainActor
+enum SelectRouteCheck {
+    enum Kind: String { case routed, suggested }
+
+    nonisolated(unsafe) static var kind: Kind?
+    private static let stayId = "card-stay"
+    private static let modelId = "card-model"
+    /// The answer the card shows now, and whether the user swapped it.
+    private static var shown: CardRoute?
+
+    /// Reads `--select-route`. The check runs on fake chats, as the demo does.
+    static func parseArguments() {
+        let args = CommandLine.arguments
+        guard let i = args.firstIndex(of: "--select-route") else { return }
+        kind = args.indices.contains(i + 1) ? Kind(rawValue: args[i + 1]) ?? .routed : .routed
+        Store.demo = true
+    }
+
+    /// Three fake chats; the first is the last opened one.
+    static func setUp(_ store: Store) {
+        let now = ISO8601DateFormatter().string(from: Date())
+        let chats: [JSON] = [(stayId, "Fix checkout total rounding"), (modelId, "Dark mode for settings"),
+                             ("card-other", "Flaky login test in CI")].map { id, title in
+            .object(["id": .string(id), "title": .string(title), "projectId": "p-card", "providerInstanceId": "claudeAgent",
+                     "lineage": ["parentThreadId": .null], "createdAt": .string(now), "updatedAt": .string(now),
+                     "status": "idle", "activityRunStatus": "idle", "deletedAt": .null, "archivedAt": .null,
+                     "settledAt": .null, "pinnedAt": .null, "branch": .null, "pendingRuntimeRequest": .null])
+        }
+        store.demoConnect()
+        store.demoApply(["kind": "snapshot", "snapshot": [
+            "snapshotSequence": .number(1), "threads": .array(chats),
+            "projects": [["id": "p-card", "title": "shop-web", "workspaceRoot": "/tmp/shop-web"]],
+        ]])
+        store.focusedThreadId = Store.key("demo", stayId)
+        print("select-route-check: \(kind?.rawValue ?? "?") on fake chats")
+        fflush(stdout)
+    }
+
+    /// The forced answer comes to the card a moment after the capture, as a real one would.
+    static func arm(_ kind: Kind, select: inout ClipController.Select, panel: PanelController,
+                    show: @escaping (CardRoute) -> Void) {
+        let args = CommandLine.arguments
+        let delay = args.firstIndex(of: "--select-route-delay").flatMap {
+            args.indices.contains($0 + 1) ? Double(args[$0 + 1]) : nil
+        } ?? 0.8
+        let stay = CardRoute.Chat(key: Store.key("demo", stayId), title: "Fix checkout total rounding")
+        let model = CardRoute.Chat(key: Store.key("demo", modelId), title: "Dark mode for settings")
+        let route = CardRoute(stay: stay, model: model, toModel: kind == .routed)
+        shown = nil
+        let capture = select.onCapture
+        select.onCapture = { image, app, window, host in
+            capture(image, app, window, host)
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+                guard shown == nil else { return }
+                shown = route
+                show(route)
+            }
+        }
+        let choose = select.chooseRoute
+        select.chooseRoute = { id in
+            shown?.toModel = id == model.key
+            shown?.chosen = true
+            choose(id)
+        }
+        // The model's choice (not the user's) lands: the island marks where it went.
+        let pick = select.onPick
+        select.onPick = { [weak panel] image, rect, comment in
+            if let r = shown, r.toModel, !r.chosen, let panel {
+                panel.store.focusedThreadId = model.key
+                panel.showRouted(model.key)
+            }
+            pick(image, rect, comment)
+        }
+    }
+
+    // MARK: Pictures
+
+    /// `--render-card <dir>`: the card in each state, as PNG files.
+    static func renderIfAsked() {
+        let args = CommandLine.arguments
+        guard let i = args.firstIndex(of: "--render-card"), args.indices.contains(i + 1) else { return }
+        let dir = URL(fileURLWithPath: args[i + 1])
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let stay = CardRoute.Chat(key: "a", title: "Fix checkout total rounding")
+        let model = CardRoute.Chat(key: "b", title: "Dark mode for settings")
+        let long = CardRoute.Chat(key: "c", title: "Rewrite the onboarding flow for the new iPad layouts and split view")
+        let states: [(String, CardRoute?, Bool, String)] = [
+            ("plain", nil, false, ""),
+            ("plain-enter-sends", nil, true, ""),
+            ("routed", CardRoute(stay: stay, model: model, toModel: true), false, "this toggle does nothing"),
+            ("routed-swapped", CardRoute(stay: stay, model: model, toModel: false, chosen: true), false, "this toggle does nothing"),
+            ("suggested", CardRoute(stay: stay, model: model, toModel: false), false, ""),
+            ("suggested-taken", CardRoute(stay: stay, model: model, toModel: true, chosen: true), true, ""),
+            ("long-names", CardRoute(stay: long, model: CardRoute.Chat(key: "d", title: "Investigate the very slow Grafana dashboards"),
+                                     toModel: true), false, ""),
+        ]
+        CommentCard.rendering = true
+        func card(_ route: CardRoute?, _ sends: Bool, _ comment: String) -> some View {
+            let state = ClipState()
+            state.destination = stay.title
+            state.route = route
+            state.enterSends = sends
+            state.comment = comment
+            return CommentCard(state: state)
+        }
+        func write(_ view: some View, _ name: String) {
+            let renderer = ImageRenderer(content: view.padding(24).background(Color(white: 0.55)))
+            renderer.scale = 2
+            guard let image = renderer.nsImage, let tiff = image.tiffRepresentation,
+                  let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) else { return }
+            try? png.write(to: dir.appendingPathComponent(name))
+            print(name)
+        }
+        for (name, route, sends, comment) in states { write(card(route, sends, comment), "card-\(name).png") }
+        // All of them on one sheet, named.
+        write(VStack(alignment: .leading, spacing: 10) {
+            ForEach(Array(states.enumerated()), id: \.offset) { _, s in
+                Text(s.0).font(.system(size: 11, weight: .medium)).foregroundStyle(.black.opacity(0.7))
+                card(s.1, s.2, s.3)
+            }
+        }, "card-all.png")
+        exit(0)
+    }
+}

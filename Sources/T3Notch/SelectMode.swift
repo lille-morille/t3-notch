@@ -127,50 +127,151 @@ enum ScreenCapture {
 
 // MARK: - Comment field
 
+/// Routing's answer on the comment card: the last opened chat and the chat the model chose or
+/// suggests. The selection goes to one of them; ⇥ (or a click on the chip) swaps.
+struct CardRoute: Equatable {
+    /// The last opened chat: where the selection goes without routing.
+    var stay: Chat
+    /// The chat the model chose (routed) or suggests.
+    var model: Chat
+    /// The selection goes to the model's chat.
+    var toModel: Bool
+    /// The user swapped: a later answer of the model does not change it.
+    var chosen = false
+
+    struct Chat: Equatable {
+        var key: String
+        var title: String
+    }
+
+    /// Where the selection goes now.
+    var destination: Chat { toModel ? model : stay }
+    /// The other one, on the chip.
+    var other: Chat { toModel ? stay : model }
+
+    /// What an answer says, for these two chats: routed (`toModel`), a suggestion, or nothing.
+    static func from(_ answer: RouteAnswer, lastOpened: Chat, title: (String) -> String?) -> CardRoute? {
+        if let to = answer.destination(lastOpened: lastOpened.key), let t = title(to) {
+            return CardRoute(stay: lastOpened, model: Chat(key: to, title: t), toModel: true)
+        }
+        if let to = answer.suggestion(lastOpened: lastOpened.key), let t = title(to) {
+            return CardRoute(stay: lastOpened, model: Chat(key: to, title: t), toModel: false)
+        }
+        return nil
+    }
+}
+
 /// Select mode's comment field: what you write goes with the selection, to the island or
 /// straight to the chat. It looks like a piece of the island, and shows the chat it goes to
 /// and what ⏎ and ⌘⏎ do. A click on that chat, or the chat list's shortcut, opens the
 /// island's chat list beside the card to pick another.
+///
+/// With routing's answer the chat row has a chip: the left name is where the selection goes,
+/// the chip the other candidate, and ⇥ swaps them. Accent means the model chose or suggests
+/// that chat. The row keeps its height, so the field never moves when an answer comes.
 struct CommentCard: View {
     @Bindable var state: ClipState
     @State private var overChat = false
+    @State private var overChip = false
 
     static let width: CGFloat = 320
     static var shape: RoundedRectangle { RoundedRectangle(cornerRadius: 16, style: .continuous) }
+    /// The chat row's height, with or without a chip.
+    static let rowHeight: CGFloat = 18
+    /// Drawn to a picture by `--render-card`.
+    nonisolated(unsafe) static var rendering = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
-            TextField("Add a comment", text: $state.comment, axis: .vertical)
-                .textFieldStyle(.plain)
-                .font(.system(size: 14))
-                .lineLimit(1...6)
-            HStack(spacing: 5) {
-                Button { state.onChats?(!state.chatsOpen) } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: "arrow.turn.down.right")
-                        Text(state.destination.isEmpty ? "No chat" : state.destination).lineLimit(1)
-                            .contentTransition(.opacity)
-                        Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold))
-                            .rotationEffect(.degrees(state.chatsOpen ? 180 : 0))
-                    }
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .foregroundStyle(overChat || state.chatsOpen ? .primary : .secondary)
-                .onHover { overChat = $0 }
-                Spacer(minLength: 8)
-                // What the two keys do, as set in Settings → Select.
-                Text(state.enterSends ? "⏎ send  ⌘⏎ add" : "⏎ add  ⌘⏎ send")
-                    .foregroundStyle(.tertiary).fixedSize()
+            if Self.rendering {
+                // `--render-card`: an AppKit field does not draw offscreen.
+                Text(state.comment.isEmpty ? "Add a comment" : state.comment).font(.system(size: 14))
+                    .foregroundStyle(state.comment.isEmpty ? .tertiary : .primary)
+            } else {
+                TextField("Add a comment", text: $state.comment, axis: .vertical)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 14))
+                    .lineLimit(1...6)
             }
-            .font(.system(size: 11))
-            .animation(Motion.snappy, value: state.destination)
-            .animation(Motion.snappy, value: state.chatsOpen)
-            .animation(Motion.snappy, value: overChat)
+            chatRow
         }
         .padding(.horizontal, 14).padding(.vertical, 11)
         .frame(width: Self.width, alignment: .leading)
         .modifier(CardSurface())
+    }
+
+    private var chatRow: some View {
+        let route = state.route
+        let accent = route?.toModel == true
+        let name = route?.destination.title ?? (state.destination.isEmpty ? "No chat" : state.destination)
+        return HStack(spacing: 8) {
+            // The two names share the room the key hint leaves; each keeps its own width when
+            // it fits, and a long one ends in an ellipsis.
+            HStack(spacing: 6) {
+                Button { state.onChats?(!state.chatsOpen) } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "arrow.turn.down.right")
+                        Text(name).lineLimit(1).truncationMode(.tail)
+                            .contentTransition(.opacity)
+                        if route == nil {
+                            Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold))
+                                .rotationEffect(.degrees(state.chatsOpen ? 180 : 0))
+                                .transition(.opacity)
+                        }
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(accent ? AnyShapeStyle(Color.accentColor)
+                                 : overChat || state.chatsOpen ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
+                .onHover { overChat = $0 }
+                if let route {
+                    chip(route.other, accent: !route.toModel)
+                        .transition(.opacity.combined(with: .scale(0.92, anchor: .leading)))
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            // What the keys do, as set in Settings → Select. Beside a chip only ⏎'s, so the
+            // row fits.
+            Text(hint(short: route != nil))
+                .foregroundStyle(.tertiary).fixedSize()
+                .contentTransition(.opacity)
+        }
+        .font(.system(size: 11))
+        .frame(height: Self.rowHeight)
+        .animation(Motion.snappy, value: state.destination)
+        .animation(Motion.snappy, value: route)
+        .animation(Motion.snappy, value: state.chatsOpen)
+        .animation(Motion.snappy, value: overChat)
+        .animation(Motion.snappy, value: overChip)
+    }
+
+    /// The other candidate: quiet for the chat it came from, accent-tinted for a suggestion.
+    private func chip(_ chat: CardRoute.Chat, accent: Bool) -> some View {
+        Button { state.onSwap?() } label: {
+            HStack(spacing: 4) {
+                Text("⇥").opacity(0.55)
+                Text(chat.title).lineLimit(1).truncationMode(.tail)
+            }
+            .padding(.horizontal, 6)
+            .frame(height: Self.rowHeight - 2)
+            .foregroundStyle(accent ? AnyShapeStyle(Self.lightAccent) : AnyShapeStyle(.secondary))
+            .background(RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(accent ? Color.accentColor.opacity(overChip ? 0.24 : 0.16) : .white.opacity(overChip ? 0.13 : 0.08)))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { overChip = $0 }
+        .help("⇥ \(chat.title)")
+    }
+
+    /// The accent, lighter, for text on an accent tint.
+    static var lightAccent: Color { Color.accentColor.mix(with: .white, by: 0.4) }
+
+    private func hint(short: Bool) -> String {
+        let add = "⏎ add", send = "⏎ send"
+        if short { return state.enterSends ? send : add }
+        return state.enterSends ? "⏎ send  ⌘⏎ add" : "⏎ add  ⌘⏎ send"
     }
 }
 

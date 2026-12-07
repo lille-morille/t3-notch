@@ -107,6 +107,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let kind = QuestionCheck.kind {
             questionCheck = QuestionCheck(panel: panel, store: store, kind: kind)
             questionCheck?.run()
+        } else if SelectRouteCheck.kind != nil {
+            SelectRouteCheck.setUp(store)
         } else if Store.demo {
             demo = DemoController(panel: panel, store: store)
             demo?.run()
@@ -233,12 +235,17 @@ if let i = CommandLine.arguments.firstIndex(of: "--render-dots"), CommandLine.ar
     exit(0)
 }
 
+// `--render-card <dir>` draws the comment card's routing states and quits (see CardCheck.swift).
+MainActor.assumeIsolated { SelectRouteCheck.renderIfAsked() }
+
 // `--route-check <cases.json>` runs routing against fake chats and quits (see RouteCheck.swift).
 RouteCheck.runIfAsked()
 
 if CommandLine.arguments.contains("--demo") { Store.demo = true }
 // `--question [kind]` shows a fake question card and sends nothing (see QuestionCheck.swift).
 QuestionCheck.parseArguments()
+// `--select-route routed|suggested` forces routing's answer on the comment card.
+MainActor.assumeIsolated { SelectRouteCheck.parseArguments() }
 
 // AppKit's password AutoFill check walks the key views when a text field takes focus. With
 // several SwiftUI text fields in the island (composer, chat search, question answers) that

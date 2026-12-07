@@ -1548,6 +1548,15 @@ final class PanelController {
         route?.cancel()
         route = inTour || !ui.clips.isEmpty || landingRoute != nil ? nil : RouteSession(store: store)
         route?.warmUp()
+        if let route, let last = store.targetThreadId {
+            // Each answer shows on the comment card: where the selection goes, and the other chat.
+            let stay = CardRoute.Chat(key: last, title: store.targetTitle ?? "Untitled")
+            route.onAnswer = { [weak self] answer in
+                guard let self else { return }
+                let titles = { (key: String) in self.store.threads[key]?["title"].string ?? "Untitled" }
+                self.clipper?.showRoute(CardRoute.from(answer, lastOpened: stay, title: titles))
+            }
+        }
         let islandHadKeys = panel.isKeyWindow
         var select = ClipController.Select(
             title: { [weak self] in self?.store.targetTitle },
@@ -1566,6 +1575,15 @@ final class PanelController {
         select.onPick = { [weak self] image, rect, comment in self?.picked(image, rect, comment) }
         select.onCapture = { [weak self] image, app, window, host in
             self?.route?.capture(image, app: app, window: window, host: host)
+        }
+        // A swap on the card's chip is the user's choice: as a chat picked by hand.
+        select.chooseRoute = { [weak self] id in
+            self?.route?.chooseManually()
+            self?.store.focusedThreadId = id
+        }
+        // `--select-route`: a forced answer for the card, with no key and no T3.
+        if let forced = SelectRouteCheck.kind {
+            SelectRouteCheck.arm(forced, select: &select, panel: self) { [weak self] r in self?.clipper?.showRoute(r) }
         }
         clipper = ClipController.startSelecting(select)
         if inTour { onboardingSelectHeld(started: clipper != nil) }
@@ -1604,8 +1622,19 @@ final class PanelController {
             if let to, self.store.targetThreadId == from, self.store.threads[to] != nil {
                 self.routedFrom = from
                 withAnimation(Motion.content) { self.store.focusedThreadId = to }
+                self.showRouted(to)
             }
             self.land(image, from: rect)
+        }
+    }
+
+    /// Routing chose the chat (not the user): the title shows the accent arrow for about 2 s.
+    func showRouted(_ key: String) {
+        withAnimation(Motion.snappy) { ui.routedTo = key }
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(2))
+            guard let self, self.ui.routedTo == key else { return }
+            withAnimation(Motion.content) { self.ui.routedTo = nil }
         }
     }
 
