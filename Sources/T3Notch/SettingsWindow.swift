@@ -65,6 +65,7 @@ final class SettingsController: NSObject, NSWindowDelegate {
 
     func windowWillClose(_ notification: Notification) {
         if model.recording != nil { model.cancelRecording() }
+        model.hidePhonePairing()
         model.focus = nil
         // An accessory app keeps the focus with no window open: hand it back.
         if NSApp.isActive, let previousApp, !previousApp.isTerminated { previousApp.activate() }
@@ -170,7 +171,7 @@ enum SettingsItem: Hashable {
     case holdSelect, holdKeys, selectFreeze, selectComment, selectSends, permissions, browserExtension
     case routeSelections, routeKey, routeEndpoint, routeModel, routeRules, routeReads
     case chatsKey, openInT3Key, wrongRouteKey
-    case t3, environment(String), newToken, logs
+    case t3, environment(String), phonePairing, newToken, logs
     case updates, quit
 }
 
@@ -203,7 +204,11 @@ final class SettingsModel {
     }
 
     var tab: SettingsTab = SettingsTab(rawValue: UserDefaults.standard.string(forKey: "settingsTab") ?? "") ?? .general {
-        didSet { UserDefaults.standard.set(tab.rawValue, forKey: "settingsTab"); focus = nil }
+        didSet {
+            UserDefaults.standard.set(tab.rawValue, forKey: "settingsTab")
+            focus = nil
+            if tab != .connection { hidePhonePairing() } else { probeLocalHTTPS() }
+        }
     }
     /// The setting under the pointer; the side panel explains it. Nil: the tab's overview.
     var focus: SettingsItem?
@@ -395,6 +400,137 @@ final class SettingsModel {
     var routeChecking = false
     @ObservationIgnored private var keyStateObserver: Any?
 
+    // iPhone QR pairing (see PhonePairing.swift). The routing key is read only when opted in.
+    var phonePairingOpen = false
+    var phonePairingBusy = false
+    var phonePairingCode: PhonePairing.IssuedCode?
+    var phonePairingQR: CGImage?
+    var phonePairingError: String?
+    var phonePairingTargetId: String?
+    var phoneIncludeRouteKey = false
+    var phonePairingRouteKey: String?
+    var phonePairingCopied = false
+    var localHTTPSOrigin: String?
+    @ObservationIgnored private var phonePairingTask: Task<Void, Never>?
+    @ObservationIgnored private var localHTTPSProbeTask: Task<Void, Never>?
+    @ObservationIgnored private var phoneCopyResetTask: Task<Void, Never>?
+
+    var phonePairingTargets: [PhonePairing.Target] {
+        PhonePairing.targets(store: store, localHTTPSOrigin: localHTTPSOrigin)
+    }
+
+    var phonePairingPayloadURL: String? {
+        phonePairingCode?.url(openRouterKey: phoneIncludeRouteKey ? phonePairingRouteKey : nil)
+    }
+
+    func probeLocalHTTPS() {
+        guard !Store.readOnly, let runtime = store.runtime else { return }
+        localHTTPSProbeTask?.cancel()
+        localHTTPSProbeTask = Task { [weak self] in
+            let origin = await PhonePairing.detectLocalHTTPSOrigin(port: runtime.port, runtimeOrigin: runtime.origin)
+            guard !Task.isCancelled, let self else { return }
+            self.localHTTPSOrigin = origin
+        }
+    }
+
+    func togglePhonePairing() {
+        if phonePairingOpen { hidePhonePairing() } else { showPhonePairing() }
+    }
+
+    func showPhonePairing(targetId: String? = nil) {
+        phonePairingTask?.cancel()
+        phonePairingOpen = true
+        phonePairingBusy = true
+        phonePairingError = nil
+        phonePairingCopied = false
+        if let targetId { phonePairingTargetId = targetId }
+
+        phonePairingTask = Task { [weak self] in
+            guard let self else { return }
+            if self.localHTTPSOrigin == nil, let runtime = self.store.runtime, self.store.connection == .connected {
+                self.localHTTPSOrigin = await PhonePairing.detectLocalHTTPSOrigin(port: runtime.port, runtimeOrigin: runtime.origin)
+                guard !Task.isCancelled else { return }
+            }
+            let targets = self.phonePairingTargets
+            let chosen = self.phonePairingTargetId.flatMap { id in targets.first { $0.id == id } } ?? targets.first
+            guard let target = chosen else {
+                self.phonePairingCode = nil
+                self.phonePairingQR = nil
+                self.phonePairingError = self.store.connection == .connected
+                    ? "Connect a linked machine in T3 Code, or turn on Tailscale Serve for this Mac."
+                    : "Start T3 Code first so T3 Notch can issue a pairing code."
+                self.phonePairingBusy = false
+                return
+            }
+            self.phonePairingTargetId = target.id
+            do {
+                let issued = try await PhonePairing.issue(for: target, store: self.store)
+                guard !Task.isCancelled else { return }
+                self.phonePairingCode = issued
+                self.rebuildPhonePairingQR()
+                self.phonePairingError = nil
+            } catch {
+                guard !Task.isCancelled else { return }
+                self.phonePairingCode = nil
+                self.phonePairingQR = nil
+                self.phonePairingError = error.localizedDescription
+            }
+            self.phonePairingBusy = false
+        }
+    }
+
+    func setPhoneIncludeRouteKey(_ on: Bool) {
+        phoneIncludeRouteKey = on
+        phonePairingRouteKey = on ? RouteKey.read() : nil
+        rebuildPhonePairingQR()
+    }
+
+    private func rebuildPhonePairingQR() {
+        phonePairingQR = phonePairingPayloadURL.flatMap(PhonePairing.qrImage(for:))
+    }
+
+    func copyPhonePairingLink() {
+        guard let url = phonePairingPayloadURL else { return }
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.setString(url, forType: .string)
+        withAnimation(Motion.snappy) { phonePairingCopied = true }
+        phoneCopyResetTask?.cancel()
+        phoneCopyResetTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(1.8))
+            guard !Task.isCancelled, let self else { return }
+            withAnimation(Motion.snappy) { self.phonePairingCopied = false }
+        }
+    }
+
+    func hidePhonePairing() {
+        phonePairingTask?.cancel(); phonePairingTask = nil
+        phoneCopyResetTask?.cancel(); phoneCopyResetTask = nil
+        phonePairingOpen = false
+        phonePairingBusy = false
+        phonePairingCode = nil
+        phonePairingQR = nil
+        phonePairingError = nil
+        phoneIncludeRouteKey = false
+        phonePairingRouteKey = nil
+        phonePairingCopied = false
+    }
+
+    /// Populates the QR pairing card with a fake code for `--settings-check` (no network, no Keychain).
+    func previewPhonePairingForCheck() {
+        phonePairingOpen = true
+        phonePairingBusy = false
+        phonePairingError = nil
+        phonePairingCode = PhonePairing.IssuedCode(
+            targetId: "check",
+            targetLabel: "fry",
+            origin: "https://fry.example.ts.net",
+            credential: "CHECK1234567",
+            expiresAt: Date().addingTimeInterval(295)
+        )
+        rebuildPhonePairingQR()
+    }
+
     init(store: Store, updater: Updater, ui: OverlayUIState, actions: Actions) {
         self.store = store
         self.updater = updater
@@ -471,6 +607,7 @@ final class SettingsModel {
         routeModel = Routing.model
         routeRules = Routing.rules
         routeKeyState = Routing.keyState
+        if tab == .connection { probeLocalHTTPS() }
         refreshLive()
     }
 
@@ -965,6 +1102,19 @@ private struct ConnectionPage: View {
                     }
                 }
             }
+            SettingsGroup(title: "iPhone") {
+                SettingRow(model: model, item: .phonePairing, title: "Pair iPhone",
+                           caption: phoneCaption, symbol: "iphone") {
+                    Pill(model.phonePairingOpen ? "Hide" : "Show QR") {
+                        withAnimation(Motion.snappy) { model.togglePhonePairing() }
+                    }
+                }
+                if model.phonePairingOpen {
+                    RowDivider()
+                    PhonePairingCard(model: model)
+                        .transition(.opacity)
+                }
+            }
             SettingsGroup(title: "Troubleshooting") {
                 SettingRow(model: model, item: .newToken, title: "New access token",
                            caption: "If T3 Code no longer lets this app in.") {
@@ -977,6 +1127,15 @@ private struct ConnectionPage: View {
                 }
             }
         }
+    }
+
+    private var phoneCaption: String {
+        if model.phonePairingOpen { return "Scan with T3 Notch or Camera on iPhone." }
+        let targets = model.phonePairingTargets
+        if targets.count == 1, let target = targets.first {
+            return "Scan a one-time QR code to connect to \(target.label)."
+        }
+        return "Scan a one-time QR code to connect T3 Notch on iPhone."
     }
 
     private var connectionText: String {
@@ -995,6 +1154,124 @@ private struct ConnectionPage: View {
         case .failed(let reason): return "Can't reach it: \(reason)"
         case .unavailable(let reason): return "Can't pair: \(reason)"
         }
+    }
+}
+
+/// Inline QR code card under Connection → iPhone.
+private struct PhonePairingCard: View {
+    @Bindable var model: SettingsModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            let targets = model.phonePairingTargets
+            if targets.count > 1 {
+                HStack(spacing: 10) {
+                    Text("Machine").font(.system(size: 12)).foregroundStyle(.secondary)
+                    Spacer(minLength: 8)
+                    Choice(selection: Binding(
+                        get: { model.phonePairingTargetId ?? targets[0].id },
+                        set: { model.showPhonePairing(targetId: $0) }
+                    ), options: targets.map { ($0.id, $0.label) })
+                }
+            }
+
+            if model.phonePairingBusy {
+                HStack(spacing: 14) {
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(.white.opacity(0.06))
+                        .frame(width: 136, height: 136)
+                        .overlay(ProgressView().controlSize(.small))
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Making a one-time code…").font(.system(size: 13, weight: .medium))
+                        Text("Ask T3 Code for a short-lived pairing credential.")
+                            .font(.system(size: 11)).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer(minLength: 0)
+                }
+            } else if let error = model.phonePairingError {
+                HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Could not make a QR code").font(.system(size: 13, weight: .medium))
+                        Text(error).font(.system(size: 11)).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer(minLength: 8)
+                    Pill("Try again") { model.showPhonePairing(targetId: model.phonePairingTargetId) }
+                }
+            } else if let code = model.phonePairingCode, let qr = model.phonePairingQR {
+                TimelineView(.periodic(from: .now, by: 1)) { context in
+                    let remaining = max(0, Int(code.expiresAt.timeIntervalSince(context.date).rounded(.down)))
+                    let expired = remaining == 0
+                    HStack(alignment: .top, spacing: 14) {
+                        qrTile(image: qr, expired: expired)
+                        VStack(alignment: .leading, spacing: 10) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(code.targetLabel).font(.system(size: 13, weight: .semibold))
+                                Text(code.hostLabel).font(.system(size: 11)).foregroundStyle(.secondary)
+                                    .lineLimit(1).truncationMode(.middle)
+                            }
+                            Text(expired ? "Code expired." : "One-time code · \(Self.countdown(remaining))")
+                                .font(.system(size: 11).monospacedDigit())
+                                .foregroundStyle(expired ? Color.orange : Color.secondary)
+                            HStack(spacing: 8) {
+                                Pill(model.phonePairingCopied ? "Copied" : "Copy link") {
+                                    model.copyPhonePairingLink()
+                                }
+                                .disabled(expired)
+                                .opacity(expired ? 0.45 : 1)
+                                Pill("New code") {
+                                    model.showPhonePairing(targetId: model.phonePairingTargetId)
+                                }
+                            }
+                            if model.routeHasKey {
+                                HStack(spacing: 8) {
+                                    Text("Include routing key").font(.system(size: 11)).foregroundStyle(.secondary)
+                                    Spacer(minLength: 4)
+                                    Switch(isOn: Binding(
+                                        get: { model.phoneIncludeRouteKey },
+                                        set: { model.setPhoneIncludeRouteKey($0) }
+                                    ))
+                                }
+                                .padding(.top, 2)
+                            }
+                        }
+                        Spacer(minLength: 0)
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 10).padding(.vertical, 12)
+        .contentShape(Rectangle())
+        .onHover { inside in
+            if inside { withAnimation(Motion.content) { model.focus = .phonePairing } }
+        }
+    }
+
+    @ViewBuilder
+    private func qrTile(image: CGImage, expired: Bool) -> some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(.white)
+            Image(decorative: image, scale: 1)
+                .interpolation(.none)
+                .resizable()
+                .scaledToFit()
+                .padding(11)
+                .opacity(expired ? 0.28 : 1)
+            if expired {
+                Text("Expired")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 9).padding(.vertical, 4)
+                    .background(Capsule().fill(.black.opacity(0.78)))
+            }
+        }
+        .frame(width: 136, height: 136)
+    }
+
+    private static func countdown(_ seconds: Int) -> String {
+        String(format: "%d:%02d", seconds / 60, seconds % 60)
     }
 }
 
@@ -1150,7 +1427,7 @@ private struct ExplainerPanel: View {
                         note: "Click a shortcut and press the new keys. Esc cancels.")
         case .connection:
             return Info(hero: .symbol("point.3.connected.trianglepath.dotted"), title: "Connection",
-                        text: "T3 Notch talks to the T3 Code app on this Mac. Through it, it also shows the chats of the machines T3 Code links to, and connects to them on its own.",
+                        text: "T3 Notch talks to the T3 Code app on this Mac. Through it, it also shows the chats of the machines T3 Code links to, and pairs the T3 Notch iPhone app.",
                         note: nil)
         case .about:
             return Info(hero: .symbol("sparkles"), title: "About",
@@ -1287,6 +1564,10 @@ private struct ExplainerPanel: View {
             return Info(hero: .symbol("server.rack"), title: env.label,
                         text: "A machine T3 Code links to. Its chats are in your list, and what you send goes straight to it, at \(address).",
                         note: note)
+        case .phonePairing:
+            return Info(hero: .symbol("qrcode"), title: "Pair iPhone",
+                        text: "Shows a one-time QR code for the T3 Notch iPhone app. Scan it in T3 Notch or with the Camera app to connect without typing a server address or token.",
+                        note: "Each code works once and expires after a few minutes.")
         case .newToken:
             return Info(hero: .symbol("key"), title: "New access token",
                         text: "T3 Notch signs in to T3 Code with a token of its own, made on first launch. Make a new one if it keeps failing to connect after T3 Code was reinstalled or reset.")

@@ -37,6 +37,7 @@ final class Store {
     private(set) var protocolBreak: ProtocolBreak?
     private(set) var runtime: T3Runtime?
     private(set) var environmentId: String?
+    private(set) var environmentLabel: String?
 
     /// Active (non-archived) thread shells of every environment, by `key(env, id)`. A reader
     /// depends on every change to any chat (`shellVersion`). Busy agents change their chats
@@ -666,6 +667,7 @@ final class Store {
         let url = runtime.httpBase.appendingPathComponent(".well-known/t3/environment")
         if let (data, _) = try? await URLSession.shared.data(from: url), let json = try? JSON.parse(data) {
             environmentId = json["environmentId"].string ?? json["id"].string ?? json["environment"]["id"].string
+            environmentLabel = json["label"].string.flatMap { $0.isEmpty ? nil : $0 }
         }
         // A chat picked before linked environments is a bare thread id on this server.
         if let env = environmentId, let old = focusedThreadId, !old.contains("/") {
@@ -726,7 +728,7 @@ final class Store {
 
     /// Asks the local server for a pairing with a linked environment. A token from before
     /// linked environments lacks `access:write`; mint one with it once, then ask again.
-    private func requestPairing(_ environmentId: String) async throws -> JSON {
+    func requestPairing(_ environmentId: String) async throws -> JSON {
         if Store.readOnly { throw AppError.auth("read-only check: no new pairing") }
         do {
             return try await rpc.call("peerLinks.pairClient", ["environmentId": .string(environmentId)])

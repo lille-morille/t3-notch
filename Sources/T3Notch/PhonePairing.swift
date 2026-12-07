@@ -1,0 +1,309 @@
+import AppKit
+import CoreImage
+import CoreImage.CIFilterBuiltins
+import Foundation
+
+/// One-time QR pairing for the T3 Notch iPhone app.
+///
+/// The iPhone connects directly to a reachable HTTPS T3 Code server: either a linked environment
+/// (through `peerLinks.pairClient` on the local T3 server) or this Mac when Tailscale Serve
+/// exposes the local T3 server over HTTPS (through `POST /api/auth/pairing-token`).
+enum PhonePairing {
+    /// A T3 Code server the iPhone can pair with.
+    struct Target: Identifiable, Hashable, Sendable {
+        enum Kind: Hashable, Sendable {
+            case linked(environmentId: String, cachedBase: URL?)
+            case local(localBase: URL, httpsOrigin: String)
+        }
+
+        let id: String
+        let label: String
+        let originHint: String?
+        let kind: Kind
+    }
+
+    /// A one-time pairing code ready to render as a QR code or copy as a `t3notch://pair` link.
+    struct IssuedCode: Equatable, Sendable {
+        let targetId: String
+        let targetLabel: String
+        let origin: String
+        let credential: String
+        let expiresAt: Date
+
+        var hostLabel: String {
+            URL(string: origin)?.host() ?? origin
+        }
+
+        func url(openRouterKey: String? = nil) -> String {
+            PhonePairing.pairingURL(origin: origin, code: credential, openRouterKey: openRouterKey)
+        }
+    }
+
+    struct PairingError: LocalizedError, Sendable {
+        let message: String
+        var errorDescription: String? { message }
+    }
+
+    /// Scopes requested for the iPhone companion app, matching `LinkedEnvironment.scopes`.
+    static let scopes = ["orchestration:read", "orchestration:operate", "filesystem:read"]
+
+    /// Builds the `t3notch://pair` URL parsed by `PairingPayload` on iOS and opened by Camera.
+    static func pairingURL(origin: String, code: String, openRouterKey: String? = nil) -> String {
+        var comps = URLComponents()
+        comps.scheme = "t3notch"
+        comps.host = "pair"
+        var items: [URLQueryItem] = [
+            URLQueryItem(name: "server", value: origin),
+            URLQueryItem(name: "code", value: code),
+        ]
+        if let key = openRouterKey?.trimmingCharacters(in: .whitespacesAndNewlines), !key.isEmpty {
+            items.append(URLQueryItem(name: "openrouter", value: key))
+        }
+        comps.queryItems = items
+        return comps.string ?? "t3notch://pair?server=\(origin)&code=\(code)"
+    }
+
+    /// Renders a crisp monochrome QR code `CGImage` for `payload`, or nil if CoreImage fails.
+    static func qrImage(for payload: String) -> CGImage? {
+        let filter = CIFilter.qrCodeGenerator()
+        filter.message = Data(payload.utf8)
+        filter.correctionLevel = "M"
+        guard let output = filter.outputImage else { return nil }
+        return CIContext().createCGImage(output, from: output.extent)
+    }
+
+    /// The machines this Mac can currently pair an iPhone to.
+    @MainActor
+    static func targets(store: Store, localHTTPSOrigin: String?) -> [Target] {
+        var list: [Target] = []
+        if store.connection == .connected, let runtime = store.runtime, let origin = localHTTPSOrigin {
+            let label = store.environmentLabel ?? "This Mac"
+            list.append(Target(id: "local", label: label, originHint: origin,
+                               kind: .local(localBase: runtime.httpBase, httpsOrigin: origin)))
+        }
+        let linked = store.linked.values
+            .filter { $0.state == .connected }
+            .sorted { $0.label.localizedCaseInsensitiveCompare($1.label) == .orderedAscending }
+        for env in linked {
+            let hint = env.httpBase.flatMap { canonicalHTTPSOrigin($0.absoluteString) }
+            list.append(Target(id: env.id, label: env.label, originHint: hint,
+                               kind: .linked(environmentId: env.id, cachedBase: env.httpBase)))
+        }
+        return list
+    }
+
+    /// Issues a one-time pairing code for `target`.
+    @MainActor
+    static func issue(for target: Target, store: Store) async throws -> IssuedCode {
+        if Store.readOnly { throw PairingError(message: "Read-only check: no pairing code issued.") }
+        if Store.demo {
+            let origin = target.originHint ?? "https://fry.example.ts.net"
+            return IssuedCode(targetId: target.id, targetLabel: target.label, origin: origin,
+                              credential: "DEMOCODE1234", expiresAt: Date().addingTimeInterval(300))
+        }
+        switch target.kind {
+        case .linked(let environmentId, let cachedBase):
+            return try await issueLinked(environmentId: environmentId, label: target.label,
+                                         cachedBase: cachedBase, store: store)
+        case .local(let localBase, let httpsOrigin):
+            return try await issueLocal(targetId: target.id, label: target.label,
+                                        localBase: localBase, httpsOrigin: httpsOrigin)
+        }
+    }
+
+    @MainActor
+    private static func issueLinked(environmentId: String, label: String,
+                                    cachedBase: URL?, store: Store) async throws -> IssuedCode {
+        let pairing: JSON
+        do {
+            pairing = try await store.requestPairing(environmentId)
+        } catch {
+            throw PairingError(message: "\(error)")
+        }
+        guard pairing["type"].string == "credential",
+              let credential = pairing["credential"].string, !credential.isEmpty else {
+            let reason = pairing["reason"].string
+            throw PairingError(message: describeUnsupported(reason, label: label))
+        }
+        let urls = (pairing["urls"].array ?? []).compactMap(\.string)
+        let origin = cachedBase.flatMap { canonicalHTTPSOrigin($0.absoluteString) }
+            ?? urls.compactMap(canonicalHTTPSOrigin).first
+        guard let origin else {
+            throw PairingError(message: "\(label) has no HTTPS address the iPhone can reach.")
+        }
+        let resolvedLabel = pairing["label"].string.flatMap { $0.isEmpty ? nil : $0 } ?? label
+        let expiresAt = parseISO8601(pairing["expiresAt"].string) ?? Date().addingTimeInterval(180)
+        return IssuedCode(targetId: environmentId, targetLabel: resolvedLabel, origin: origin,
+                          credential: credential, expiresAt: expiresAt)
+    }
+
+    private static func issueLocal(targetId: String, label: String,
+                                   localBase: URL, httpsOrigin: String) async throws -> IssuedCode {
+        var token = Auth.storedToken() ?? Auth.savedToken()
+        if token == nil {
+            token = try await Auth.issueToken()
+        }
+        guard let currentToken = token else {
+            throw PairingError(message: "No local T3 Code access token.")
+        }
+
+        do {
+            return try await postPairingToken(token: currentToken, targetId: targetId, label: label,
+                                              localBase: localBase, httpsOrigin: httpsOrigin)
+        } catch let err as HTTPStatusError where err.status == 401 || err.status == 403 {
+            // An older local token may lack `access:write`; mint one and retry once.
+            let fresh = try await Auth.issueToken()
+            return try await postPairingToken(token: fresh, targetId: targetId, label: label,
+                                              localBase: localBase, httpsOrigin: httpsOrigin)
+        }
+    }
+
+    private struct HTTPStatusError: Error {
+        let status: Int
+        let detail: String
+    }
+
+    private static func postPairingToken(token: String, targetId: String, label: String,
+                                         localBase: URL, httpsOrigin: String) async throws -> IssuedCode {
+        var req = URLRequest(url: localBase.appendingPathComponent("api/auth/pairing-token"))
+        req.httpMethod = "POST"
+        req.timeoutInterval = 12
+        req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        let payload = JSON.object([
+            "label": .string("T3 Notch iOS"),
+            "scopes": .array(scopes.map(JSON.string)),
+        ])
+        req.httpBody = payload.encoded()
+
+        let (data, response) = try await URLSession.shared.data(for: req)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        guard status == 200 else {
+            let detail = (try? JSON.parse(data))?["message"].string
+                ?? String(decoding: data.prefix(160), as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+            if status == 401 || status == 403 {
+                throw HTTPStatusError(status: status, detail: detail)
+            }
+            throw PairingError(message: "T3 Code refused the pairing code (HTTP \(status)).\(detail.isEmpty ? "" : " \(detail)")")
+        }
+        guard let json = try? JSON.parse(data),
+              let credential = json["credential"].string, !credential.isEmpty else {
+            throw PairingError(message: "T3 Code returned no pairing credential.")
+        }
+        let expiresAt = parseISO8601(json["expiresAt"].string) ?? Date().addingTimeInterval(300)
+        return IssuedCode(targetId: targetId, targetLabel: label, origin: httpsOrigin,
+                          credential: credential, expiresAt: expiresAt)
+    }
+
+    /// Finds an HTTPS Tailscale Serve origin on this Mac that proxies `port`, or nil if none.
+    static func detectLocalHTTPSOrigin(port: Int, runtimeOrigin: String?) async -> String? {
+        if let runtimeOrigin, let https = canonicalHTTPSOrigin(runtimeOrigin) {
+            return https
+        }
+        guard !Store.readOnly, let binary = tailscaleBinary() else { return nil }
+        return await Task.detached(priority: .utility) {
+            guard let data = runProcess(binary, args: ["serve", "status", "--json"], timeout: 2.5) else { return nil }
+            return parseTailscaleServeOrigin(data: data, targetPort: port)
+        }.value
+    }
+
+    /// Parses `tailscale serve status --json` and returns the HTTPS origin proxying `targetPort`.
+    static func parseTailscaleServeOrigin(data: Data, targetPort: Int) -> String? {
+        guard let root = try? JSON.parse(data), let web = root["Web"].object else { return nil }
+        for (hostPort, entry) in web.sorted(by: { $0.key < $1.key }) {
+            guard let handlers = entry["Handlers"].object else { continue }
+            for (path, handler) in handlers where path == "/" || path.isEmpty {
+                guard let proxy = handler["Proxy"].string,
+                      let proxyURL = URL(string: proxy),
+                      proxyURL.port == targetPort,
+                      let proxyHost = proxyURL.host()?.lowercased(),
+                      proxyHost == "127.0.0.1" || proxyHost == "localhost" || proxyHost == "::1"
+                else { continue }
+                if let origin = httpsOrigin(fromHostPort: hostPort) {
+                    return origin
+                }
+            }
+        }
+        return nil
+    }
+
+    static func canonicalHTTPSOrigin(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let url = URL(string: trimmed),
+              let comps = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              comps.scheme?.lowercased() == "https",
+              let host = comps.host?.lowercased(), !host.isEmpty,
+              host != "localhost", host != "127.0.0.1", host != "::1"
+        else { return nil }
+        if let port = comps.port, port != 443 {
+            return "https://\(host):\(port)"
+        }
+        return "https://\(host)"
+    }
+
+    private static func httpsOrigin(fromHostPort hostPort: String) -> String? {
+        let trimmed = hostPort.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if let colon = trimmed.lastIndex(of: ":"),
+           let port = Int(trimmed[trimmed.index(after: colon)...]) {
+            let host = String(trimmed[..<colon]).trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+            return canonicalHTTPSOrigin(port == 443 ? "https://\(host)" : "https://\(host):\(port)")
+        }
+        return canonicalHTTPSOrigin("https://\(trimmed)")
+    }
+
+    private static func tailscaleBinary() -> URL? {
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        let candidates = [
+            "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
+            "/usr/local/bin/tailscale",
+            "/opt/homebrew/bin/tailscale",
+            "\(home)/.nix-profile/bin/tailscale",
+            "/etc/profiles/per-user/\(NSUserName())/bin/tailscale",
+            "/run/current-system/sw/bin/tailscale",
+        ]
+        let fm = FileManager.default
+        for path in candidates where fm.isExecutableFile(atPath: path) {
+            return URL(fileURLWithPath: path)
+        }
+        return nil
+    }
+
+    private static func runProcess(_ executable: URL, args: [String], timeout: TimeInterval) -> Data? {
+        let proc = Process()
+        proc.executableURL = executable
+        proc.arguments = args
+        let out = Pipe()
+        proc.standardOutput = out
+        proc.standardError = FileHandle.nullDevice
+        let done = DispatchSemaphore(value: 0)
+        proc.terminationHandler = { _ in done.signal() }
+        do { try proc.run() } catch { return nil }
+        if done.wait(timeout: .now() + timeout) == .timedOut {
+            proc.terminate()
+            return nil
+        }
+        guard proc.terminationStatus == 0 else { return nil }
+        return out.fileHandleForReading.readDataToEndOfFile()
+    }
+
+    private static func parseISO8601(_ raw: String?) -> Date? {
+        guard let raw, !raw.isEmpty else { return nil }
+        let withFrac = ISO8601DateFormatter()
+        withFrac.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let d = withFrac.date(from: raw) { return d }
+        let plain = ISO8601DateFormatter()
+        plain.formatOptions = [.withInternetDateTime]
+        return plain.date(from: raw)
+    }
+
+    private static func describeUnsupported(_ reason: String?, label: String) -> String {
+        switch reason {
+        case "link_access": return "\(label) is linked below full access, so it can't pair iPhone."
+        case "version": return "\(label) runs an older T3 version that can't pair iPhone."
+        case "refused": return "\(label) refused to issue a pairing code."
+        case "unreachable": return "T3 Code can't reach \(label) right now."
+        default: return "Can't pair \(label) (\(reason ?? "unknown"))."
+        }
+    }
+}

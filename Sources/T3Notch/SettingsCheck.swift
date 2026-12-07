@@ -22,7 +22,7 @@ enum SettingsCheck {
         .select: [.holdSelect, .holdKeys, .selectFreeze, .selectComment, .selectSends, .permissions, .browserExtension],
         .routing: [.routeSelections, .routeKey, .routeEndpoint, .routeModel, .routeRules, .routeReads],
         .shortcuts: [.islandKey, .dotKey, .holdKeys, .wrongRouteKey, .chatsKey, .openInT3Key],
-        .connection: [.t3, .environment(""), .newToken, .logs],
+        .connection: [.t3, .environment(""), .phonePairing, .newToken, .logs],
         .about: [.updates, .quit],
     ]
 
@@ -82,6 +82,16 @@ enum SettingsCheck {
             }
         }
         sheet(columns, dir.appendingPathComponent("explainers-min.png"))
+        // Connection tab with the iPhone QR card open, at default and smallest sizes.
+        model.tab = .connection
+        model.focus = .phonePairing
+        model.previewPhonePairingForCheck()
+        for (sizeName, size) in [("default", SettingsController.size), ("min", SettingsController.minSize)] {
+            window.setContentSize(size)
+            await settle()
+            if let rep = render(window) { save(rep, dir.appendingPathComponent("connection-qr-\(sizeName).png")) }
+        }
+        model.hidePhonePairing()
         model.focus = nil
         model.tab = .general
         // `--settings-hold S` keeps the window open S seconds at its default size, so a script
