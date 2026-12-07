@@ -759,6 +759,7 @@ final class PanelController {
     private let answerShelf = AnswerShelf.standard()
     /// The chat each request with answers belongs to, by request id.
     private var answerThreads: [String: String] = [:]
+    var answerRequestsForCheck: Int { answerThreads.count }
 
     private func startAnswers() {
         for (request, entry) in answerShelf.load() {
@@ -812,11 +813,11 @@ final class PanelController {
     /// chat itself is gone from an environment that is loaded.
     private func pruneAnswers() {
         let threads = store.threads
-        guard !answerThreads.isEmpty, !threads.isEmpty else { return }
-        let environments = Set(threads.keys.compactMap { $0.split(separator: "/").first.map(String.init) })
+        guard !answerThreads.isEmpty else { return }
+        // Only the few chats with answers: this runs on each change to any chat.
         let gone = answerThreads.filter { request, thread in
             if let t = threads[thread] { return t["pendingRuntimeRequest"]["id"].string != request }
-            return environments.contains(thread.split(separator: "/").first.map(String.init) ?? "")
+            return store.hasRows(in: thread.split(separator: "/").first.map(String.init) ?? "")
         }
         for request in gone.keys { dropAnswers(request) }
     }

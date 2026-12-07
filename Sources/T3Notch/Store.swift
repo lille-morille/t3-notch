@@ -52,6 +52,9 @@ final class Store {
 
     /// Every change to `rows` goes through here or `setRows`, and bumps `shellVersion` after.
     private func setRow(_ key: String, _ row: JSON?) {
+        if (rows[key] == nil) != (row == nil), let env = key.split(separator: "/").first {
+            rowCounts[String(env), default: 0] += row == nil ? -1 : 1
+        }
         rows[key] = row
         if key == focusedThreadId { targetRevision &+= 1 }
         let waits = row.map(Self.waits) ?? false
@@ -69,6 +72,8 @@ final class Store {
 
     private func setRows(_ new: [String: JSON]) {
         rows = new
+        rowCounts = [:]
+        for key in new.keys { if let env = key.split(separator: "/").first { rowCounts[String(env), default: 0] += 1 } }
         targetRevision &+= 1
         let waits = Set(new.compactMap { Self.waits($0.value) ? $0.key : nil })
         if waits != waitingKeys {
@@ -77,6 +82,12 @@ final class Store {
         }
         lastOpenedKnown = false
     }
+
+    /// How many rows each environment has, kept with each change to `rows`.
+    @ObservationIgnored private var rowCounts: [String: Int] = [:]
+
+    /// The environment has chats loaded. Not observed: read it after reading `threads`.
+    func hasRows(in environmentId: String) -> Bool { rowCounts[environmentId, default: 0] > 0 }
 
     /// The chats that wait for an approval or an answer, kept with each change to `rows`.
     @ObservationIgnored private var waitingKeys: Set<String> = []
@@ -807,12 +818,13 @@ final class Store {
     @ObservationIgnored private var savedShells = Set<String>()
 
     /// Writes a linked environment's rows to disk: soon after the first snapshot, then at
-    /// most once in a minute. The rows can be megabytes, and a busy environment changes often.
+    /// most once in five minutes. The rows can be megabytes, and a busy environment changes
+    /// often. The copy only shows the chats at launch until the link connects, so it may be old.
     private func saveShellSoon(_ environmentId: String) {
         guard shellSaveTasks[environmentId] == nil else { return }
         let first = !savedShells.contains(environmentId)
         shellSaveTasks[environmentId] = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(first ? 3 : 60))
+            try? await Task.sleep(for: .seconds(first ? 3 : 300))
             guard let self else { return }
             self.shellSaveTasks[environmentId] = nil
             // Not while a snapshot is only partly in, and not after the link is gone.
@@ -822,7 +834,7 @@ final class Store {
             let projects = self.projects.filter { $0.key.hasPrefix(prefix) }.map(\.value)
             self.savedShells.insert(environmentId)
             guard !Store.readOnly else { return }
-            // The encoding takes a quarter of a second for a big environment: not on the main thread.
+            // The encoding takes tens of milliseconds for a big environment: not on the main thread.
             Task.detached(priority: .utility) {
                 let data = JSON.object(["threads": .array(threads), "projects": .array(projects)]).encoded()
                 ShellCache.write(environmentId, data)

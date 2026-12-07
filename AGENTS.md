@@ -30,11 +30,14 @@ dev copy (`pkill -f "/T3 Notch Dev.app/Contents/MacOS/"`) and start the release
   first and shrinks after the ear's animation. `--render-notch <dir>` draws the ear's states to PNG files and quits;
   `--render-dots <file>` draws the README's picture.
 - `Sources/T3Notch/IdleCheck.swift`: `--idle-check [--idle-seconds S] [--idle-hover]` runs the closed island
-  and the dot on 300 fake chats (no T3, beside the installed copy): quiet, other chats changing four times a
-  second, the focused chat changing as its agent works, then the pointer moving 60 times a second. It prints
-  the CPU and wake-ups and fails when the closed island or the dot draws, a pointer move reaches the app, or
-  the CPU goes over 0.3 % (quiet, pointer) or 0.6 % (busy, focused). The island holds its content only while
-  its window is on screen (`ui.canvasOnScreen`). `--idle-hover` also moves the real pointer onto the notch and back, and checks that the island
+  and the dot on 3,000 fake chats (no T3, beside the installed copy; the focused chat asks a question, so the
+  island keeps its answers): quiet, other chats changing four times a second, the focused chat changing as its
+  agent works, then the pointer moving 60 times a second. It prints the CPU and wake-ups and fails when the
+  closed island or the dot draws, a pointer move reaches the app, or the CPU goes over 0.3 % (quiet, pointer)
+  or 0.6 % (busy, focused). Then it measures one change of the ear's count, one open and close of the island
+  (its body runs a few times, not on each frame: a frame read during the animation goes in an object that only
+  the view using it reads, as `ComposerFrames`) and the encoding of all chats as a linked server's saved shell.
+  The island holds its content only while its window is on screen (`ui.canvasOnScreen`). `--idle-hover` also moves the real pointer onto the notch and back, and checks that the island
   peeks. Run it after a change to the store or the closed notch. Its rules: what shows while the island is
   closed reads `store.targetThread` and the kept `store.indicator`, never `store.threads` (each change to any
   chat reaches every reader of it); work for each shell update is kept with `setRow`, not a pass over all

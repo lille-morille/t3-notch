@@ -3,8 +3,9 @@ import Darwin
 
 /// `T3Notch --idle-check [--idle-seconds S]` measures what the app costs while it waits: the
 /// island closed, the status dot showing, and no change to the focused chat. It runs the real
-/// island and dot on a fake store with 300 chats (as `--demo` does: no T3, nothing sent, the
-/// installed copy keeps running) in two parts:
+/// island and dot on a fake store with 3,000 chats, as many as a Mac with a linked server has
+/// (as `--demo` does: no T3, nothing sent, the installed copy keeps running). The focused chat
+/// asks a question, so the island keeps its answers. In parts:
 ///
 /// - quiet: nothing changes;
 /// - busy: other chats change four times a second, as busy agents in T3 make them do;
@@ -12,6 +13,9 @@ import Darwin
 /// - pointer: the pointer moves 60 times a second away from the notch, as it does while you
 ///   work in other apps. A helper process posts the moves at the pointer's own place, so the
 ///   pointer stays where it is and the posting costs this process nothing.
+///
+/// It then measures one change of the dot's count (the ear animates), one open and close of
+/// the island, and the encoding of all chats as the saved shell of a linked server.
 ///
 /// `--idle-hover` adds a test of "Open on hover" at the end: it moves the real pointer onto the
 /// notch and back.
@@ -31,6 +35,13 @@ enum IdleCheck {
     /// CPU limits in percent of one core, for each part.
     static let quietLimit = 0.3
     static let busyLimit = 0.6
+    /// CPU limits in milliseconds for one ear change, one open and close, and one save.
+    static let earLimit = 60.0
+    static let openLimit = 800.0
+    /// The island's body runs a few times for an open, not on each frame of its animation.
+    static let openBodiesLimit = 10
+    static let saveLimit = 60.0
+    static let chats = 3000
 
     static var asked: Bool { CommandLine.arguments.contains("--idle-check") }
 
@@ -64,7 +75,7 @@ enum IdleCheck {
         (self.store, self.panel, self.dot) = (store, panel, dot)
         store.demoConnect()
         store.demoApply(["kind": "snapshot", "snapshot": [
-            "snapshotSequence": .number(1), "threads": .array((0..<300).map { thread($0, tick: 0) }),
+            "snapshotSequence": .number(1), "threads": .array((0..<chats).map { thread($0, tick: 0) }),
             "projects": .array((0..<5).map { .object(["id": .string("p\($0)"), "title": .string("Project \($0)"),
                                                       "workspaceRoot": .string("/tmp/p\($0)")]) }),
         ]])
@@ -80,7 +91,7 @@ enum IdleCheck {
             for _ in 0..<4 {
                 tick += 1
                 store.demoApply(["kind": "thread.updated", "location": "active",
-                                 "thread": thread(1 + tick % 299, tick: tick)])
+                                 "thread": thread(1 + tick % (chats - 1), tick: tick)])
                 try? await Task.sleep(for: .milliseconds(250))
             }
         }
@@ -100,9 +111,11 @@ enum IdleCheck {
             while helper.isRunning { try? await Task.sleep(for: .milliseconds(250)) }
         }
         var failures: [String] = []
-        print(String(format: "visible: dot %@ (%d waiting), island %@", dot.visibleForCheck ? "showing" : "hidden",
-                     store.waitingCount, panel.mode == .hidden ? "closed" : "open"))
-        if store.waitingCount != 2 { failures.append("the dot counts \(store.waitingCount) waiting chats, not 2") }
+        print(String(format: "visible: dot %@ (%d waiting), island %@, answers kept for %d requests",
+                     dot.visibleForCheck ? "showing" : "hidden", store.waitingCount,
+                     panel.mode == .hidden ? "closed" : "open", panel.answerRequestsForCheck))
+        if store.waitingCount != 3 { failures.append("the dot counts \(store.waitingCount) waiting chats, not 3") }
+        if panel.answerRequestsForCheck == 0 { failures.append("the island keeps no answers, so the busy part misses their upkeep") }
         let sensors = panel.hoverSensor.rectsForCheck
         print("hover: sensors over \(sensors.count) notches \(sensors.map { NSStringFromRect($0) }), global mouse monitor \(panel.mouseMonitorForCheck ? "on" : "off")")
         if Settings.expandOnHover, sensors.isEmpty, NSScreen.screens.contains(where: { NotchHoverSensor.rect(for: $0) != nil }) {
@@ -119,6 +132,7 @@ enum IdleCheck {
             if m.mouse > 0 { failures.append("\(name): \(m.mouse) pointer moves reached the app") }
         }
         if !dot.visibleForCheck { failures.append("the dot did not show") }
+        failures += await costs(store: store, panel: panel, tick: &tick)
         // Last: the island peeks, and the dot makes way for it.
         if CommandLine.arguments.contains("--idle-hover"), let rect = sensors.first {
             if let failure = await hoverTest(rect, panel: panel) { failures.append(failure) }
@@ -129,6 +143,47 @@ enum IdleCheck {
         }
         failures.forEach { print("FAIL: \($0)") }
         exit(1)
+    }
+
+    /// What one ear change, one open and close of the island, and one save of the shell cost.
+    private static func costs(store: Store, panel: PanelController, tick: inout Int) async -> [String] {
+        var failures: [String] = []
+        // A chat starts and stops waiting: the count in the ear changes and animates.
+        var waits = false
+        let ear = await measure(for: 8) {
+            waits.toggle()
+            tick += 1
+            store.demoApply(["kind": "thread.updated", "location": "active", "thread": thread(9, tick: tick, waits: waits)])
+            try? await Task.sleep(for: .seconds(2))
+        }
+        let earMs = ear.cpu * 10 * 2
+        // The island opens, settles, closes and settles.
+        let open = await measure(for: 8) {
+            panel.expand()
+            try? await Task.sleep(for: .seconds(1))
+            panel.hide()
+            try? await Task.sleep(for: .seconds(1))
+        }
+        let openMs = open.cpu * 10 * 2
+        // All chats encoded as the saved shell of a linked server is, and read back.
+        let rows = Array(store.threads.values)
+        let before = cpuSeconds()
+        let data = JSON.object(["threads": .array(rows), "projects": []]).encoded()
+        let saveMs = (cpuSeconds() - before) * 1000
+        let same = (try? JSON.parse(data))?["threads"].array == rows
+        print(String(format: "ear: %.1f ms per count change, island bodies %d, dot bodies %d", earMs, ear.island, ear.dot))
+        print(String(format: "open: %.1f ms per open and close, island bodies %d", openMs, open.island))
+        print(String(format: "save: %.1f ms for %d chats (%d KB), read back %@", saveMs, rows.count, data.count / 1024,
+                     same ? "the same" : "different"))
+        if earMs > earLimit { failures.append(String(format: "one ear change costs %.1f ms > %.0f ms", earMs, earLimit)) }
+        if openMs > openLimit { failures.append(String(format: "one open and close costs %.1f ms > %.0f ms", openMs, openLimit)) }
+        // Four opens in the 8 seconds.
+        if open.island > 4 * openBodiesLimit {
+            failures.append("the island drew \(open.island / 4) times for one open and close, more than \(openBodiesLimit)")
+        }
+        if saveMs > saveLimit { failures.append(String(format: "the save costs %.1f ms > %.0f ms", saveMs, saveLimit)) }
+        if !same { failures.append("the saved shell does not read back the same") }
+        return failures
     }
 
     /// `--idle-hover`: puts the pointer on the notch, waits for the island's peek, and puts the
@@ -180,12 +235,13 @@ enum IdleCheck {
     private static let stamps = ISO8601DateFormatter()
 
     /// A chat row as T3's shell stream sends it. Its times move with `tick`. Two chats wait for
-    /// an approval all the time, so the dot shows a count.
-    private static func thread(_ i: Int, tick: Int, running: Bool = false) -> JSON {
+    /// an approval all the time, and the focused one asks a question, so the dot shows a count.
+    /// Chat 3's title has every kind of character that the encoding escapes.
+    private static func thread(_ i: Int, tick: Int, running: Bool = false, waits: Bool = false) -> JSON {
         let base = Date().addingTimeInterval(Double(-i * 600 + tick))
         let stamp = stamps.string(from: base)
         return .object([
-            "id": .string("t\(i)"), "title": .string("Chat number \(i)"), "projectId": .string("p\(i % 5)"),
+            "id": .string("t\(i)"), "title": .string(i == 3 ? "Fix \"quotes\"\n\ttab \u{1} back\\slash / é 🚀" : "Chat number \(i)"), "projectId": .string("p\(i % 5)"),
             "providerInstanceId": "claudeAgent", "lineage": ["parentThreadId": .null],
             "createdAt": .string(stamp), "updatedAt": .string(stamp), "latestUserMessageAt": .string(stamp),
             "latestRunStartedAt": .string(stamp), "latestRunCompletedAt": tick % 2 == 0 ? .string(stamp) : .null,
@@ -193,8 +249,8 @@ enum IdleCheck {
             "activityRunStatus": running ? "running" : i == 0 ? "idle" : (tick % 2 == 0 ? "idle" : "running"),
             "deletedAt": .null, "archivedAt": .null, "settledAt": i > 40 ? .string(stamp) : .null, "pinnedAt": .null,
             "branch": .null, "opens": ["openedAt": .number(base.timeIntervalSince1970 * 1000)],
-            "pendingRuntimeRequest": i == 5 || i == 7
-                ? ["id": .string("r\(i)"), "kind": "approval", "blocking": true] : .null,
+            "pendingRuntimeRequest": i == 0 ? ["id": "r0", "kind": "user_input", "blocking": true]
+                : i == 5 || i == 7 || waits ? ["id": .string("r\(i)"), "kind": "approval", "blocking": true] : .null,
         ])
     }
 
