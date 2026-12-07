@@ -262,7 +262,7 @@ model which chat a selection belongs to. The default is OpenRouter's Decisions e
   key, on an error or after the 1.5 s, the selection goes where it went before.
 - Before the first call, the app looks for evidence that ties a chat to the selection (at most 300 ms):
   a chat whose messages of the last 2 days named the page's port (a dev server it started, as in
-  `fry:4366`) or the selected element's source file, found with T3's own message search; the chat that a
+  `devbox:5173`) or the selected element's source file, found with T3's own message search; the chat that a
   T3 Code window shows, when you select in that window; and the chat that got your last selection from
   the same page or window. The model gets these as evidence on the chat's line. A selection in a T3 Code
   window goes to the chat it shows at once, with no call.
