@@ -1,0 +1,288 @@
+import AppKit
+import ApplicationServices
+
+// The window under a point (window server) and the accessibility chain inside it. Both run
+// on the picker's queue only.
+
+/// The front-most normal window of another app under the point. Windows of background-only
+/// apps are skipped: they are click-through overlays (such as an agent's cursor layer),
+/// never something you work in.
+final class WindowSource: ChainSource, @unchecked Sendable {
+    private let me = ProcessInfo.processInfo.processIdentifier
+
+    func refine(_ chain: ElementChain, at p: CGPoint) -> ElementChain {
+        guard let (pid, windowID, window) = windowAt(p) else { return ElementChain() }
+        return ElementChain(pid: pid, windowID: windowID, window: window, frames: [window], elements: [nil], labels: [nil])
+    }
+
+    private func windowAt(_ p: CGPoint) -> (pid_t, CGWindowID?, CGRect)? {
+        guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
+                as? [[String: Any]] else { return nil }
+        // The open island is above every app, and it can be picked as any app can.
+        if let island = IslandWindow.current, island.rect.contains(p) { return (me, island.id, island.rect) }
+        for w in list {
+            guard let pid = w[kCGWindowOwnerPID as String] as? pid_t, pid != me,
+                  NSRunningApplication(processIdentifier: pid)?.activationPolicy != .prohibited,
+                  (w[kCGWindowLayer as String] as? Int) == 0,
+                  let b = w[kCGWindowBounds as String] as? [String: CGFloat],
+                  let r = CGRect(dictionaryRepresentation: b as CFDictionary), r.contains(p) else { continue }
+            return (pid, (w[kCGWindowNumber as String] as? NSNumber).map { CGWindowID($0.uint32Value) }, r)
+        }
+        return nil
+    }
+}
+
+/// The accessibility element under the point and its ancestors up to the window.
+final class AXSource: ChainSource, @unchecked Sendable {
+    private var manualAccessibilityPids = Set<pid_t>()
+    /// Apps that did not answer in time, and until when they get no second try.
+    private var slowUntil: [pid_t: Date] = [:]
+    private let me = ProcessInfo.processInfo.processIdentifier
+
+    func refine(_ result: ElementChain, at p: CGPoint) -> ElementChain {
+        let pid = result.pid
+        guard pid != 0, Permission.accessibility.isGranted else { return result }
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.08)
+        if pid != me, !manualAccessibilityPids.contains(pid) {
+            // Electron apps only build their element tree when asked for it.
+            AXUIElementSetAttributeValue(app, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+            manualAccessibilityPids.insert(pid)
+        }
+        var hit: AXUIElement?
+        var error = AXUIElementCopyElementAtPosition(app, Float(p.x), Float(p.y), &hit)
+        if error == .cannotComplete, slowUntil[pid].map({ $0 < Date() }) ?? true {
+            // The first answer of an app can take longer than the timeout. Ask once more with
+            // more time, so a still pointer does not stay on the window. An app that is still
+            // silent gets no second try for a moment: the highlight must not lag behind it.
+            AXUIElementSetMessagingTimeout(app, 0.3)
+            error = AXUIElementCopyElementAtPosition(app, Float(p.x), Float(p.y), &hit)
+            slowUntil[pid] = error == .cannotComplete ? Date().addingTimeInterval(2) : nil
+        }
+        guard error == .success, let element = hit else { return result }
+        var chain = chain(from: Self.deepest(under: element, at: p), pid: pid, windowID: result.windowID, window: result.window)
+        chain.axHit = true
+        return chain
+    }
+
+    /// The hit test of an app can stop at a frame that holds another page (a sandboxed frame
+    /// in a Chromium app, a web view in a native app) and not look inside it. This goes on
+    /// down from the hit: at each level, the smallest child that holds the point.
+    private static func deepest(under start: AXUIElement, at p: CGPoint) -> AXUIElement {
+        var element = start
+        for _ in 0..<10 {
+            var value: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(element, kAXChildrenAttribute as CFString, &value) == .success,
+                  let children = value as? [AXUIElement], !children.isEmpty, children.count <= 200 else { break }
+            var best: (AXUIElement, CGFloat)?
+            for child in children {
+                guard let f = frame(of: child), f.contains(p), f.width >= 4, f.height >= 4 else { continue }
+                let area = f.width * f.height
+                if best.map({ area < $0.1 }) ?? true { best = (child, area) }
+            }
+            guard let next = best?.0 else { break }
+            element = next
+        }
+        return element
+    }
+
+    /// The element and its ancestors up to the window, smallest first, with labels and the
+    /// preferred level.
+    func chain(from start: AXUIElement, pid: pid_t, windowID: CGWindowID?, window: CGRect) -> ElementChain {
+        var element = start
+        var frames: [CGRect] = []
+        var elements: [AXUIElement?] = []
+        var info: [ElementInfo] = []
+        var webArea: (AXUIElement, CGRect)?
+        var reachedTop = false
+        for _ in 0..<14 {
+            let role = Self.string(element, kAXRoleAttribute)
+            if role == "AXWebArea", webArea == nil, let f = Self.frame(of: element) { webArea = (element, f) }
+            if let f = Self.frame(of: element) {
+                let r = f.intersection(window)
+                if !r.isNull, r.width >= 16, r.height >= 12,
+                   frames.last.map({ !$0.isSame(as: r) }) ?? true {
+                    frames.append(r)
+                    elements.append(element)
+                    info.append(ElementInfo(role: role, roleDescription: Self.string(element, kAXRoleDescriptionAttribute),
+                                            name: Self.name(of: element)))
+                }
+            }
+            if role == kAXWindowRole as String { reachedTop = true; break }
+            guard let next = Self.parent(of: element) else { reachedTop = true; break }
+            element = next
+        }
+        // A deep page element: go on up for the web area and the frames around the point,
+        // which the browser extension needs, without adding levels to the chain.
+        var outer: [CGRect] = []
+        if !reachedTop, webArea == nil {
+            for _ in 0..<40 {
+                let role = Self.string(element, kAXRoleAttribute)
+                if role == kAXWindowRole as String { break }
+                if let f = Self.frame(of: element) {
+                    if role == "AXWebArea" { webArea = (element, f); break }
+                    let r = f.intersection(window)
+                    if !r.isNull, r.width >= 16, r.height >= 12, !(outer.last ?? frames.last ?? .null).isSame(as: r) { outer.append(r) }
+                }
+                guard let next = Self.parent(of: element) else { break }
+                element = next
+            }
+        }
+        var labels = info.map(\.label)
+        let preferred = Self.preferredIndex(info, frames: frames, window: window)
+        if frames.last.map({ !$0.isSame(as: window) }) ?? true {
+            frames.append(window); elements.append(nil); labels.append("Window")
+        }
+        var result = ElementChain(pid: pid, windowID: windowID, window: window, frames: frames, elements: elements,
+                                  labels: labels, preferred: preferred)
+        result.outerFrames = outer
+        if let (e, f) = webArea {
+            result.webAreaElement = e
+            result.webArea = f.intersection(window)
+        }
+        return result
+    }
+
+    /// The previous or next sibling of `element` with a usable frame, and its chain.
+    func siblingChain(of element: AXUIElement, direction: Int, pid: pid_t, windowID: CGWindowID?,
+                      window: CGRect) -> ElementChain? {
+        var parent: CFTypeRef?, children: CFTypeRef?
+        // One key press, not a stream of hovers: a busy app gets more time to answer.
+        AXUIElementSetMessagingTimeout(element, 0.3)
+        guard AXUIElementCopyAttributeValue(element, kAXParentAttribute as CFString, &parent) == .success,
+              let par = parent, CFGetTypeID(par) == AXUIElementGetTypeID(),
+              { AXUIElementSetMessagingTimeout(par as! AXUIElement, 0.3); return true }(),
+              AXUIElementCopyAttributeValue(par as! AXUIElement, kAXChildrenAttribute as CFString, &children) == .success,
+              let list = children as? [AXUIElement],
+              let start = list.firstIndex(where: { CFEqual($0, element) }) else { return nil }
+        var i = start + direction
+        while list.indices.contains(i) {
+            AXUIElementSetMessagingTimeout(list[i], 0.08)
+            if let f = Self.frame(of: list[i])?.intersection(window), !f.isNull, f.width >= 16, f.height >= 12 {
+                return chain(from: list[i], pid: pid, windowID: windowID, window: window)
+            }
+            i += direction
+        }
+        return nil
+    }
+
+    struct ElementInfo {
+        let role: String?
+        let roleDescription: String?
+        let name: String?
+
+        var label: String? {
+            let kind = roleDescription.map { $0.prefix(1).uppercased() + $0.dropFirst() }
+            switch (kind, name) {
+            case let (k?, n?): return "\(k) · \(n)"
+            case let (k?, nil): return k
+            case let (nil, n?): return n
+            default: return nil
+            }
+        }
+    }
+
+    static let controlRoles: Set<String> = [
+        "AXButton", "AXCheckBox", "AXRadioButton", "AXLink", "AXTextField", "AXTextArea", "AXMenuItem",
+        "AXPopUpButton", "AXComboBox", "AXSlider", "AXMenuButton", "AXDisclosureTriangle", "AXSearchField",
+        "AXTab", "AXCell", "AXRow",
+    ]
+    static let wrapperRoles: Set<String> = ["AXGroup", "AXUnknown", "AXLayoutItem", "AXSplitGroup", "AXScrollArea"]
+
+    /// The element you most likely mean under the pointer: the nearest control a few levels
+    /// up (a click on a button's label means the button), else the smallest element that is
+    /// not an unnamed wrapper. Never more than 80% of the window: then the smallest element.
+    static func preferredIndex(_ info: [ElementInfo], frames: [CGRect], window: CGRect) -> Int? {
+        guard !info.isEmpty else { return nil }
+        var pick: Int?
+        if let i = info.prefix(4).firstIndex(where: { $0.role.map(controlRoles.contains) ?? false }) {
+            pick = i
+        } else {
+            pick = info.firstIndex { !($0.role.map(wrapperRoles.contains) ?? true) || $0.name != nil }
+        }
+        guard let i = pick else { return 0 }
+        let area = frames[i].width * frames[i].height, windowArea = window.width * window.height
+        return windowArea > 0 && area > 0.8 * windowArea ? 0 : i
+    }
+
+    /// Text selected in the app in front, as a chain whose first frame is the selection's
+    /// bounds. Nil when nothing is selected, the bounds are unknown, or it is a password.
+    static func selectionNow() -> ElementChain? {
+        guard Permission.accessibility.isGranted, let front = NSWorkspace.shared.frontmostApplication else { return nil }
+        let app = AXUIElementCreateApplication(front.processIdentifier)
+        AXUIElementSetMessagingTimeout(app, 0.1)
+        var focused: CFTypeRef?, range: CFTypeRef?, bounds: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(app, kAXFocusedUIElementAttribute as CFString, &focused) == .success,
+              let f = focused, CFGetTypeID(f) == AXUIElementGetTypeID() else { return nil }
+        let e = f as! AXUIElement
+        AXUIElementSetMessagingTimeout(e, 0.1) // a timeout does not carry over from `app`
+        guard string(e, kAXRoleAttribute) != "AXSecureTextField", string(e, kAXSubroleAttribute) != "AXSecureTextField",
+              let text = string(e, kAXSelectedTextAttribute), !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              AXUIElementCopyAttributeValue(e, kAXSelectedTextRangeAttribute as CFString, &range) == .success, let range,
+              AXUIElementCopyParameterizedAttributeValue(e, kAXBoundsForRangeParameterizedAttribute as CFString,
+                                                         range, &bounds) == .success, let bounds
+        else { return nil }
+        var rect = CGRect.zero
+        guard AXValueGetValue(bounds as! AXValue, .cgRect, &rect), rect.width >= 2, rect.height >= 2 else { return nil }
+        let pid = front.processIdentifier
+        guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
+                as? [[String: Any]],
+              let w = list.first(where: { w in
+                  (w[kCGWindowOwnerPID as String] as? pid_t) == pid && (w[kCGWindowLayer as String] as? Int) == 0
+                      && (w[kCGWindowBounds as String] as? [String: CGFloat])
+                          .flatMap { CGRect(dictionaryRepresentation: $0 as CFDictionary) }?
+                          .contains(CGPoint(x: rect.midX, y: rect.midY)) == true
+              }),
+              let window = (w[kCGWindowBounds as String] as? [String: CGFloat])
+                  .flatMap({ CGRect(dictionaryRepresentation: $0 as CFDictionary) })
+        else { return nil }
+        // A little air around the text, inside the window.
+        let padded = rect.insetBy(dx: -4, dy: -3).intersection(window)
+        guard !padded.isNull else { return nil }
+        return ElementChain(pid: pid, windowID: (w[kCGWindowNumber as String] as? NSNumber).map { CGWindowID($0.uint32Value) },
+                            window: window, frames: [padded, window], elements: [e, nil], labels: ["Selected text", "Window"])
+    }
+
+    static func frame(of e: AXUIElement) -> CGRect? {
+        var pos: CFTypeRef?, size: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(e, kAXPositionAttribute as CFString, &pos) == .success,
+              AXUIElementCopyAttributeValue(e, kAXSizeAttribute as CFString, &size) == .success,
+              let pos, let size else { return nil }
+        var origin = CGPoint.zero, extent = CGSize.zero
+        guard AXValueGetValue(pos as! AXValue, .cgPoint, &origin),
+              AXValueGetValue(size as! AXValue, .cgSize, &extent) else { return nil }
+        return CGRect(origin: origin, size: extent)
+    }
+
+    /// The title of the window that holds `e`.
+    static func windowTitle(of e: AXUIElement?) -> String? {
+        guard let e else { return nil }
+        var v: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(e, kAXWindowAttribute as CFString, &v) == .success,
+              let v, CFGetTypeID(v) == AXUIElementGetTypeID() else { return nil }
+        return string(v as! AXUIElement, kAXTitleAttribute).flatMap { $0.isEmpty ? nil : $0 }
+    }
+
+    static func parent(of e: AXUIElement) -> AXUIElement? {
+        var v: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(e, kAXParentAttribute as CFString, &v) == .success,
+              let v, CFGetTypeID(v) == AXUIElementGetTypeID() else { return nil }
+        return (v as! AXUIElement)
+    }
+
+    static func string(_ e: AXUIElement, _ attr: String) -> String? {
+        var v: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(e, attr as CFString, &v) == .success else { return nil }
+        return v as? String
+    }
+
+    /// A short name: the title, else the description, else a short text value.
+    static func name(of e: AXUIElement) -> String? {
+        for attr in [kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute] {
+            if let s = string(e, attr)?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty {
+                return s.count > 40 ? String(s.prefix(39)) + "…" : s
+            }
+        }
+        return nil
+    }
+}

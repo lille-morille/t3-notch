@@ -3,9 +3,8 @@ import ScreenCaptureKit
 import SwiftUI
 
 // The parts of select mode that stand on their own: the event tap that takes the scroll and
-// the click while ⌃⌥ is held, the capture that leaves the overlay out, and the comment field.
-// The mode itself is in `ClipController` (ClipMode.swift), which shares its element picking
-// with clip mode.
+// the click while ⌃⌥ is held, and the comment field. The mode itself is in `ClipController`
+// (ClipMode.swift); what is picked and its picture come from `ScreenPicker` (Picking/).
 
 // MARK: - Event tap
 
@@ -78,51 +77,6 @@ private func eventTapCallback(proxy: CGEventTapProxy, type: CGEventType, event: 
         return tap.handler(type, event)
     }
     return keep ? nil : Unmanaged.passUnretained(event)
-}
-
-// MARK: - Capture
-
-/// Captures the screens without T3 Notch's own windows, so the overlay that shows while you
-/// select is not in the picture.
-enum ScreenCapture {
-    struct Content: @unchecked Sendable {
-        let value: SCShareableContent
-    }
-
-    /// What is on screen now. Slow enough (tens of milliseconds) to ask for ahead of time.
-    static func content() async -> Content? {
-        (try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)).map(Content.init)
-    }
-
-    /// One frame per screen. `ahead` is content asked for earlier; it must list T3 Notch,
-    /// or it is asked for again. An image is nil when its screen could not be captured.
-    @MainActor
-    static func screens(_ ahead: Content?, island: Bool = false) async -> [ClipState.Frozen] {
-        let me = ProcessInfo.processInfo.processIdentifier
-        var found = ahead
-        if found?.value.applications.contains(where: { $0.processID == me }) != true { found = await content() }
-        guard let content = found?.value else { return [] }
-        let mine = content.applications.filter { $0.processID == me }
-        // The island itself is picked: it is in the picture. The overlays of select mode are not.
-        let kept = island ? IslandWindow.current.map { own in content.windows.filter { $0.windowID == own.id } } ?? [] : []
-        var out: [ClipState.Frozen] = []
-        for screen in NSScreen.screens {
-            let rect = ClipController.globalRect(of: screen)
-            var image: CGImage?
-            if let id = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID,
-               let display = content.displays.first(where: { $0.displayID == id }) {
-                let filter = SCContentFilter(display: display, excludingApplications: mine, exceptingWindows: kept)
-                let config = SCStreamConfiguration()
-                let scale = CGFloat(filter.pointPixelScale)
-                config.width = Int(rect.width * scale)
-                config.height = Int(rect.height * scale)
-                config.showsCursor = false
-                image = try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
-            }
-            out.append(.init(rect: rect, image: image))
-        }
-        return out
-    }
 }
 
 // MARK: - Comment field
@@ -357,18 +311,5 @@ enum CommentPlacement {
         }
         return CGPoint(x: min(max(s.midX - card.width / 2, margin), screen.width - card.width - margin),
                        y: min(s.maxY, screen.height) - margin - 2 - card.height)
-    }
-}
-
-/// Where the open island is on the screen, so select mode can pick the island itself. Set on
-/// the main thread, read on the probe's queue.
-enum IslandWindow {
-    private static let lock = NSLock()
-    nonisolated(unsafe) private static var value: (id: CGWindowID, rect: CGRect)?
-
-    /// The island's window and its visible rectangle (top-left origin), or nil while it is closed.
-    static var current: (id: CGWindowID, rect: CGRect)? {
-        get { lock.lock(); defer { lock.unlock() }; return value }
-        set { lock.lock(); value = newValue; lock.unlock() }
     }
 }

@@ -1,0 +1,58 @@
+import AppKit
+import ApplicationServices
+
+// The picker's inside: what the sources find under a point, and the one shape they share.
+// Nothing outside `Picking/` uses these types; callers read `Pick` from `ScreenPicker`.
+
+/// What is under a point: the window and the element chain, smallest first.
+struct ElementChain: @unchecked Sendable {
+    var pid: pid_t = 0
+    var windowID: CGWindowID?
+    var window: CGRect = .null
+    /// Frames, smallest first; the window is last.
+    var frames: [CGRect] = []
+    /// The element behind each frame (nil for the window entry added at the end).
+    var elements: [AXUIElement?] = []
+    /// A "role · name" label per frame.
+    var labels: [String?] = []
+    /// The index of the frame you most likely mean (see `AXSource.preferredIndex`).
+    var preferred: Int?
+    /// The page element behind each frame, when the browser extension answered (else empty
+    /// or nil entries). Page elements come first, then the accessibility chain from the web
+    /// area up.
+    var dom: [DOMNode?] = []
+    /// The page's web area (its viewport) in global points, when the chain has one.
+    var webArea: CGRect = .null
+    /// The web area's element and the page URL, found while building the chain.
+    var webAreaElement: AXUIElement?
+    /// Frames of ancestors above the 14 levels of `frames`, for the browser extension only.
+    var outerFrames: [CGRect] = []
+    /// The page's host, when the browser extension found the page without the web area.
+    var pageHost: String?
+    /// The accessibility hit test found an element (the chain is more than the window).
+    var axHit = false
+
+    /// The page element behind a frame index, if any.
+    func dom(at i: Int) -> DOMNode? { dom.indices.contains(i) ? dom[i] : nil }
+
+    /// This chain with the page part replaced by `page`, which the extension found.
+    func merging(_ page: BrowserBridge.Chain) -> ElementChain {
+        var r = self
+        // Keep the accessibility chain from the web area outwards; drop what was inside it.
+        let tail = frames.indices.filter { dom(at: $0) == nil && frames[$0].contains(webArea.insetBy(dx: 2, dy: 2)) }
+        let start = tail.first ?? frames.count
+        r.frames = page.frames + frames[start...]
+        r.elements = page.frames.map { _ in nil } + elements[start...]
+        r.labels = page.labels.map { Optional($0) } + (labels.count == frames.count ? Array(labels[start...]) : frames[start...].map { _ in nil })
+        r.dom = page.nodes.map { Optional($0) } + frames[start...].map { _ in nil }
+        r.preferred = page.preferred ?? 0
+        return r
+    }
+}
+
+/// One way of finding what is under a point. Each source takes the chain the sources before
+/// it found and returns a better one (or the same). `ScreenPicker` runs them in order, off
+/// the main thread, so a source may block for a short, bounded time.
+protocol ChainSource: AnyObject {
+    func refine(_ chain: ElementChain, at p: CGPoint) -> ElementChain
+}

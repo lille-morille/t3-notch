@@ -1,0 +1,567 @@
+import AppKit
+import ApplicationServices
+import SwiftUI
+
+// MARK: - Interface
+
+/// How a pick's frame was found. It goes to the agent with the selection.
+enum PickSource: String, Sendable {
+    /// An element of the accessibility tree.
+    case ax
+    /// A page element, from the browser extension.
+    case dom
+    /// Text selected in the app in front.
+    case text
+    /// A rectangle the user dragged.
+    case region
+    /// A window or a whole screen, from the window server.
+    case window
+}
+
+/// What the picker has picked: where it is, what it is called, and how it was found.
+struct Pick: Equatable {
+    /// Global points, top-left origin.
+    var frame: CGRect
+    /// A short "role · name", when the source knows one.
+    var label: String?
+    var source: PickSource
+}
+
+/// What routing may know about a pick before its call. No page text beyond a label.
+struct PickFacts: Sendable {
+    var app: String?
+    var window: String?
+    var host: String?
+    var path: String?
+    var element: String?
+    /// How long the page address took to read; nil when it was not read.
+    var read: Duration?
+}
+
+/// Picks a part of the screen: the element at a point, its parents and children, a dragged
+/// region or selected text, and the picture of it. This is the only way into picking: the
+/// sources (window server, Accessibility, the browser extension) and their order, timeouts and
+/// fallbacks are inside, and callers read only `current`, `frame` and the pictures.
+///
+/// The mode that drives it calls `begin` when it starts and `end` when it stops, `point(at:)`
+/// as the pointer moves, `move` and `sibling` for the level keys and `scroll` for the wheel.
+/// Results come off the main thread; a result that a newer action replaced is dropped.
+///
+/// Rects are global and top-left-origin (CoreGraphics and Accessibility space) throughout.
+@Observable
+@MainActor
+final class ScreenPicker {
+    // MARK: Reading
+
+    /// What is picked now, nil before the first answer.
+    var current: Pick? {
+        guard let frame = selection else { return nil }
+        if region != nil { return Pick(frame: frame, label: nil, source: .region) }
+        if preset != nil { return Pick(frame: frame, label: label, source: .text) }
+        let i = index(of: frame)
+        let source: PickSource = i.flatMap { chainDOM[$0] } != nil ? .dom : i.flatMap { chainElements[$0] } != nil ? .ax : .window
+        return Pick(frame: frame, label: label, source: source)
+    }
+
+    /// The frame picked now: a dragged region, selected text, or the element at the level shown.
+    var selection: CGRect? {
+        region ?? preset?.frames.first ?? rect(at: level)
+    }
+
+    /// A short "role · name" label for the pick. None for a dragged region.
+    var label: String? {
+        guard region == nil else { return nil }
+        if preset != nil { return "Selected text" }
+        guard let h = selection, let i = index(of: h) else { return nil }
+        return chainLabels[i]
+    }
+
+    /// Every level under the pointer, smallest first: what a scroll moves through.
+    var levels: [Pick] {
+        chain.indices.map { i in
+            Pick(frame: chain[i], label: chainLabels[i],
+                 source: chainDOM[i] != nil ? .dom : chainElements[i] != nil ? .ax : .window)
+        }
+    }
+
+    /// A dragged region is the pick: it has no levels.
+    var hasRegion: Bool { region != nil }
+    private(set) var region: CGRect?
+
+    /// The screens froze when picking began: picks are cut from that picture.
+    private(set) var isFrozen = false
+
+    /// Every screen's frame. The level above a window is the screen it is on.
+    var screens: [CGRect] = []
+
+    /// The level you want: how many steps up the chain, −1 for the whole window. It is kept
+    /// as you move between elements and can be past the end of a short chain.
+    var depth = 0
+
+    /// The frozen picture of one screen, once it is captured.
+    func image(for screen: CGRect) -> CGImage? {
+        frozen.first { $0.rect == screen }?.image
+    }
+
+    // MARK: Starting and ending
+
+    /// Select mode starts: asks for the screen content ahead of the click, freezes the screens
+    /// when `freeze` is on, and reads the text selected in the app in front. `accept` says
+    /// whether a late result is still wanted; `textFound` comes when selected text was found.
+    func begin(freeze: Bool, accept: @escaping @MainActor () -> Bool, textFound: @escaping @MainActor () -> Void) {
+        let canCapture = Permission.screenRecording.isGranted
+        if canCapture { shareable = Task { await ScreenCapture.content() } }
+        if freeze, canCapture {
+            // The island stays in the picture, so it does not vanish under the frozen screen.
+            let windows = ScreenSpace.windowFrames()
+            Task { [weak self, shareable] in
+                let frozen = await ScreenCapture.screens(await shareable?.value, island: true)
+                guard let self, accept(), !frozen.isEmpty else { return }
+                self.frozenWindows = windows
+                withAnimation(Motion.hold) {
+                    self.frozen = frozen
+                    self.isFrozen = true
+                }
+            }
+        }
+        // Text selected in the app in front is the pick while the pointer is on it. Read off
+        // the main thread: the app may not answer.
+        queue.run({ AXSource.selectionNow() }) { [weak self] found in
+            guard let self, let found, accept() else { return }
+            self.textSelection = found
+            textFound()
+        }
+    }
+
+    /// Clip mode starts: every screen is captured as it is, and picks are cut from that.
+    func beginFrozen() async {
+        frozenWindows = ScreenSpace.windowFrames()
+        frozen = await ScreenCapture.everything()
+    }
+
+    /// Picking ends.
+    func end() {
+        shareable?.cancel()
+        cancelPending()
+    }
+
+    /// Drops every result still on its way.
+    func cancelPending() { generation += 1 }
+
+    // MARK: The pointer
+
+    /// The pointer is at `p`: selected text is the pick while the pointer is on it.
+    func track(_ p: CGPoint) {
+        preset = textSelection.flatMap { $0.frames.first?.insetBy(dx: -6, dy: -6).contains(p) == true ? $0 : nil }
+    }
+
+    /// Picks what is under `p`, when `accept` still says yes as the answer comes. `changed`
+    /// says whether the pick is another element now.
+    func point(at p: CGPoint, accept: @escaping @MainActor () -> Bool, changed: @escaping @MainActor (Bool) -> Void) {
+        queue.probe(at: p) { [weak self] result in
+            guard let self, accept() else { return }
+            let before = self.selection
+            self.setChain(result)
+            changed(self.selection.map { now in before.map { !$0.isSame(as: now) } ?? true } ?? false)
+        }
+    }
+
+    /// Picks what is under `p` for a click that came before any answer. `then` comes after.
+    func pickNow(at p: CGPoint, accept: @escaping @MainActor () -> Bool, then: @escaping @MainActor () -> Void) {
+        queue.probe(at: p) { [weak self] result in
+            guard let self, accept() else { return }
+            self.setChain(result)
+            then()
+        }
+    }
+
+    /// A new pick at `p` after the click: the region and selected text go, and the level starts
+    /// again. Nothing changes when nothing is there.
+    func repick(at p: CGPoint, accept: @escaping @MainActor () -> Bool, then: @escaping @MainActor () -> Void) {
+        cancelPending()
+        let g = generation
+        queue.probe(at: p) { [weak self] result in
+            guard let self, self.generation == g, accept(), !result.frames.isEmpty else { return }
+            self.region = nil
+            self.preset = nil
+            self.textSelection = nil
+            self.resetLevel()
+            self.setChain(result)
+            then()
+        }
+    }
+
+    /// A dragged rectangle is the pick. Its window is looked up for the agent's context.
+    func select(region rect: CGRect, accept: @escaping @MainActor () -> Bool) {
+        guard rect.width >= 4, rect.height >= 4 else { return }
+        cancelPending()
+        let g = generation
+        preset = nil
+        region = rect
+        queue.probe(at: CGPoint(x: rect.midX, y: rect.midY)) { [weak self] result in
+            guard let self, self.generation == g, accept() else { return }
+            self.setChain(result)
+        }
+    }
+
+    // MARK: Levels
+
+    /// A level key: one level out (+1) or in (−1). From selected text, it first goes to the
+    /// element that holds the text. `onNavigate` comes as the move starts.
+    func move(_ n: Int, onNavigate: () -> Void) {
+        guard region == nil else { return }
+        if leaveText(onNavigate) { return }
+        onNavigate()
+        cancelPending()
+        step(n)
+    }
+
+    /// The previous (−1) or next (+1) sibling of the pick. `onNavigate` comes when there is a
+    /// sibling to look for.
+    func sibling(_ direction: Int, onNavigate: () -> Void) {
+        guard region == nil else { return }
+        if leaveText(onNavigate) { return }
+        guard let h = selection else { return }
+        let base = probe
+        if let node = dom(for: h) {
+            onNavigate()
+            cancelPending()
+            let g = generation
+            queue.run({ [page = queue.page] in page.sibling(of: node, direction: direction, base: base) }) { [weak self] result in
+                self?.arrive(result, generation: g, direction: direction)
+            }
+            return
+        }
+        guard let element = element(for: h).map(AXRef.init) else { return }
+        onNavigate()
+        cancelPending()
+        let g = generation
+        queue.run({ [ax = queue.ax] in
+            ax.siblingChain(of: element.element, direction: direction, pid: base.pid, windowID: base.windowID, window: base.window)
+        }) { [weak self] result in
+            self?.arrive(result, generation: g, direction: direction)
+        }
+    }
+
+    /// The wheel. A mouse wheel moves one level per tick. A trackpad moves one level after
+    /// 16pt of travel and then one per 40pt, so a short swipe always counts and a long one
+    /// does not skip levels. Its momentum is ignored. From selected text, it first goes to the
+    /// element that holds the text (and calls `onNavigate`).
+    func scroll(_ e: NSEvent, onNavigate: () -> Void) {
+        if preset != nil { _ = leaveText(onNavigate); return }
+        guard e.hasPreciseScrollingDeltas else {
+            if e.scrollingDeltaY != 0 { step(e.scrollingDeltaY > 0 ? 1 : -1) }
+            return
+        }
+        guard e.momentumPhase.isEmpty else { return }
+        if e.phase == .began {
+            scrollAccumulator = 0
+            scrollThreshold = 16
+        }
+        let delta = e.scrollingDeltaY
+        guard delta != 0 else { return }
+        // A turn starts from zero: travel the other way must not cancel it. Devices that
+        // send no phases never get the reset above.
+        if (delta > 0) != (scrollAccumulator > 0) { scrollAccumulator = 0 }
+        scrollAccumulator += delta
+        guard abs(scrollAccumulator) >= scrollThreshold else { return }
+        step(scrollAccumulator > 0 ? 1 : -1)
+        scrollAccumulator = 0
+        scrollThreshold = 40
+    }
+
+    /// Moves one level up (+1) or down (−1) from the level shown. Levels: −1 is the window
+    /// (its own level, below the smallest element), then 0 … top from the smallest element
+    /// outwards. It stops at both ends, and at a level that would show the same frame.
+    func step(_ step: Int) {
+        guard step != 0, !chain.isEmpty else { return }
+        let current = level
+        let target = min(max(current + step, 0), chain.count - 1)
+        guard let now = rect(at: current), let next = rect(at: target), !next.isSame(as: now) else {
+            haptics.limit(step > 0 ? .top : .bottom)
+            return
+        }
+        depth = target
+        // An element you scroll to stays picked while it is under the pointer. Level −1 means
+        // "the window" wherever you point; before any scroll, level 0 is the smallest element.
+        anchor = target >= 0 ? next : nil
+        haptics.step(depth: target)
+    }
+
+    /// Starts again at the element you most likely mean, as before any scroll.
+    func resetLevel() {
+        anchor = nil
+        depth = 0
+    }
+
+    /// A scripted chain of frames (the demo), as if found under the pointer.
+    func setFrames(_ frames: [CGRect]) {
+        setChain(ElementChain(frames: frames, elements: frames.map { _ in nil }))
+    }
+
+    // MARK: Pictures and context
+
+    /// Captures the screens again, for a pick made after the first click. The island is in
+    /// the picture when `rect` touches it. `newWindows` notes where the windows are now.
+    func capture(around rect: CGRect?, newWindows: Bool) async {
+        if newWindows { frozenWindows = ScreenSpace.windowFrames() }
+        let island = Self.islandInPicture(rect)
+        let frozen = await ScreenCapture.screens(await shareable?.value, island: island)
+        if !frozen.isEmpty { self.frozen = frozen }
+    }
+
+    /// The picture of `rect` from the frozen screens, as a clip.
+    func clip(of rect: CGRect) -> Clip? {
+        guard let (cropped, r) = cropped(rect),
+              let png = NSBitmapImageRep(cgImage: cropped).representation(using: .png, properties: [:]),
+              png.count <= 10 * 1024 * 1024 else { return nil }
+        let thumb = NSImage(cgImage: cropped, size: NSSize(width: r.width, height: r.height))
+        return Clip(png: png, thumbnail: thumb)
+    }
+
+    /// Reads what the agent should know about the pick at `rect` (app, window, element, the
+    /// window's picture) off the main thread. False when there is nothing to read: then
+    /// `done` never comes.
+    func context(of rect: CGRect, _ done: @escaping @MainActor (PickContext) -> Void) -> Bool {
+        // Selected text has its own window; else the window under the pointer.
+        let p = preset.flatMap { $0.frames.first?.isSame(as: rect) == true ? $0 : nil } ?? probe
+        // A dragged rectangle or a stale probe: use the window under the rectangle's centre.
+        let inWindow = !p.window.isNull && p.window.contains(CGPoint(x: rect.midX, y: rect.midY))
+        guard inWindow, p.pid != 0 else { return false }
+        // The window must be where it was when the screens froze, or its frame would crop
+        // other pixels out of the frozen image.
+        if let id = p.windowID {
+            guard let then = frozenWindows[id], then.isSame(as: p.window) else { return false }
+        }
+        // A page element: read the accessibility path to the web area, then ask the extension.
+        let node = p.frames.first?.isSame(as: rect) == true ? p.dom(at: 0) : dom(for: rect)
+        let element = node != nil ? p.webAreaElement.map(AXRef.init)
+            : (p.frames.first?.isSame(as: rect) == true ? p.elements.first ?? nil : self.element(for: rect)).map(AXRef.init)
+        // The screen with the pick, so the window image always shows it (a window that spans
+        // screens is cut to this one).
+        let shot = frozen.max(by: { area($0.rect.intersection(rect)) < area($1.rect.intersection(rect)) })
+        let shotImage = shot.flatMap { $0.image.map(SendableImage.init) }, shotRect = shot?.rect ?? .null
+        queue.run({
+            var ctx = PickReader.read(pid: p.pid, windowID: p.windowID, windowFrame: p.window, clipFrame: rect,
+                                      element: element?.element, subtree: node == nil,
+                                      screenshot: shotImage?.image, screenshotRect: shotRect)
+            if let node, let d = BrowserBridge.shared.describe(node) { ctx.applyPage(d) }
+            return ctx
+        }, done)
+        return true
+    }
+
+    /// The pick's picture and what routing may know of it. The page's address is read off the
+    /// main thread: the app may not answer. `quick` answers at once, without the address.
+    /// Nothing comes when there is no pick or no picture.
+    func facts(quick: Bool, _ done: @escaping @MainActor (CGImage, PickFacts) -> Void) {
+        guard let rect = selection, let image = cropped(rect)?.0 else { return }
+        let p = probe
+        let inWindow = p.pid != 0 && !p.window.isNull && p.window.contains(CGPoint(x: rect.midX, y: rect.midY))
+        let base = PickFacts(app: inWindow ? NSRunningApplication(processIdentifier: p.pid)?.localizedName : nil,
+                             window: inWindow ? PickReader.windowTitle(p.windowID) : nil)
+        if quick {
+            done(image, base)
+            return
+        }
+        let web = inWindow ? p.webAreaElement.map(AXRef.init) : nil
+        let pageHost = inWindow ? p.pageHost : nil
+        let picture = SendableImage(image)
+        // For routing: the page element's label, nearest components and source file (no page text).
+        let node = inWindow ? dom(for: rect) : nil
+        let label = inWindow ? label(for: rect) : nil
+        DispatchQueue.global(qos: .userInitiated).async {
+            let reading = ContinuousClock.now
+            let url = web.flatMap { ref -> URL? in
+                AXUIElementSetMessagingTimeout(ref.element, 0.2)
+                return PickReader.urlValue(ref.element, kAXURLAttribute).flatMap(URL.init(string:))
+            }
+            let page = node.flatMap { BrowserBridge.shared.describe($0) }
+            let pageURL = url ?? (page?["url"] as? String).flatMap(URL.init(string:))
+            var facts = base
+            facts.host = pageHost ?? pageURL.flatMap { u in u.host.map { h in u.port.map { "\(h):\($0)" } ?? h } }
+            facts.read = ContinuousClock.now - reading
+            facts.path = RouteSignals.path(of: pageURL)
+            facts.element = RouteSignals.excerpt(label: RouteSignals.pageLabel(page) ?? label,
+                                                 components: page?["components"] as? [String] ?? [],
+                                                 source: page?["source"] as? String)
+            let answer = facts
+            DispatchQueue.main.async { MainActor.assumeIsolated { done(picture.image, answer) } }
+        }
+    }
+
+    // MARK: - Inside
+
+    private var frozen: [FrozenScreen] = []
+    @ObservationIgnored private var frozenWindows: [CGWindowID: CGRect] = [:]
+    @ObservationIgnored private var shareable: Task<ScreenCapture.Content?, Never>?
+    /// Text selected in the app in front, and that text while the pointer is on it.
+    @ObservationIgnored private var textSelection: ElementChain?
+    private var preset: ElementChain?
+    /// Element frames under the pointer, smallest first, each one different from the others.
+    private var chain: [CGRect] = []
+    /// The element you scrolled to. It stays picked while it is under the pointer, even when
+    /// the chain below it gets longer or shorter. None before the first scroll.
+    private var anchor: CGRect?
+    /// The last answer, for the clip's context: the element behind each `chain` frame.
+    @ObservationIgnored private var probe = ElementChain()
+    @ObservationIgnored private var chainElements: [AXUIElement?] = []
+    @ObservationIgnored private var chainDOM: [DOMNode?] = []
+    private var chainLabels: [String?] = []
+    /// The chain index of the answer's preferred element, if any.
+    private var preferred: Int?
+    /// Bumped by every action that replaces a result still on its way.
+    @ObservationIgnored private var generation = 0
+    @ObservationIgnored private var scrollAccumulator: CGFloat = 0
+    @ObservationIgnored private var scrollThreshold: CGFloat = 40
+    @ObservationIgnored private let haptics = ClipHaptics()
+    @ObservationIgnored private let queue = ProbeQueue()
+
+    /// The level shown, always inside the chain: the anchored element while it is under the
+    /// pointer, else `depth` clamped to the chain.
+    private var level: Int {
+        if let anchor, let i = chain.firstIndex(where: { $0.isSame(as: anchor) }) { return i }
+        // Before any scroll, start at the element you most likely mean, not the smallest.
+        if anchor == nil, depth == 0, let p = preferred { return p }
+        return min(max(depth, 0), max(chain.count - 1, 0))
+    }
+
+    private func rect(at level: Int) -> CGRect? {
+        level < 0 ? chain.last : chain.indices.contains(level) ? chain[level] : nil
+    }
+
+    private func index(of rect: CGRect) -> Int? { chain.firstIndex(where: { $0.isSame(as: rect) }) }
+    private func element(for rect: CGRect) -> AXUIElement? { index(of: rect).flatMap { chainElements[$0] } }
+    private func dom(for rect: CGRect) -> DOMNode? { index(of: rect).flatMap { chainDOM[$0] } }
+    private func label(for rect: CGRect) -> String? { index(of: rect).flatMap { chainLabels[$0] } }
+
+    /// Takes an answer. A frame that comes again further out is dropped (the outer one stays,
+    /// so the window is always last): each level then looks different.
+    private func setChain(_ result: ElementChain) {
+        probe = result
+        let labels = result.labels.count == result.frames.count ? result.labels : result.frames.map { _ in nil }
+        var unique: [(CGRect, AXUIElement?, String?, DOMNode?)] = []
+        for (i, r) in result.frames.enumerated().reversed() where !unique.contains(where: { $0.0.isSame(as: r) }) {
+            unique.append((r, result.elements.indices.contains(i) ? result.elements[i] : nil, labels[i], result.dom(at: i)))
+        }
+        unique.reverse()
+        // One level above the window: the whole screen it is on.
+        if let outer = unique.last?.0,
+           let screen = screens.max(by: { area($0.intersection(outer)) < area($1.intersection(outer)) }),
+           !unique.contains(where: { $0.0.isSame(as: screen) }) {
+            unique.append((screen, nil, "Screen", nil))
+        }
+        chain = unique.map(\.0)
+        chainElements = unique.map(\.1)
+        chainLabels = unique.map(\.2)
+        chainDOM = unique.map(\.3)
+        preferred = result.preferred.flatMap { p in
+            result.frames.indices.contains(p) ? chain.firstIndex(where: { $0.isSame(as: result.frames[p]) }) : nil
+        }
+    }
+
+    /// Picks a frame of the chain, as a scroll to it would.
+    private func anchor(_ frame: CGRect) {
+        guard let i = index(of: frame) else { return }
+        anchor = chain[i]
+        depth = i
+    }
+
+    /// A navigation's answer: the new chain, anchored at its first frame. No answer means no
+    /// sibling that way.
+    private func arrive(_ result: ElementChain?, generation g: Int, direction: Int? = nil) {
+        guard generation == g else { return }
+        guard let result, let first = result.frames.first else {
+            if let direction { haptics.limit(direction > 0 ? .last : .first) }
+            return
+        }
+        setChain(result)
+        anchor(first)
+    }
+
+    /// From selected text, navigation first goes to the element that holds the text, with
+    /// its chain. True when it did that. Selected text no longer shows after any navigation.
+    private func leaveText(_ onNavigate: () -> Void) -> Bool {
+        guard let preset, let element = (preset.elements.first ?? nil).map(AXRef.init) else {
+            self.preset = nil
+            textSelection = nil
+            return false
+        }
+        onNavigate()
+        cancelPending()
+        let g = generation
+        self.preset = nil
+        textSelection = nil
+        queue.run({ [ax = queue.ax] in
+            AXUIElementSetMessagingTimeout(element.element, 0.08)
+            return ax.chain(from: element.element, pid: preset.pid, windowID: preset.windowID, window: preset.window)
+        }) { [weak self] result in
+            self?.arrive(result, generation: g)
+        }
+        return true
+    }
+
+    private func cropped(_ rect: CGRect) -> (CGImage, CGRect)? {
+        guard let f = frozen.max(by: { area($0.rect.intersection(rect)) < area($1.rect.intersection(rect)) }),
+              let image = f.image else { return nil }
+        let r = rect.intersection(f.rect)
+        guard !r.isNull, r.width >= 2, r.height >= 2 else { return nil }
+        let scale = CGFloat(image.width) / f.rect.width
+        let px = CGRect(x: (r.minX - f.rect.minX) * scale, y: (r.minY - f.rect.minY) * scale,
+                        width: r.width * scale, height: r.height * scale).integral
+        return image.cropping(to: px).map { ($0, r) }
+    }
+
+    /// The island is in the picture when the pick touches it, by a click in it or a drag over
+    /// it: you saw it there. Decided by place, not by the answer, which comes for a drag only
+    /// after the capture has started.
+    private static func islandInPicture(_ selection: CGRect?) -> Bool {
+        guard let selection, let island = IslandWindow.current else { return false }
+        return island.rect.intersects(selection)
+    }
+
+    private func area(_ r: CGRect) -> CGFloat { r.isNull ? 0 : r.width * r.height }
+}
+
+// MARK: - The queue
+
+/// Runs the sources off the main thread, one request at a time, so a source never races
+/// another request to the same app. Pointer requests coalesce: while one runs, only the
+/// newest point is kept.
+private final class ProbeQueue: @unchecked Sendable {
+    private let queue = DispatchQueue(label: "t3notch.element-probe", qos: .userInteractive)
+    private let lock = NSLock()
+    private var running = false
+    private var next: (CGPoint, @MainActor (ElementChain) -> Void)?
+    // The sources, in order. Only touched on `queue`.
+    let ax = AXSource()
+    let page = PageSource()
+    private lazy var sources: [ChainSource] = [WindowSource(), ax, page]
+
+    func probe(at point: CGPoint, _ done: @escaping @MainActor (ElementChain) -> Void) {
+        lock.lock()
+        next = (point, done) // replaces any point not yet probed
+        let start = !running
+        running = true
+        lock.unlock()
+        guard start else { return }
+        queue.async { [self] in
+            while true {
+                lock.lock()
+                guard let (p, callback) = next else { running = false; lock.unlock(); return }
+                next = nil
+                lock.unlock()
+                let chain = sources.reduce(ElementChain()) { $1.refine($0, at: p) }
+                DispatchQueue.main.async { MainActor.assumeIsolated { callback(chain) } }
+            }
+        }
+    }
+
+    /// Runs `work` on the queue and hands its result to `done` on the main thread.
+    func run<T: Sendable>(_ work: @escaping @Sendable () -> T, _ done: @escaping @MainActor (T) -> Void) {
+        queue.async {
+            let result = work()
+            DispatchQueue.main.async { MainActor.assumeIsolated { done(result) } }
+        }
+    }
+}

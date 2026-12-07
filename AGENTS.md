@@ -65,11 +65,14 @@ dev copy (`pkill -f "/T3 Notch Dev.app/Contents/MacOS/"`) and start the release
   move its words on, and the step ends when the comment field closes. There ⏎ sends nothing; the selection
   and the comment go to the island. It draws the keys from `SelectTrigger.keycaps` and is left out while
   the hold is off.
-- `Sources/T3Notch/ClipMode.swift`: clip mode (⌘P) and select mode (hold ⌃⌥), the element probe, and the
-  overlay that draws both.
+- `Sources/T3Notch/ClipMode.swift`: clip mode (⌘P) and select mode (hold ⌃⌥), and the overlay that draws
+  both. What is under the pointer comes from `ScreenPicker` (see "The picker").
+- `Sources/T3Notch/Picking/`: the picker (`ScreenPicker.swift`), its sources (`AXSource.swift`,
+  `PageSource.swift`), the chain they share (`ElementChain.swift`), screen space and pictures
+  (`ScreenFrames.swift`), and `--pick-check` (`PickCheck.swift`).
 - `Sources/T3Notch/SelectTrigger.swift`: reports while the select keys are held in any app. They are ⌃⌥ by
   default; the settings window records others (two or more of ⌃⌥⇧⌘, `Settings.selectHoldKeys`).
-- `Sources/T3Notch/SelectMode.swift`: select mode's event tap, screen capture and comment field. The
+- `Sources/T3Notch/SelectMode.swift`: select mode's event tap and comment field. The
   field's chat name (or the chat list's shortcut) opens the island's own `ChatPicker` under it, with its
   own `PickerState`; a pick sets the target chat, as ⇥ does.
 - `Sources/T3Notch/ChatPicker.swift`: the chat list and `PickerState` (search, highlight, pointer).
@@ -274,6 +277,27 @@ picture to `$TMPDIR/t3notch-select-check/last.png`, so a check can look at it. T
 when the selection touches the island's frame (a click in it or a drag over it), and left out otherwise;
 the select overlays and the comment card never are. A test copy
 started with `open` has its own permissions; one started from a shell uses the shell's.
+
+## The picker
+
+`ScreenPicker` (`Picking/ScreenPicker.swift`) is the one way into picking. Callers use this and nothing else:
+
+- `begin(freeze:accept:textFound:)` and `end()` start and stop a select session (the frozen picture, the
+  screen content asked for ahead, the text selected in the app in front).
+- `point(at:accept:changed:)`, `pickNow(at:accept:then:)` and `select(region:)` pick. The result is
+  `current: Pick?` (frame, label, `source`) and `levels: [Pick]`, smallest first.
+- `scroll(_:)`, `move(_:)`, `sibling(_:)` and `step(_:)` grow, shrink and step to a sibling.
+- `capture(around:newWindows:)`, `clip(of:)`, `context(of:)` and `facts(quick:)` give the picture, the
+  `Clip` and the element record for the send.
+
+The sources are private. Each one is a `ChainSource`: it takes the chain the sources before it found and
+returns a better one. Their order, timeouts, the Electron accessibility switch and the merge live in the
+module. Callers never branch on `Pick.source`, and the overlay and card code make no Accessibility calls,
+no extension calls and no coordinate conversions. A new way of picking is a new `ChainSource` behind
+`ScreenPicker`, never a branch in a caller.
+
+`T3Notch --pick-check x,y [x,y ...]` (from `.build/release/`) prints the pick, every level and the windows
+at each point (global points, top-left origin), and quits. It shows nothing and takes no event.
 
 ## Moving a draft
 
