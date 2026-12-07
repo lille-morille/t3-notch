@@ -7,6 +7,8 @@ import SwiftUI
 /// 3. branch, or the machine for chats without a project, with the provider glyph
 ///
 /// A chat on a linked environment also names that machine on line 1, as T3's sidebar does.
+/// A row for a new chat in a project (`Store.newChatRow`) has the project on line 1 with a
+/// plus in place of the time, and "New chat" on line 2.
 struct ThreadRow: View {
     let thread: JSON
     let project: JSON?
@@ -36,8 +38,9 @@ struct ThreadRow: View {
             HStack(spacing: 6) {
                 Text(thread["title"].string ?? "Untitled")
                     .font(.system(size: 13, weight: .medium)).lineLimit(1)
+                    .foregroundStyle(isNewChat ? .secondary : .primary)
                 Spacer(minLength: 6)
-                if metaText == nil { providerGlyph }
+                if metaText == nil, !isNewChat { providerGlyph }
             }
             if let meta = metaText {
                 HStack(spacing: 6) {
@@ -76,7 +79,9 @@ struct ThreadRow: View {
     }
 
     @ViewBuilder private var trailingStatus: some View {
-        if let (label, color) = status {
+        if isNewChat {
+            Image(systemName: "plus").font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
+        } else if let (label, color) = status {
             Text(label).font(.system(size: 12, weight: .medium)).foregroundStyle(color)
         } else if let ms = Store.activityMs(thread) {
             Text(Self.elapsed(since: ms, now: now)).font(.system(size: 12)).monospacedDigit()
@@ -105,6 +110,8 @@ struct ThreadRow: View {
     static let amber = Color(red: 0.99, green: 0.83, blue: 0.30)
 
     private var branch: String? { thread["branch"].string }
+
+    private var isNewChat: Bool { thread["newChat"].bool == true }
 
     /// The linked environment the chat runs on; nil for chats on this Mac.
     private var linkedMachine: String? { thread["environmentLabel"].string }

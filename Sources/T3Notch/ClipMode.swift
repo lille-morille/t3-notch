@@ -493,7 +493,7 @@ final class ClipController {
         self.tap = tap
         tap.onMissedEvents = { [weak self] in self?.missedEvents() }
         state.phase = .hover
-        state.destination = select?.title() ?? ""
+        showDestination()
         state.store = select?.store
         state.onChats = { [weak self] open in self?.setChats(open) }
         state.onChatPicked = { [weak self] i in self?.pickChat(i) }
@@ -812,7 +812,7 @@ final class ClipController {
             if state.route != nil { swapRoute(); return true }
             byHand = true
             select?.cycle(mods.contains(.shift) ? -1 : 1)
-            state.destination = select?.title() ?? ""
+            showDestination()
         case kVK_ANSI_K where control, kVK_ANSI_P where control: keyboardStep(1)
         case kVK_ANSI_J where control, kVK_ANSI_N where control: keyboardStep(-1)
         case kVK_ANSI_H where control: sibling(-1)
@@ -849,6 +849,12 @@ final class ClipController {
         focusCardField(search: open)
     }
 
+    /// The card names the chat the selection goes to: a chat, or a new chat in a project.
+    private func showDestination() {
+        state.destination = select?.title() ?? ""
+        state.destinationIsNew = Store.isNewChat(select?.target())
+    }
+
     /// A chat picked in the card's list: the selection goes there, and the comment has the
     /// keys again.
     private func pickChat(_ i: Int) {
@@ -857,7 +863,7 @@ final class ClipController {
         guard rows.indices.contains(i), let id = rows[i]["key"].string else { return }
         select.choose(id)
         byHand = true
-        state.destination = select.title() ?? ""
+        showDestination()
         withAnimation(Motion.snappy) { state.route = nil }
         setChats(false)
     }
@@ -881,7 +887,7 @@ final class ClipController {
         route.chosen = true
         withAnimation(Motion.snappy) { state.route = route }
         select.chooseRoute(route.destination.key)
-        state.destination = select.title() ?? ""
+        showDestination()
     }
 
     /// Gives the keyboard to the comment field or to the list's search field, once SwiftUI
@@ -1114,6 +1120,8 @@ final class ClipState {
     var clips: [Clip] = []
     /// Select mode: the title of the chat the comment goes to ("" for none).
     var destination = ""
+    /// Select mode: the comment goes to a new chat in the project `destination` names.
+    var destinationIsNew = false
     /// Select mode: the chat list is open beside the comment card.
     var chatsOpen = false
     /// Select mode: routing's answer on the comment card, a pair of chats that ⇥ swaps. Nil

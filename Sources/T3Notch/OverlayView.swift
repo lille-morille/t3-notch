@@ -281,7 +281,7 @@ struct OverlayView: View {
     private var layoutKey: [AnyHashable] {
         [store.connection.hashValue, store.protocolBreak?.reason, store.pendingRequest?.id,
          store.pendingRequest?.item != nil, store.pendingRequest.flatMap { ui.questionStep[$0.id] }, ui.pickerOpen, ui.picker.query, store.lastSendError,
-         store.latestReply?.text.count, store.latestReply?.images.count, store.latestReply?.thinking, store.nowLine != nil, store.targetThreadId, ui.clips.count, ui.missingPermissions.count, ui.editingClip, ui.hoveredClip,
+         store.latestReply?.text.count, store.latestReply?.images.count, store.latestReply?.thinking, store.nowLine != nil, store.destination, ui.clips.count, ui.missingPermissions.count, ui.editingClip, ui.hoveredClip,
          ui.onboarding, ui.onboardingKeysLit, ui.onboardingTried]
     }
 
@@ -403,13 +403,20 @@ struct OverlayView: View {
     /// chat's state on the right.
     private var wings: some View {
         let thread = store.targetThread
-        let title = thread?["title"].string
-        let machine = store.environmentLabel(for: thread)
-        let project = [store.projectTitle(for: thread), machine].compactMap { $0 }.joined(separator: " · ")
+        // A new chat waiting to be made shows its project's name, with a plus for the dot.
+        let newChat = thread == nil ? store.newChatProject(store.destination) : nil
+        let title = thread?["title"].string ?? newChat?["title"].string
+        let machine = newChat?["environmentLabel"].string ?? store.environmentLabel(for: thread)
+        let project = newChat != nil ? machine ?? ""
+            : [store.projectTitle(for: thread), machine].compactMap { $0 }.joined(separator: " · ")
         return HStack(spacing: 0) {
             HStack(spacing: 7) {
                 if let title {
-                    if ui.routedTo != nil, ui.routedTo == store.targetThreadId {
+                    if newChat != nil {
+                        Image(systemName: "plus").font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(ui.routedTo == store.destination ? Color.accentColor : .secondary)
+                            .transition(.blurReplace)
+                    } else if ui.routedTo != nil, ui.routedTo == store.targetThreadId {
                         Image(systemName: "arrow.turn.down.right").font(.system(size: 11, weight: .semibold))
                             .foregroundStyle(Color.accentColor)
                             .transition(.blurReplace)
@@ -418,7 +425,7 @@ struct OverlayView: View {
                             .transition(.blurReplace)
                     }
                     Text(title).font(.callout.weight(.semibold)).lineLimit(1)
-                        .id(store.targetThreadId) // a new thread blurs in instead of morphing letters
+                        .id(store.destination) // a new thread blurs in instead of morphing letters
                         .transition(.blurReplace)
                         .layoutPriority(1)
                     if ui.mode == .expanded {
@@ -730,7 +737,7 @@ struct OverlayView: View {
     /// have typed nothing: then it is mounted (so it holds keyboard focus) but collapsed.
     private var input: some View {
         let typing = !ui.draft.isEmpty || !ui.clips.isEmpty || ui.landing
-            || (store.pendingRequest == nil && store.targetThreadId != nil)
+            || (store.pendingRequest == nil && store.destination != nil)
         // Selections sit in the text as chips, where the caret was (see `DraftField`).
         return VStack(alignment: .leading, spacing: 8) {
             // The pictures of the message, as T3's field shows them: above the text.
@@ -1168,6 +1175,8 @@ struct SentNotice: Equatable {
     var title: String
     /// Routing chose the chat, not the user: the name is in the accent colour.
     var routed: Bool
+    /// It went to a new chat: the project's name, with a plus in place of the arrow.
+    var newChat = false
 
     static func == (a: SentNotice, b: SentNotice) -> Bool { a.id == b.id }
 }
@@ -1198,7 +1207,7 @@ struct SentNoticeView: View {
                 .frame(width: Self.wing, alignment: .leading)
             Color.clear.frame(width: notchWidth)
             HStack(spacing: 5) {
-                Image(systemName: "arrow.turn.down.right").font(.system(size: 10, weight: .semibold))
+                Image(systemName: notice.newChat ? "plus" : "arrow.turn.down.right").font(.system(size: 10, weight: .semibold))
                 Text(notice.title).font(.system(size: 12, weight: .semibold)).lineLimit(1).truncationMode(.tail)
             }
             .foregroundStyle(notice.routed ? Color.accentColor : Color.white.opacity(0.9))

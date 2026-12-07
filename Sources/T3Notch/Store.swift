@@ -102,7 +102,8 @@ final class Store {
         // T3's window is the nearer sign: its title changes with every chat, while an open is
         // recorded once in 10 minutes.
         let newest = [lastOpenedInT3, shownInT3].compactMap { $0 }.max { $0.at < $1.at }
-        guard let opened = newest, opened.at > focusedAt || targetThreadId == nil,
+        // A new chat waiting to be made is a choice like a chat, also before T3 lists its project.
+        guard let opened = newest, opened.at > focusedAt || (targetThreadId == nil && !Self.isNewChat(focusedThreadId)),
               opened.id != focusedThreadId else { return }
         followingT3 = true
         focusedThreadId = opened.id
@@ -197,7 +198,10 @@ final class Store {
     var onFocusChange: ((String?) -> Void)?
 
     /// A message can go to this chat now.
-    func canReach(_ key: String) -> Bool { Store.demo || target(of: key) != nil }
+    func canReach(_ key: String) -> Bool {
+        Store.demo || target(of: key) != nil
+            || newChatProject(key).flatMap { rpc(for: $0["environmentId"].string)?.isOpen } == true
+    }
 
     /// True while `focusLastOpened` sets the focused chat.
     private var followingT3 = false
@@ -770,7 +774,7 @@ final class Store {
             q.isEmpty || (t["title"].string ?? "").lowercased().contains(q)
                 || (projectTitle(for: t) ?? "").lowercased().contains(q)
                 || (t["environmentLabel"].string ?? "").lowercased().contains(q)
-        }.prefix(60))
+        }.prefix(60)) + newChatRows(query: q) // after the chats: a new chat in each project found
         pickerCache = (shellVersion, q, rows)
         return rows
     }
@@ -1231,6 +1235,14 @@ final class Store {
             onDemoSend?(trimmed, steer, clips.count)
             return true
         }
+        // A new chat: T3 makes it with this message as its first.
+        if Self.isNewChat(key) {
+            guard let made = await launchChat(trimmed, clips: clips, in: key) else { return false }
+            awaitingThreadId = made
+            sentTo.insert(made)
+            syncThreadSubscription()
+            return true
+        }
         guard let target = target(of: key) else {
             lastSendError = "\(environmentLabel(for: threads[key]) ?? "T3") is not connected. Trying again…"
             linked[threads[key]?["environmentId"].string ?? ""]?.reconnectNow()
@@ -1257,42 +1269,10 @@ final class Store {
         }
         do {
             if !clips.isEmpty {
-                let upload = Self.clipUploads(clips)
-                command["attachments"] = try await uploadImages(upload.images, threadId: threadId, messageId: id, rpc: target.rpc)
-                // Each image is a chip in the message, as T3 writes its own: a reference in the
-                // text (`![label](t3-context://v1/image/<id>)`) and a record that binds it to
-                // the attachment (`packages/contracts/src/composerContext.ts`).
-                // The chips of each clip, by the clip's index: its picture, then what the app knows.
-                var chips: [Int: [String]] = [:], records: [JSON] = upload.elements
-                for (i, (attachment, label)) in zip(command["attachments"]?.array ?? [], upload.labels).enumerated() {
-                    guard let id = attachment["id"].string, let name = attachment["name"].string else { continue }
-                    let contextId = "image_" + String(id.map { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" ? $0 : "-" }.prefix(120))
-                    let clean = label.map { "[]\\\r\n".contains($0) ? " " : $0 }
-                    let text = String(String(clean).split(separator: " ").joined(separator: " ").prefix(60))
-                    let shown = text.isEmpty ? "Selection" : text
-                    var record: [String: JSON] = [
-                        "version": .number(1), "kind": "image", "contextId": .string(contextId), "label": .string(shown),
-                        "attachmentId": .string(id), "name": .string(name),
-                        "mimeType": attachment["mimeType"], "sizeBytes": attachment["sizeBytes"],
-                    ]
-                    if !attachment["source"].isNull { record["source"] = attachment["source"] }
-                    records.append(.object(record))
-                    chips[i, default: []].append("![\(shown)](t3-context://v1/image/\(contextId))")
-                }
-                // What the app knows about each selection is a chip too. T3 keeps it out of the
-                // message the user reads and gives it to the agent.
-                for (e, i) in zip(upload.elements, upload.elementClips) {
-                    guard let id = e["contextId"].string, let label = e["label"].string else { continue }
-                    chips[i, default: []].append("[\(label)](t3-context://v1/element/\(id))")
-                }
-                // What you wrote about a selection is your own words: it stands in the message,
-                // whole, after the selection's chips. No field of the record is for it.
-                for (i, clip) in clips.enumerated() {
-                    let words = clip.comment.split(whereSeparator: \.isWhitespace).joined(separator: " ")
-                    if !words.isEmpty, chips[i] != nil { chips[i]?.append("\u{201C}\(words)\u{201D}") }
-                }
-                command["text"] = .string(Self.textWithChips(text, clips: clips, chips: chips))
-                if !records.isEmpty { command["context"] = ["version": .number(1), "records": .array(records)] }
+                let parts = try await messageParts(text, clips: clips, threadId: threadId, messageId: id, rpc: target.rpc)
+                command["text"] = .string(parts.text)
+                command["attachments"] = parts.attachments
+                if let context = parts.context { command["context"] = context }
             }
             _ = try await target.rpc.call("orchestration.dispatchCommand", .object(command))
             awaitingThreadId = key
@@ -1303,6 +1283,49 @@ final class Store {
         }
         syncThreadSubscription()
         return sent
+    }
+
+    /// A message with selections, as T3 writes its own: the pictures stored with T3 for this
+    /// chat and message, the text with each selection's chips, and the records that bind them.
+    /// `send` and a new chat's first message (`launchChat`) use it.
+    func messageParts(_ text: String, clips: [Clip], threadId: String, messageId: String, rpc: RPCClient)
+        async throws -> (text: String, attachments: JSON, context: JSON?) {
+        let upload = Self.clipUploads(clips)
+        let attachments = try await uploadImages(upload.images, threadId: threadId, messageId: messageId, rpc: rpc)
+        // Each image is a chip in the message, as T3 writes its own: a reference in the
+        // text (`![label](t3-context://v1/image/<id>)`) and a record that binds it to
+        // the attachment (`packages/contracts/src/composerContext.ts`).
+        // The chips of each clip, by the clip's index: its picture, then what the app knows.
+        var chips: [Int: [String]] = [:], records: [JSON] = upload.elements
+        for (i, (attachment, label)) in zip(attachments.array ?? [], upload.labels).enumerated() {
+            guard let id = attachment["id"].string, let name = attachment["name"].string else { continue }
+            let contextId = "image_" + String(id.map { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" ? $0 : "-" }.prefix(120))
+            let clean = label.map { "[]\\\r\n".contains($0) ? " " : $0 }
+            let text = String(String(clean).split(separator: " ").joined(separator: " ").prefix(60))
+            let shown = text.isEmpty ? "Selection" : text
+            var record: [String: JSON] = [
+                "version": .number(1), "kind": "image", "contextId": .string(contextId), "label": .string(shown),
+                "attachmentId": .string(id), "name": .string(name),
+                "mimeType": attachment["mimeType"], "sizeBytes": attachment["sizeBytes"],
+            ]
+            if !attachment["source"].isNull { record["source"] = attachment["source"] }
+            records.append(.object(record))
+            chips[i, default: []].append("![\(shown)](t3-context://v1/image/\(contextId))")
+        }
+        // What the app knows about each selection is a chip too. T3 keeps it out of the
+        // message the user reads and gives it to the agent.
+        for (e, i) in zip(upload.elements, upload.elementClips) {
+            guard let id = e["contextId"].string, let label = e["label"].string else { continue }
+            chips[i, default: []].append("[\(label)](t3-context://v1/element/\(id))")
+        }
+        // What you wrote about a selection is your own words: it stands in the message,
+        // whole, after the selection's chips. No field of the record is for it.
+        for (i, clip) in clips.enumerated() {
+            let words = clip.comment.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+            if !words.isEmpty, chips[i] != nil { chips[i]?.append("\u{201C}\(words)\u{201D}") }
+        }
+        return (Self.textWithChips(text, clips: clips, chips: chips), attachments,
+                records.isEmpty ? nil : ["version": .number(1), "records": .array(records)])
     }
 
     /// Stores PNGs with T3 (`assets.persistChatAttachments`, base64 data URLs) and returns

@@ -204,13 +204,16 @@ struct CommentCard: View {
         let route = state.route
         let accent = route?.toModel == true
         let name = route?.destination.title ?? (state.destination.isEmpty ? "No chat" : state.destination)
+        // A new chat in a project: a plus in place of the arrow.
+        let isNew = route.map { Store.isNewChat($0.destination.key) } ?? state.destinationIsNew
         return HStack(spacing: 8) {
             // The two names share the room the key hint leaves; each keeps its own width when
             // it fits, and a long one ends in an ellipsis.
             HStack(spacing: 6) {
                 Button { state.onChats?(!state.chatsOpen) } label: {
                     HStack(spacing: 5) {
-                        Image(systemName: "arrow.turn.down.right")
+                        Image(systemName: isNew ? "plus" : "arrow.turn.down.right")
+                            .contentTransition(.symbolEffect(.replace))
                         Text(name).lineLimit(1).truncationMode(.tail)
                             .contentTransition(.opacity)
                         if route == nil {
@@ -251,6 +254,7 @@ struct CommentCard: View {
         Button { state.onSwap?() } label: {
             HStack(spacing: 4) {
                 Text("⇥").opacity(0.55)
+                if Store.isNewChat(chat.key) { Image(systemName: "plus").font(.system(size: 9, weight: .semibold)) }
                 Text(chat.title).lineLimit(1).truncationMode(.tail)
             }
             .padding(.horizontal, 6)

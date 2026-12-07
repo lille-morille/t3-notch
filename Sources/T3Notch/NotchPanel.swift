@@ -311,7 +311,7 @@ final class PanelController {
 
     private func moveDraft(to dest: String) {
         let moving = liveDraft
-        guard let origin = draftOwner, dest != origin, !moving.isEmpty, store.threads[dest] != nil,
+        guard let origin = draftOwner, dest != origin, !moving.isEmpty, store.isDestination(dest),
               // An attachment in T3's own field has no picture here: it cannot go to another chat.
               !moving.clips.contains(where: { $0.t3 != nil }) else { NSSound.beep(); return }
         show(ChatDraft()) // the origin keeps nothing
@@ -830,7 +830,7 @@ final class PanelController {
         animateMode(.expanded, afterLayout: wasHidden)
         startDraftSync()
         // No chat focused: open straight onto the list of chats.
-        if store.targetThreadId == nil && store.connection == .connected && !ui.pickerOpen && ui.onboarding == nil {
+        if store.destination == nil && store.connection == .connected && !ui.pickerOpen && ui.onboarding == nil {
             setPicker(true)
         } else if card != nil, cardMayTakeKeys, ui.cardFocus == .none {
             // A question waits: the keys go to its card.
@@ -1454,8 +1454,8 @@ final class PanelController {
             return
         }
         lastSteer = steer
-        guard let to = store.targetThreadId, store.canReach(to) else {
-            Task { _ = await store.send(text, steer: steer, clips: clips, to: store.targetThreadId) } // says why
+        guard let to = store.destination, store.canReach(to) else {
+            Task { _ = await store.send(text, steer: steer, clips: clips, to: store.destination) } // says why
             return
         }
         draftSent()
@@ -1553,14 +1553,14 @@ final class PanelController {
             let stay = CardRoute.Chat(key: last, title: store.targetTitle ?? "Untitled")
             route.onAnswer = { [weak self] answer in
                 guard let self else { return }
-                let titles = { (key: String) in self.store.threads[key]?["title"].string ?? "Untitled" }
+                let titles = { (key: String) in self.store.title(of: key) ?? "Untitled" }
                 self.clipper?.showRoute(CardRoute.from(answer, lastOpened: stay, title: titles))
             }
         }
         let islandHadKeys = panel.isKeyWindow
         var select = ClipController.Select(
-            title: { [weak self] in self?.store.targetTitle },
-            target: { [weak self] in self?.store.targetThreadId },
+            title: { [weak self] in self?.store.destinationTitle },
+            target: { [weak self] in self?.store.destination },
             cycle: { [weak self] step in
                 self?.route?.chooseManually() // a chat chosen by hand is not routed
                 self?.store.cycleTarget(step)
@@ -1622,7 +1622,7 @@ final class PanelController {
         landingRoute = Task { [weak self] in
             let to = await verdict.value
             guard let self else { return }
-            if let to, self.store.targetThreadId == from, self.store.threads[to] != nil {
+            if let to, self.store.targetThreadId == from, self.store.isDestination(to) {
                 self.routedFrom = from
                 withAnimation(Motion.content) { self.store.focusedThreadId = to }
                 self.showRouted(to)
@@ -1635,7 +1635,8 @@ final class PanelController {
     /// 2 s with its picture and the chat's name, in the accent colour when routing chose it.
     func showSent(_ image: NSImage, to key: String, routed: Bool) {
         guard ui.mode == .hidden else { return } // opened meanwhile: the island shows the chat
-        let notice = SentNotice(thumbnail: image, title: store.threads[key]?["title"].string ?? "Chat", routed: routed)
+        let notice = SentNotice(thumbnail: image, title: store.title(of: key) ?? "Chat", routed: routed,
+                                newChat: Store.isNewChat(key))
         // The closed island has no canvas on screen: show it, without taking clicks. The
         // notice comes after a layout pass, so it grows out of the notch.
         orderOutTask?.cancel()
@@ -1707,7 +1708,7 @@ final class PanelController {
                     await waiting?.value
                     guard let self else { return }
                     self.landingRoute = nil
-                    let dest = self.routedFrom != nil ? self.store.targetThreadId ?? to : to
+                    let dest = self.routedFrom != nil ? self.store.destination ?? to : to
                     let quiet = self.sendsQuietly
                     self.sendsQuietly = false
                     self.routedFrom = nil
@@ -1783,7 +1784,7 @@ final class PanelController {
     private func land(_ image: NSImage, from rect: CGRect, now: Bool) {
         ui.landingSlot = nil
         sendsQuietly = now && ui.mode != .expanded && !selectSendsNothing && ui.onboarding != .select
-            && store.targetThreadId != nil
+            && store.destination != nil
         if !sendsQuietly {
             ui.landing = true
             if ui.mode != .expanded { expand() }
