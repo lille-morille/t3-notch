@@ -28,7 +28,9 @@ import AppKit
 ///
 /// The projects of the chats (and the file's `"projects": ["Home"]`) that the rules name are new chats
 /// the model may choose, as the app offers them (`Store.routeNewChats`), keyed `new:<project>`; a case
-/// expects one by that key.
+/// expects one by that key. The file's `"providers"` (as `server.getConfig` gives them) are the models
+/// the rules may name (`Store.ruleModels`); a case's `"expectModel"` is the model a new chat should
+/// get: `"<slug>/<effort>"`, `"<slug>"` or `"default"`.
 ///
 /// Image paths are relative to the file. The case's last opened chat counts as opened a minute ago. Each case runs as the app runs it: one call without the
 /// comment, and a second with it when the first was not sure and there is a comment.
@@ -117,9 +119,12 @@ enum RouteCheck {
         var chats: [Chat]?
         var tags: [String]?
         var signals: RouteCaseSignals?
+        var expectModel: String?
     }
 
-    struct File: Decodable { var rules: String?; var chats: [Chat]?; var cases: [Case]; var projects: [String]? }
+    struct File: Decodable {
+        var rules: String?; var chats: [Chat]?; var cases: [Case]; var projects: [String]?; var providers: [JSON]?
+    }
 
     struct Options: Sendable {
         var repeats = 1
@@ -189,13 +194,15 @@ enum RouteCheck {
         func newChats(_ list: [Chat]) -> [RouteChat] {
             var titles: [String] = []
             for t in list.compactMap(\.project) + (spec.projects ?? []) where !titles.contains(t) { titles.append(t) }
-            return Store.routeNewChats(titles.map { ("new:" + $0, $0) }, rules: client.rules)
+            let models = Store.ruleModels(spec.providers ?? [], rules: client.rules)
+            return Store.routeNewChats(titles.map { ("new:" + $0, $0) }, rules: client.rules, models: { _ in models })
         }
         print("model \(client.model) at \(client.endpoint), \(chats.count) chats, threshold \(Routing.threshold)"
               + (detail.map { ", detail \($0)" } ?? "")
               + ", picture \(Int(o.side)) px q\(o.quality)" + (o.cold ? ", cold" : "") + (o.warm ? ", warm-up" : "")
               + (o.gap > 0 ? ", gap \(o.gap) s" : "") + (client.rules.isEmpty ? "" : ", with the user's rules"))
         var right = 0, wrong = 0, leftAlone = 0, failed = 0
+        var modelRight = 0, modelWrong = 0
         var times: [Double] = [], costs: [Double] = [], tokens: [Int] = []
         var firsts: [RouteTiming] = [], seconds: [RouteTiming] = [], jpegs: [Double] = [], warmUps: [Double] = []
         var firstTotals: [Double] = []
@@ -279,7 +286,17 @@ enum RouteCheck {
                 else if c.expect.hasPrefix("not:") ? landed != String(c.expect.dropFirst(4)) : landed == c.expect { right += 1; verdict = to == nil ? "right (stayed)" : "right (moved)" }
                 else if to == nil { leftAlone += 1; verdict = "LEFT ALONE (expected \(c.expect))" }
                 else { wrong += 1; verdict = "WRONG (moved to \(landed), expected \(c.expect))" }
-                print(String(format: "%-28@ %@  total %4.0f ms  %@", c.name as NSString, verdict, total * 1000,
+                // The new chat's model: the option the answer kept, or the project's default.
+                var modelNote = ""
+                if Store.isNewChat(landed), final != nil, spec.providers != nil {
+                    let m = final?.model.flatMap { k in chats.first { $0.key == k }?.model }
+                    let got = m.map { [$0.slug, $0.effort].compactMap { $0 }.joined(separator: "/") } ?? "default"
+                    modelNote = "  model \(got)"
+                    if let want = c.expectModel, landed == c.expect {
+                        if want == got { modelRight += 1 } else { modelWrong += 1; modelNote += " (expected \(want))" }
+                    }
+                }
+                print(String(format: "%-28@ %@%@  total %4.0f ms  %@", c.name as NSString, verdict, modelNote, total * 1000,
                              stages.joined(separator: "; ")))
                 rec.finish(hasComment: !comment.isEmpty, destination: to, landed: final == nil ? nil : landed,
                            expect: c.expect, ms: total * 1000)
@@ -290,7 +307,8 @@ enum RouteCheck {
         let sorted = times.sorted()
         let median = sorted.isEmpty ? 0 : sorted[sorted.count / 2]
         print("---")
-        print("right \(right), wrong \(wrong), left alone \(leftAlone), failed \(failed)")
+        print("right \(right), wrong \(wrong), left alone \(leftAlone), failed \(failed)"
+              + (modelRight + modelWrong > 0 ? "; new chat model right \(modelRight), wrong \(modelWrong)" : ""))
         print(String(format: "calls %d, median %.0f ms, worst %.0f ms, best %.0f ms", sorted.count, median * 1000,
                      (sorted.last ?? 0) * 1000, (sorted.first ?? 0) * 1000))
         func ms(_ v: [Double]) -> String {

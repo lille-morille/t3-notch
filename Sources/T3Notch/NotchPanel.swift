@@ -1715,10 +1715,11 @@ final class PanelController {
         if let route, let last = store.targetThreadId {
             // Each answer shows on the comment card: where the selection goes, and the other chat.
             let stay = CardRoute.Chat(key: last, title: store.targetTitle ?? "Untitled")
-            route.onAnswer = { [weak self] answer in
+            route.onAnswer = { [weak self, weak route] answer in
                 guard let self else { return }
                 let titles = { (key: String) in self.store.title(of: key) ?? "Untitled" }
-                self.clipper?.showRoute(CardRoute.from(answer, lastOpened: stay, title: titles))
+                self.clipper?.showRoute(CardRoute.from(answer, lastOpened: stay, title: titles,
+                                                       detail: route?.model(for: answer)?.short))
             }
         }
         let islandHadKeys = panel.isKeyWindow

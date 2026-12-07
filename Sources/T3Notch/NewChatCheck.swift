@@ -8,6 +8,9 @@ import SwiftUI
 ///   branch) and prints what `orchestration.launchThread` would get for a new chat in that
 ///   project. It sends nothing and stores no picture: with `--with-picture` the message shows
 ///   the picture as it goes to `assets.persistChatAttachments`, which happens only at a send.
+///   `--model "<name or slug>" [--effort <effort>]` sets the model as a routing rule would
+///   (`Store.ruleModels`, from the server's `server.getConfig`); a model the server does not
+///   offer gives the project's default.
 /// - `T3Notch --picker-check "<search>"` prints the chat list's rows for a search, on fake chats
 ///   and projects.
 /// - `--render-card <dir>` (CardCheck.swift) also draws the card, the notice and the list rows
@@ -26,8 +29,9 @@ enum NewChatCheck {
         guard let name = value("--new-chat-payload") else { return }
         let text = value("--text") ?? "Why does the build fail here?"
         let picture = args.contains("--with-picture")
+        let model = value("--model").map { m in value("--effort").map { "\(m), \($0) effort" } ?? m }
         Task { @MainActor in
-            let code = await payload(project: name, text: text, picture: picture)
+            let code = await payload(project: name, text: text, picture: picture, model: model)
             exit(code)
         }
         RunLoop.main.run()
@@ -65,10 +69,10 @@ enum NewChatCheck {
 
     // MARK: The payload
 
-    static func payload(project name: String, text: String, picture: Bool) async -> Int32 {
+    static func payload(project name: String, text: String, picture: Bool, model rule: String? = nil) async -> Int32 {
         guard let runtime = T3Runtime.current() else { print("new-chat-payload: T3 is not running"); return 1 }
         // The island's own session. No new one is made here.
-        guard let token = Auth.storedToken() else { print("new-chat-payload: no session; start the island once"); return 1 }
+        guard let token = Auth.storedToken() ?? Auth.savedToken() else { print("new-chat-payload: no session; start the island once"); return 1 }
         let rpc = RPCClient()
         do { try await rpc.connect(httpBase: runtime.httpBase, token: token) } catch {
             print("new-chat-payload: cannot connect: \(error)"); return 1
@@ -101,7 +105,8 @@ enum NewChatCheck {
             }
             let payload = try Store.launchPayload(
                 project: project, settings: settings, threadId: "<new id>", commandId: "<new id>",
-                message: .object(message), title: Store.titleSeed(text, clips: []), branch: branch)
+                message: .object(message), title: Store.titleSeed(text, clips: []), branch: branch,
+                model: try await chosenModel(rule, rpc: rpc)?.selection)
             print("orchestration.launchThread (not sent), server \(runtime.serverVersion):")
             print(pretty(payload))
             return 0
@@ -113,6 +118,17 @@ enum NewChatCheck {
             return 1
         }
     }
+}
+
+/// The model a rule names, as the island resolves it at a send; nil for the project's default.
+@MainActor
+private func chosenModel(_ rule: String?, rpc: RPCClient) async throws -> NewChatModel? {
+    guard let rule else { return nil }
+    let providers = try await rpc.call("server.getConfig", [:])["providers"].array ?? []
+    let model = Store.ruleModels(providers, rules: rule).first.flatMap { Store.offered($0, in: providers) }
+    print(model.map { "model: \($0.label) (\($0.instanceId)/\($0.slug)\($0.effort.map { " " + $0 } ?? ""))" }
+          ?? "model: \"\(rule)\" is not offered: the project's default")
+    return model
 }
 
 private func pretty(_ json: JSON) -> String {

@@ -1,5 +1,29 @@
 import Foundation
 
+/// A model and effort for a new chat, from the user's routing rules (`Store.ruleModels`).
+struct NewChatModel: Sendable, Codable, Equatable {
+    var instanceId: String
+    var slug: String
+    var name: String
+    /// The server's short name ("Opus 5.5"), for the card.
+    var shortName: String?
+    /// The model's reasoning option (its id, such as `effort`), the value and its label.
+    var optionId: String?
+    var effort: String?
+    var effortLabel: String?
+
+    /// As `orchestration.launchThread` takes it.
+    var selection: JSON {
+        var o: [String: JSON] = ["instanceId": .string(instanceId), "model": .string(slug)]
+        if let optionId, let effort { o["options"] = [["id": .string(optionId), "value": .string(effort)]] }
+        return .object(o)
+    }
+    /// For the model's option line: "Opus 5.5, high effort".
+    var label: String { effortLabel.map { "\(name), \($0.lowercased()) effort" } ?? name }
+    /// For the card: "Opus 5.5 · High".
+    var short: String { effortLabel.map { "\(shortName ?? name) · \($0)" } ?? shortName ?? name }
+}
+
 /// A new chat in a project, as a place for a message to go.
 ///
 /// It has a key like a chat's: `new:` and the project's key (`new:<env>/<projectId>`). So the
@@ -9,17 +33,17 @@ import Foundation
 /// (`orchestration.launchThread`, as T3's own composer does in
 /// `packages/client-runtime/src/operations/commands.ts`), and that chat becomes the island's.
 extension Store {
-    static let newChatPrefix = "new:"
+    nonisolated static let newChatPrefix = "new:"
 
-    static func newChatKey(project: String) -> String { newChatPrefix + project }
+    nonisolated static func newChatKey(project: String) -> String { newChatPrefix + project }
 
     /// The project key in a new-chat key; nil for a chat's key.
-    static func newChatProjectKey(_ key: String?) -> String? {
+    nonisolated static func newChatProjectKey(_ key: String?) -> String? {
         guard let key, key.hasPrefix(newChatPrefix) else { return nil }
         return String(key.dropFirst(newChatPrefix.count))
     }
 
-    static func isNewChat(_ key: String?) -> Bool { newChatProjectKey(key) != nil }
+    nonisolated static func isNewChat(_ key: String?) -> Bool { newChatProjectKey(key) != nil }
 
     /// The project a new-chat key names, while T3 has it.
     func newChatProject(_ key: String?) -> JSON? {
@@ -90,26 +114,133 @@ extension Store {
 
     /// At most this many projects go to the decision model as new chats.
     nonisolated static let maxRouteNewChats = 8
+    /// At most this many models (with an effort) the rules name, and new-chat options in all.
+    nonisolated static let maxRuleModels = 3
+    nonisolated static let maxRouteNewOptions = 16
+    /// Between a new chat's key and the number of its model, in a routing option's key.
+    nonisolated static let modelMark: Character = "~"
+
+    /// A routing option's key without its model: the place itself.
+    nonisolated static func withoutModel(_ key: String) -> String {
+        guard key.hasPrefix(newChatPrefix), let i = key.lastIndex(of: modelMark),
+              !key[key.index(after: i)...].isEmpty, key[key.index(after: i)...].allSatisfy(\.isNumber) else { return key }
+        return String(key[..<i])
+    }
 
     /// The new chats routing may choose, after the chats: none without the user's own rules,
     /// so routing without rules asks what it always asked.
     func routeNewChats(rules: String) -> [RouteChat] {
         guard !rules.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return [] }
-        return Self.routeNewChats(newChatProjects.compactMap { p in
+        let projects = newChatProjects
+        return Self.routeNewChats(projects.compactMap { p in
             guard let key = p["key"].string, let title = p["title"].string else { return nil }
             return (Self.newChatKey(project: key), title)
-        }, rules: rules)
+        }, rules: rules, models: { key in
+            guard let env = self.newChatProject(key)?["environmentId"].string else { return [] }
+            return Self.ruleModels(self.providers(of: env), rules: rules)
+        })
+    }
+
+    /// The providers `server.getConfig` gave for an environment, kept 5 minutes. A stale or
+    /// missing list is asked for again (a failed ask after 30 s); until it comes, new chats get
+    /// no model options.
+    func providers(of env: String) -> [JSON] {
+        let hit = providerCache[env]
+        let stale = hit.map { Date().timeIntervalSince($0.at) > 300 } ?? true
+        if stale, let rpc = rpc(for: env) {
+            providerCache[env] = (hit?.providers ?? [], Date().addingTimeInterval(-270))
+            Task { [weak self] in
+                guard let config = try? await rpc.call("server.getConfig", [:]) else { return }
+                self?.providerCache[env] = (config["providers"].array ?? [], Date())
+            }
+        }
+        return hit?.providers ?? []
+    }
+
+    /// The models the rules name, from the providers `server.getConfig` gave. A model counts
+    /// when its name, short name, slug or an alias is in the rules as a whole word; an effort
+    /// when the same sentence says "<effort> effort" (or "effort <effort>"). Only ready providers
+    /// and models that are not legacy. At most `maxRuleModels`.
+    nonisolated static func ruleModels(_ providers: [JSON], rules: String) -> [NewChatModel] {
+        func esc(_ s: String) -> String { NSRegularExpression.escapedPattern(for: s) }
+        func has(_ text: String, _ pattern: String) -> Bool {
+            text.range(of: pattern, options: [.regularExpression, .caseInsensitive]) != nil
+        }
+        func word(_ w: String) -> String { "(?<![\\w.-])\(esc(w))(?![\\w.-])" }
+        // Sentences: a dot between digits ("5.5") does not end one; a dot after one does ("Opus 5.5.").
+        let sentences = rules.components(separatedBy: CharacterSet(charactersIn: ";\n"))
+            .flatMap { $0.replacingOccurrences(of: "\\.(?!\\d)|(?<!\\d)\\.", with: "\u{1E}", options: .regularExpression)
+                .components(separatedBy: "\u{1E}") }
+        var out: [NewChatModel] = []
+        var seen = Set<String>()
+        for p in providers where p["enabled"].bool != false && (p["status"].string ?? "ready") == "ready" {
+            guard let instance = p["instanceId"].string else { continue }
+            for m in p["models"].array ?? [] {
+                guard let slug = m["slug"].string, m["isLegacy"].bool != true, m["isUnavailable"].bool != true,
+                      !seen.contains(slug) else { continue }
+                let name = m["name"].string ?? slug
+                let words = ([name, m["shortName"].string ?? "", slug] + (m["aliases"].array?.compactMap(\.string) ?? []))
+                    .filter { !$0.isEmpty }
+                let mine = sentences.filter { s in words.contains { has(s, word($0)) } }
+                guard !mine.isEmpty else { continue }
+                seen.insert(slug)
+                let option = m["capabilities"]["optionDescriptors"].array?.first { d in
+                    d["type"].string == "select"
+                        && (d["role"].string == "reasoning" || ["effort", "reasoningEffort", "thought_level"].contains(d["id"].string ?? ""))
+                }
+                let efforts = (option?["options"].array ?? []).filter { c in
+                    [c["id"].string, c["label"].string].compactMap { $0 }.contains { w in
+                        mine.contains { has($0, "\\b\(esc(w))\\s+(reasoning\\s+)?effort\\b|\\beffort[: ]+\(esc(w))\\b") }
+                    }
+                }
+                let base = NewChatModel(instanceId: instance, slug: slug, name: name, shortName: m["shortName"].string)
+                if efforts.isEmpty { out.append(base) }
+                for c in efforts {
+                    var v = base
+                    v.optionId = option?["id"].string
+                    v.effort = c["id"].string
+                    v.effortLabel = c["label"].string ?? c["id"].string
+                    out.append(v)
+                }
+            }
+        }
+        return Array(out.prefix(maxRuleModels))
+    }
+
+    /// The model, when this environment's server still offers it with that effort; else nil, and
+    /// the new chat gets the project's default.
+    static func offered(_ m: NewChatModel, in providers: [JSON]) -> NewChatModel? {
+        guard let p = providers.first(where: { $0["instanceId"].string == m.instanceId }),
+              p["enabled"].bool != false, (p["status"].string ?? "ready") == "ready",
+              let model = p["models"].array?.first(where: { $0["slug"].string == m.slug }),
+              model["isUnavailable"].bool != true else { return nil }
+        guard let optionId = m.optionId, let effort = m.effort else { return m }
+        let option = model["capabilities"]["optionDescriptors"].array?.first { $0["id"].string == optionId }
+        return option?["options"].array?.contains(where: { $0["id"].string == effort }) == true ? m : nil
     }
 
     /// The projects (new-chat key and name, most recent first) as new chats for routing: the ones
     /// the rules name as a whole word, at most `maxRouteNewChats`. Rules that ask for a new chat
     /// say in which project. Other projects stay out: a chat's own project as a new chat takes
     /// scores from that chat.
-    nonisolated static func routeNewChats(_ projects: [(key: String, title: String)], rules: String) -> [RouteChat] {
-        projects.filter { p in
+    ///
+    /// When the rules name models (`ruleModels`), each project also gets one option per model,
+    /// keyed `<new-chat key>~<n>`, after the one with the project's default model. The answer
+    /// folds them back into one place and keeps the model (`RouteAnswer.foldingModels`).
+    nonisolated static func routeNewChats(_ projects: [(key: String, title: String)], rules: String,
+                                          models: (String) -> [NewChatModel] = { _ in [] }) -> [RouteChat] {
+        let named = projects.filter { p in
             !p.title.isEmpty && rules.range(of: "\\b\(NSRegularExpression.escapedPattern(for: p.title))\\b",
                                             options: [.regularExpression, .caseInsensitive]) != nil
-        }.prefix(maxRouteNewChats).map { RouteChat(key: $0.key, title: $0.title, isNew: true) }
+        }.prefix(maxRouteNewChats)
+        var out = named.map { RouteChat(key: $0.key, title: $0.title, isNew: true) }
+        for (n, p) in named.enumerated() {
+            for (i, m) in models(p.key).enumerated() where out.count < maxRouteNewOptions {
+                out[n].defaultModel = true
+                out.append(RouteChat(key: p.key + String(modelMark) + String(i), title: p.title, isNew: true, model: m))
+            }
+        }
+        return out
     }
 
     // MARK: - Starting the chat
@@ -130,8 +261,16 @@ extension Store {
         lastSendError = nil
         let threadId = UUID().uuidString.lowercased()
         let messageId = UUID().uuidString.lowercased()
+        let chosen = newChatModels.removeValue(forKey: key)
         do {
             let settings = try await rpc.call("server.getSettings", [:])
+            // The model routing chose from the user's rules, when the server still offers it.
+            var model: NewChatModel?
+            if let chosen {
+                let providers = (try? await rpc.call("server.getConfig", [:]))?["providers"].array ?? providers(of: env)
+                model = Self.offered(chosen, in: providers)
+                Routing.log.notice("new chat model \(model?.slug ?? "project default", privacy: .public) \(model?.effort ?? "", privacy: .public)")
+            }
             let branch = await Self.worktreeBase(project, settings: settings, rpc: rpc)
             var message: [String: JSON] = ["messageId": .string(messageId), "text": .string(text), "attachments": []]
             // A chat or machine named in the text has its record, as in `messageCommand`.
@@ -146,7 +285,8 @@ extension Store {
             }
             let payload = try Self.launchPayload(
                 project: project, settings: settings, threadId: threadId, commandId: UUID().uuidString.lowercased(),
-                message: .object(message), title: Self.titleSeed(text, clips: clips), branch: branch)
+                message: .object(message), title: Self.titleSeed(text, clips: clips), branch: branch,
+                model: model?.selection)
             let result = try await rpc.call("orchestration.launchThread", payload)
             let made = Self.key(env, result["threadId"].string ?? threadId)
             // T3 lists the chat a moment later. Wait for it, so the island never shows no chat.
@@ -188,9 +328,10 @@ extension Store {
     /// What `orchestration.launchThread` gets. The model, the runtime mode and where the chat
     /// works are the project's defaults, as T3 sets them for a chat started outside its
     /// composer (the MCP `thread_launch` in `apps/server/src/mcp/toolkits/project/handlers.ts`).
+    /// `model` replaces the default model (a model the user's routing rules chose).
     static func launchPayload(project: JSON, settings: JSON, threadId: String, commandId: String,
-                              message: JSON, title: String, branch: String?) throws -> JSON {
-        let model = projectSetting("defaultModelSelection", project: project, settings: settings)
+                              message: JSON, title: String, branch: String?, model chosen: JSON? = nil) throws -> JSON {
+        let model = chosen ?? projectSetting("defaultModelSelection", project: project, settings: settings)
         guard !model.isNull else { throw LaunchError.noModel }
         var workspace: [String: JSON] = ["type": "root"]
         if let branch {

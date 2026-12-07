@@ -150,6 +150,10 @@ struct RouteChat: Sendable, Codable {
     /// Not a chat: a new chat in the project `title` names (`Store.newChatKey`). The model
     /// sees it marked NEW CHAT, after the chats.
     var isNew = false
+    /// A new chat with this model, which the user's rules name (`Store.routeNewChats`).
+    var model: NewChatModel?
+    /// A new chat with the project's default model, beside options with a model.
+    var defaultModel: Bool?
 }
 
 /// What is known of the selection.
@@ -175,6 +179,25 @@ struct RouteAnswer: Sendable {
     var cost: Double?
     var inputTokens: Int?
     var timing = RouteTiming()
+    /// The option key of the new chat's model (`Store.routeNewChats`), or nil for the project's
+    /// default model.
+    var model: String?
+
+    /// The same place with other models is one place: its scores add up, and `model` keeps
+    /// the option of its best model. With no model options the answer stays as it is.
+    func foldingModels() -> RouteAnswer {
+        guard probabilities.keys.contains(where: { Store.withoutModel($0) != $0 }) || Store.withoutModel(pick) != pick
+        else { return self }
+        var folded: [String: Double] = [:]
+        for (k, p) in probabilities { folded[Store.withoutModel(k), default: 0] += p }
+        let place = folded.max { $0.value < $1.value }?.key ?? Store.withoutModel(pick)
+        let best = probabilities.filter { Store.withoutModel($0.key) == place }.max { $0.value < $1.value }?.key
+        var a = self
+        a.pick = place
+        a.probabilities = folded
+        a.model = best.flatMap { $0 == place ? nil : $0 }
+        return a
+    }
 
     /// The top chats, most likely first.
     var ranked: [(key: String, p: Double)] {
@@ -285,7 +308,8 @@ struct DecisionClient: Sendable {
             "state": state,
             "questions": ["chat": [
                 "type": "choice",
-                "instructions": Self.instructions(builtIn, rules: rules, newChats: chats.contains(where: \.isNew)),
+                "instructions": Self.instructions(builtIn, rules: rules, newChats: chats.contains(where: \.isNew),
+                                                  models: chats.contains { $0.model != nil }),
                 "criteria": criteria,
             ]],
         ]
@@ -305,7 +329,7 @@ struct DecisionClient: Sendable {
         let usage = json["usage"] as? [String: Any]
         return RouteAnswer(pick: pickKey, probabilities: probabilities, seconds: seconds,
                            cost: (usage?["cost"] as? NSNumber)?.doubleValue,
-                           inputTokens: (usage?["input_tokens"] as? NSNumber)?.intValue, timing: timing)
+                           inputTokens: (usage?["input_tokens"] as? NSNumber)?.intValue, timing: timing).foldingModels()
     }
 
     /// `route`, as a result.
@@ -385,9 +409,10 @@ struct DecisionClient: Sendable {
     /// The built-in instruction, then the user's own rules (Settings → Routing), when there
     /// are any. The question's type, the chat list and the LAST OPENED mark stay as the code
     /// sends them, so no rule can break how the answer is read.
-    static func instructions(_ builtIn: String = instructions, rules: String, newChats: Bool = false) -> String {
+    static func instructions(_ builtIn: String = instructions, rules: String, newChats: Bool = false,
+                             models: Bool = false) -> String {
         let rules = rules.trimmingCharacters(in: .whitespacesAndNewlines)
-        let fixed = newChats ? builtIn + " " + newChatsNote : builtIn
+        let fixed = newChats ? builtIn + " " + newChatsNote + (models ? " " + modelsNote : "") : builtIn
         guard !rules.isEmpty else { return fixed }
         return fixed + "\n\n" + rulesIntro + "\n" + clip(rules, Routing.maxRules)
     }
@@ -397,6 +422,12 @@ struct DecisionClient: Sendable {
         Options marked NEW CHAT are not chats: each starts a new chat in that project. Never pick \
         one unless the user's own rules ask for a new chat for this selection; otherwise give \
         them the lowest scores.
+        """
+
+    /// Only when new chats come with models from the user's rules.
+    static let modelsNote = """
+        A project can have NEW CHAT options with different models. Pick the model the user's \
+        rules ask for this kind of task; with no such rule, the option with the project's default model.
         """
 
     static let rulesIntro = """
@@ -420,7 +451,10 @@ struct DecisionClient: Sendable {
 
     /// One chat, in one line.
     static func line(_ c: RouteChat, lastOpened: Bool, now: Date) -> String {
-        if c.isNew { return "NEW CHAT in project: \(clip(c.title, 60))" }
+        if c.isNew {
+            let model = c.model.map { " | model: \($0.label)" } ?? (c.defaultModel == true ? " | the project's default model" : "")
+            return "NEW CHAT in project: \(clip(c.title, 60))" + model
+        }
         var parts = ["Chat: \(clip(c.title, 120))"]
         if let p = c.project, !p.isEmpty { parts.append("project: \(clip(p, 60))") }
         if let b = c.branch, !b.isEmpty { parts.append("branch: \(clip(b, 60))") }
@@ -510,6 +544,8 @@ final class RouteSession {
         guard Routing.enabled, let key = RouteKey.read(), let last = store.targetThreadId else { return nil }
         let chats = Self.chats(store, lastOpened: last) + store.routeNewChats(rules: Routing.rules)
         guard chats.count > 1 else { return nil }
+        // A model chosen for an earlier selection that never made its new chat goes.
+        store.newChatModels = [:]
         self.lastOpened = last
         self.chats = chats
         self.client = DecisionClient(key: key)
@@ -658,10 +694,19 @@ final class RouteSession {
         let kind: RouteLearning.Kind = !manual ? .accepted
             : (routedTo.map { $0 != destination } ?? false) ? .corrected : .chosen
         RouteSignals.remember(t.selection, destination, corrected: kind == .corrected)
+        // A new chat gets the model the answer chose with it, when the user did not choose by hand.
+        if Store.isNewChat(destination) {
+            store?.newChatModels[destination] = kind == .accepted && routedTo == destination ? t.answer.flatMap(model(for:)) : nil
+        }
         guard !RouteLearning.dry else { return }
         RouteLearning.learn(t, destination: destination, kind: kind)
     }
     private var learned = false
+
+    /// The model of the new chat an answer chose, from the user's rules; nil for the default.
+    func model(for answer: RouteAnswer) -> NewChatModel? {
+        answer.model.flatMap { key in chats.first { $0.key == key }?.model }
+    }
 
     /// The guess the card showed at once, before the searches and the call.
     private var shownGuess: RouteAnswer?

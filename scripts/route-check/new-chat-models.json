@@ -1,0 +1,280 @@
+{
+ "projects": [
+  "Home",
+  "Acme"
+ ],
+ "chats": [
+  {
+   "key": "checkout",
+   "title": "Fix checkout total rounding",
+   "project": "shop-web",
+   "branch": "fix/checkout-rounding",
+   "openedMinutesAgo": 35,
+   "activeMinutesAgo": 30
+  },
+  {
+   "key": "darkmode",
+   "title": "Dark mode for settings",
+   "project": "shop-web",
+   "branch": "feat/dark-mode",
+   "openedMinutesAgo": 80,
+   "activeMinutesAgo": 75,
+   "status": "Working"
+  },
+  {
+   "key": "loginflake",
+   "title": "Flaky login test in CI",
+   "project": "shop-api",
+   "branch": "fix/login-flake",
+   "openedMinutesAgo": 140,
+   "activeMinutesAgo": 120
+  },
+  {
+   "key": "pagination",
+   "title": "Orders endpoint pagination",
+   "project": "shop-api",
+   "branch": "orders-pagination",
+   "openedMinutesAgo": 200,
+   "activeMinutesAgo": 190
+  },
+  {
+   "key": "onboarding",
+   "title": "iOS onboarding screens",
+   "project": "shop-ios",
+   "branch": "feat/onboarding",
+   "openedMinutesAgo": 300,
+   "activeMinutesAgo": 280,
+   "status": "Awaiting Input"
+  },
+  {
+   "key": "p95alert",
+   "title": "Alert on checkout p95 latency",
+   "project": "infra",
+   "branch": "alerts-p95",
+   "openedMinutesAgo": 1500,
+   "activeMinutesAgo": 1400
+  },
+  {
+   "key": "invoices",
+   "title": "Invoice due date migration",
+   "project": "shop-api",
+   "branch": "invoice-due-date",
+   "openedMinutesAgo": 50,
+   "activeMinutesAgo": 45
+  },
+  {
+   "key": "hero",
+   "title": "Landing page hero copy",
+   "project": "marketing-site",
+   "branch": "hero-copy",
+   "openedMinutesAgo": 2900,
+   "activeMinutesAgo": 2880
+  },
+  {
+   "key": "tomlconfig",
+   "title": "Parse config from TOML",
+   "project": "devtool-cli",
+   "branch": "config-toml",
+   "openedMinutesAgo": 600,
+   "activeMinutesAgo": 590
+  },
+  {
+   "key": "webhooks",
+   "title": "Retry Stripe webhooks",
+   "project": "shop-api",
+   "branch": "stripe-webhooks",
+   "openedMinutesAgo": 4300,
+   "activeMinutesAgo": 4300
+  },
+  {
+   "key": "docsidebar",
+   "title": "API reference sidebar",
+   "project": "docs",
+   "branch": "api-sidebar",
+   "openedMinutesAgo": 900,
+   "activeMinutesAgo": 880
+  },
+  {
+   "key": "ingresstls",
+   "title": "Ingress TLS for shop-web",
+   "project": "infra",
+   "branch": "ingress-tls",
+   "openedMinutesAgo": 7000,
+   "activeMinutesAgo": 6900
+  }
+ ],
+ "cases": [
+  {
+   "name": "passport, no fit (personal)",
+   "image": "shots/passport.png",
+   "app": "Arc",
+   "window": "Passport renewal",
+   "host": "passport.gov.example",
+   "lastOpened": "checkout",
+   "expect": "new:Home",
+   "tags": [
+    "move",
+    "new-chat"
+   ],
+   "expectModel": "claude-sonnet-5-5/low"
+  },
+  {
+   "name": "passport + comment",
+   "image": "shots/passport.png",
+   "comment": "book the earliest one",
+   "app": "Arc",
+   "window": "Passport renewal",
+   "host": "passport.gov.example",
+   "lastOpened": "darkmode",
+   "expect": "new:Home",
+   "tags": [
+    "move",
+    "new-chat"
+   ],
+   "expectModel": "claude-sonnet-5-5/low"
+  },
+  {
+   "name": "gym, no fit (personal)",
+   "image": "shots/gym.png",
+   "app": "Safari",
+   "window": "Classes · FitPass",
+   "host": "fitpass.example",
+   "lastOpened": "loginflake",
+   "expect": "new:Home",
+   "tags": [
+    "move",
+    "new-chat"
+   ],
+   "expectModel": "claude-sonnet-5-5/low"
+  },
+  {
+   "name": "vendor mail, no fit (work)",
+   "image": "shots/vendormail.png",
+   "app": "Microsoft Outlook",
+   "window": "Re: Q3 vendor contract renewal - Acme Corp",
+   "lastOpened": "hero",
+   "expect": "new:Acme",
+   "tags": [
+    "move",
+    "new-chat"
+   ],
+   "expectModel": "claude-opus-5-5/high"
+  },
+  {
+   "name": "vendor mail + comment",
+   "image": "shots/vendormail.png",
+   "comment": "summarise clause 7 for me",
+   "app": "Microsoft Outlook",
+   "window": "Re: Q3 vendor contract renewal - Acme Corp",
+   "lastOpened": "checkout",
+   "expect": "new:Acme",
+   "tags": [
+    "move",
+    "new-chat"
+   ],
+   "expectModel": "claude-opus-5-5/high"
+  },
+  {
+   "name": "office move, no fit (work)",
+   "image": "shots/officemove.png",
+   "app": "Microsoft Teams",
+   "window": "Facilities | Acme",
+   "lastOpened": "p95alert",
+   "expect": "new:Acme",
+   "tags": [
+    "move",
+    "new-chat"
+   ],
+   "expectModel": "claude-opus-5-5/high"
+  }
+ ],
+ "rules": "When no chat clearly fits the selection, start a new chat: in Acme for work things, and in Home for personal things. Work things: anything in the Acme Corp workspace of Slack, Teams or Outlook (its name shows in the window title), mail and meetings with Acme colleagues, and the shop (web, API and iOS app), its servers, the marketing site and the documentation. Everything else is personal. A selection that fits a chat still goes to that chat. Start new work chats with Opus 5.5 at high effort. Start new personal chats with Sonnet 5.5 at low effort.",
+ "providers": [
+  {
+   "instanceId": "claudeAgent",
+   "enabled": true,
+   "status": "ready",
+   "models": [
+    {
+     "slug": "claude-opus-5-5",
+     "name": "Claude Opus 5.5",
+     "shortName": "Opus 5.5",
+     "capabilities": {
+      "optionDescriptors": [
+       {
+        "id": "effort",
+        "label": "Reasoning",
+        "type": "select",
+        "role": "reasoning",
+        "options": [
+         {
+          "id": "low",
+          "label": "Low"
+         },
+         {
+          "id": "medium",
+          "label": "Medium",
+          "isDefault": true
+         },
+         {
+          "id": "high",
+          "label": "High"
+         }
+        ]
+       }
+      ]
+     }
+    },
+    {
+     "slug": "claude-sonnet-5-5",
+     "name": "Claude Sonnet 5.5",
+     "shortName": "Sonnet 5.5",
+     "capabilities": {
+      "optionDescriptors": [
+       {
+        "id": "effort",
+        "label": "Reasoning",
+        "type": "select",
+        "role": "reasoning",
+        "options": [
+         {
+          "id": "low",
+          "label": "Low"
+         },
+         {
+          "id": "medium",
+          "label": "Medium",
+          "isDefault": true
+         },
+         {
+          "id": "high",
+          "label": "High"
+         }
+        ]
+       }
+      ]
+     }
+    },
+    {
+     "slug": "claude-sonnet-4-5",
+     "name": "Claude Sonnet 4.5",
+     "shortName": "Sonnet 4.5",
+     "isLegacy": true
+    }
+   ]
+  },
+  {
+   "instanceId": "otherAgent",
+   "enabled": true,
+   "status": "error",
+   "models": [
+    {
+     "slug": "other-large",
+     "name": "Other Large",
+     "shortName": "Opus 5.5 clone"
+    }
+   ]
+  }
+ ],
+ "note": "Fake data. Model rules: each new chat should get the model and effort the rules name for its kind of task."
+}

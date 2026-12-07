@@ -576,6 +576,8 @@ final class Store {
                 connection = .connected
                 Self.logScopes("this Mac", base: runtime.httpBase, token: used)
                 await loadEnvironmentId(runtime)
+                // The models a new chat can get from the routing rules, before the first selection.
+                if !Routing.rules.isEmpty, let env = environmentId { _ = providers(of: env) }
                 subscribeShell()
                 await refreshLinkedEnvironments()
                 watchLinks()
@@ -1724,6 +1726,10 @@ final class Store {
 
     /// A fixed line for the agent that goes with the next message's first selection only.
     var agentNote: String?
+    /// The model routing chose for a new chat (by its new-chat key), used when it is made.
+    var newChatModels: [String: NewChatModel] = [:]
+    /// Each environment's providers from `server.getConfig` (`providers(of:)`).
+    var providerCache: [String: (providers: [JSON], at: Date)] = [:]
 
     /// The id of the last message `send` dispatched to an existing chat.
     private(set) var lastSentMessageId: String?

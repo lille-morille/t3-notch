@@ -352,6 +352,20 @@ Save it with `t3notch settings set routeRules --file rules.txt`. With such a rul
 `scripts/route-check/new-chat.json` (6 selections that fit no chat, 3 personal and 3 work) went 6 of 6 to
 the right new chat, and the two new-chat cases in `cases.json` went to theirs too.
 
+**A model for each kind of task.** Your rules can also say which model and effort a new chat starts with.
+Name the model as T3 shows it, and the effort in the same sentence:
+
+```text
+Start new work chats with Opus 5.5 at high effort. Start new personal chats with Sonnet 5.5 at low effort.
+```
+
+Routing offers only models that T3 offers now (at most 3), and the card shows the model after the
+project's name. A model T3 no longer offers at the send gives the project's default model. With no model in
+your rules, a new chat gets the project's default model, as before. See what a new chat would get with
+`T3Notch --new-chat-payload "<project>" --model "<model>" --effort <effort>`. In
+`scripts/route-check/new-chat-models.json` (fake models and rules), all 12 runs went to the right new
+chat with the right model, at about 30 ms more per call than the same cases without models.
+
 **What goes to the provider**, for each call:
 
 - A JPEG of the selection, at most 768 px on its longest side.

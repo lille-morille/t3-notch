@@ -75,7 +75,7 @@ dev copy (`pkill -f "/T3 Notch Dev.app/Contents/MacOS/"`) and start the release
   `/model` (`thread.model-selection.set`), `/clear` (the next `message.dispatch` has `freshContext`),
   `/side` and `/btw` (`thread.fork` with `sideChat`, then the question; `thread.delete` with
   `onlyIfUnused` when it fails). Each ends in a short notice (`Store.notice`) over the reply's corner.
-- `Sources/T3Notch/NewChatCheck.swift`: `--new-chat-payload "<project>" [--text …] [--with-picture]`
+- `Sources/T3Notch/NewChatCheck.swift`: `--new-chat-payload "<project>" [--text …] [--with-picture] [--model … [--effort …]]`
   prints what `orchestration.launchThread` would get from the running T3 and sends nothing;
   `--picker-check "<search>"` prints the list's rows on fake data. `--render-card` also draws the new-chat
   card states, notices and list rows.
@@ -308,6 +308,18 @@ this feature; keep it so. A new-chat answer is a destination key like any other,
 nothing new. Rules decide work against personal: the model cannot tell them apart without them, and a
 fixed "new chat when unsure" fallback sent ambiguous chat cases and every work case to one project.
 
+Rules can name a model and effort for new chats (`Store.ruleModels`): a model counts when its name, short
+name, slug or one of T3's aliases is a whole word in the rules, and an effort when the same sentence says
+`<effort> effort` or `effort <effort>`. Only models from `server.getConfig` (`Store.providers(of:)`,
+cached 5 minutes, loaded at connect when there are rules) that are ready and not legacy, at most 3. Each
+named project then also gets one option per model, keyed `new:<env>/<projectId>~<n>`, with `| model:
+<label>` on its line, and the base option says `| the project's default model`; the instruction gets
+`Routing.modelsNote`. `RouteAnswer.foldingModels` adds the scores of one project's options into one place
+and keeps the best option in `answer.model`, so nothing after the call sees a `~` key. When the selection
+lands there unchanged, `RouteSession.landed` puts the model in `store.newChatModels`; `launchChat` checks
+it against `server.getConfig` again (`Store.offered`) and else uses the project's default. With no model
+in the rules, the request is the same as without this feature; keep it so.
+
 ## Changing settings
 
 Use `t3notch` (README, "For agents"): `t3notch settings`, `settings get <key>`, `settings set <key>
@@ -332,6 +344,8 @@ It reads the key from `T3NOTCH_ROUTE_KEY`, else from the Keychain. The fake pict
 `scripts/route-check/make-shots.py`. Never put real screens or chats in the cases.
 `scripts/route-check/new-chat.json` with `--route-rules scripts/route-check/new-chat-rules.txt` checks new
 chats on cases where no chat fits; the two `new-chat` cases in `cases.json` need the same rules.
+`scripts/route-check/new-chat-models.json` holds the same cases with fake `"providers"` and model rules;
+each case's `"expectModel"` is the model its new chat should get.
 
 Each call's time is split into steps (`RouteTiming`): `prep` (the request body), `dns`, `conn` (TCP and TLS),
 `send`, `wait` (the provider) and `recv`, and whether the connection was new or reused. The app logs the same

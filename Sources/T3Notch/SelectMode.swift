@@ -142,6 +142,8 @@ struct CardRoute: Equatable {
     struct Chat: Equatable {
         var key: String
         var title: String
+        /// Quiet, after the title where the selection goes: the model a new chat starts with.
+        var detail: String?
     }
 
     /// Where the selection goes now.
@@ -150,12 +152,12 @@ struct CardRoute: Equatable {
     var other: Chat { toModel ? stay : model }
 
     /// What an answer says, for these two chats: routed (`toModel`), a suggestion, or nothing.
-    static func from(_ answer: RouteAnswer, lastOpened: Chat, title: (String) -> String?) -> CardRoute? {
+    static func from(_ answer: RouteAnswer, lastOpened: Chat, title: (String) -> String?, detail: String? = nil) -> CardRoute? {
         if let to = answer.destination(lastOpened: lastOpened.key), let t = title(to) {
-            return CardRoute(stay: lastOpened, model: Chat(key: to, title: t), toModel: true)
+            return CardRoute(stay: lastOpened, model: Chat(key: to, title: t, detail: detail), toModel: true)
         }
         if let to = answer.suggestion(lastOpened: lastOpened.key), let t = title(to) {
-            return CardRoute(stay: lastOpened, model: Chat(key: to, title: t), toModel: false)
+            return CardRoute(stay: lastOpened, model: Chat(key: to, title: t, detail: detail), toModel: false)
         }
         return nil
     }
@@ -216,6 +218,10 @@ struct CommentCard: View {
                             .contentTransition(.symbolEffect(.replace))
                         Text(name).lineLimit(1).truncationMode(.tail)
                             .contentTransition(.opacity)
+                            .layoutPriority(1)
+                        if let detail = route?.destination.detail {
+                            Text(detail).lineLimit(1).foregroundStyle(Color.primary.opacity(0.45))
+                        }
                         if route == nil {
                             Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold))
                                 .rotationEffect(.degrees(state.chatsOpen ? 180 : 0))
@@ -228,6 +234,8 @@ struct CommentCard: View {
                 .foregroundStyle(accent ? AnyShapeStyle(Color.accentColor)
                                  : overChat || state.chatsOpen ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
                 .onHover { overChat = $0 }
+                // With a model after the name, the chip gives up room first.
+                .layoutPriority(route?.destination.detail == nil ? 0 : 1)
                 if let route {
                     chip(route.other, accent: !route.toModel)
                         .transition(.opacity.combined(with: .scale(0.92, anchor: .leading)))

@@ -136,11 +136,16 @@ enum SelectRouteCheck {
         ]
         // A new chat in a project: picked by hand (no route), or routing's answer.
         let home = CardRoute.Chat(key: Store.newChatKey(project: "demo/p-home"), title: "Home")
+        var modelHome = home
+        modelHome.detail = "Opus 5.5 · High"
         let newStates: [(String, CardRoute?, Bool, String)] = [
             ("new-chat", nil, false, ""),
             ("routed-new", CardRoute(stay: stay, model: home, toModel: true), false, "renew the passport"),
             ("routed-new-swapped", CardRoute(stay: stay, model: home, toModel: false, chosen: true), false, ""),
             ("suggested-new", CardRoute(stay: stay, model: home, toModel: false), false, ""),
+            // The model the user's rules chose for the new chat, quiet after its name.
+            ("routed-new-model", CardRoute(stay: stay, model: modelHome, toModel: true), false, "plan the trip"),
+            ("routed-new-model-swapped", CardRoute(stay: stay, model: modelHome, toModel: false, chosen: true), false, ""),
         ]
         CommentCard.rendering = true
         func card(_ route: CardRoute?, _ sends: Bool, _ comment: String, newChat: Bool = false) -> some View {
