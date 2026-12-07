@@ -217,6 +217,23 @@ SHOTS["readme"] = terminal(720, 220, "README.md — Visual Studio Code", [
     ("5  - TODO: tidy up", "#ddd"),
 ])
 
+# P. A field picked on a dev server page, cut to the outline as routing gets it: one label, one
+# value and an edit pencil, nothing that names a project. The twin of a real miss.
+field = (text(0, 9, "Title", 8, "#777") + rect(0, 12, 406, 11, "#f1f1f2") +
+         text(0, 21, "Ship weekly digest", 10, "#111", "bold") +
+         '<path d="M395 20 l2 -1 l6 -6 l-1 -1 l-6 6 z" fill="none" stroke="#888" stroke-width="0.8"/>')
+SHOTS["boardfield"] = svg(406, 23, field, "#fafafa")
+
+# Q. A chat app message that asks for a meeting: no chat fits, the answer is a new chat in the
+# work project. R. The same kind of ask from a friend: a new chat in the personal project.
+def bubble(who, lines, bg="#ffffff", ink="#1d1c1d"):
+    body = rect(16, 14, 36, 36, "#c9a7e8", 6) + text(64, 28, who, 14, ink, "bold") + text(64 + 9 * len(who), 28, "11:52", 11, "#888")
+    return body + "".join(text(64, 50 + i * 20, line, 14, ink) for i, line in enumerate(lines))
+SHOTS["meetingwork"] = svg(560, 110, bubble("Dana Reyes", ["Hi! Could you set up a meeting with Priya and Tom on",
+                                                           "Wednesday or Thursday about the Q3 roadmap? 45 min is fine."]))
+SHOTS["dinnerfriend"] = svg(520, 110, bubble("Ola", ["Can you book us a table for six on Friday?",
+                                                     "Somewhere near the station, around 19:00."]), "#f5f5f7")
+
 for name, content in SHOTS.items():
     os.makedirs(OUT, exist_ok=True)
     src = os.path.join(OUT, name + ".svg")

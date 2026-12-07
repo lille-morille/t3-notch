@@ -3,6 +3,7 @@
 #
 #   scripts/route-eval/run.sh [--route-model id] [--route-detail low|high] [-routeSendsMessages YES]
 #
+# ROUTE_EVAL_LABEL=name adds the name to the result files, so each variant keeps its own.
 # Reads the cases from $T3NOTCH_ROUTE_EVAL_DIR (default ~/.local/share/t3-notch/route-eval), made by
 # generate.py, and writes results/<time>.json, .log and .meta beside them. The key comes from
 # T3NOTCH_ROUTE_KEY, else from the Keychain, as for --route-check. Extra arguments go to the runner.
@@ -17,7 +18,8 @@ mkdir -p "$dir/results"
 chmod 700 "$dir/results"
 previous=$(ls -1 "$dir"/results/*.json 2>/dev/null | tail -n 1 || true)
 stamp=$(date -u +%Y%m%dT%H%M%SZ)
-out="$dir/results/$stamp"
+label=${ROUTE_EVAL_LABEL:-}
+out="$dir/results/$stamp${label:+-$label}"
 
 {
   echo "commit $(git -C "$repo" rev-parse --short HEAD)$(git -C "$repo" diff --quiet || echo ' (with changes)')"

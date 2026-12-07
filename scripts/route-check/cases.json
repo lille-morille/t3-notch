@@ -297,6 +297,376 @@
       "window": "general - Acme",
       "lastOpened": "checkout",
       "expect": "checkout"
+    },
+    {
+      "name": "board field on a dev server, last opened wrong (twin of a real miss)",
+      "image": "shots/boardfield.png",
+      "comment": "Instead of this we can just make it possible to click the title above",
+      "app": "Arc",
+      "window": "Personal - devbox & 5 Tabs",
+      "host": "devbox:4366",
+      "path": "/board",
+      "element": "Card Title Ship weekly digest; components Card < BoardEditPrototype < Board; file /src/board/prototype/view.tsx",
+      "lastOpened": "notch",
+      "expect": "boardux",
+      "tags": [
+        "move",
+        "twin"
+      ],
+      "chats": [
+        {
+          "key": "notch",
+          "title": "Notch overlay (main)",
+          "project": "Home",
+          "branch": "main",
+          "folder": "home/notch-overlay",
+          "openedMinutesAgo": 1,
+          "activeMinutesAgo": 1,
+          "status": "Working"
+        },
+        {
+          "key": "boardux",
+          "title": "Improve Board Editing UX",
+          "project": "Planner",
+          "branch": "feat/board-edit-ux",
+          "folder": "planner-web/board-edit-ux",
+          "openedMinutesAgo": 21,
+          "activeMinutesAgo": 12,
+          "status": "Working"
+        },
+        {
+          "key": "boarddesign",
+          "title": "Design Board Card Editing",
+          "project": "Planner",
+          "branch": "design/board-card-editing",
+          "folder": "planner-web/board-card-editing",
+          "openedMinutesAgo": 180,
+          "activeMinutesAgo": 150
+        },
+        {
+          "key": "boardtemplates",
+          "title": "Board: composable card templates",
+          "project": "Planner",
+          "branch": "feat/card-templates",
+          "folder": "planner-web/card-templates",
+          "openedMinutesAgo": 300,
+          "activeMinutesAgo": 290
+        },
+        {
+          "key": "repomove",
+          "title": "Planner Repository Migration",
+          "project": "Planner",
+          "branch": "chore/repo-move",
+          "folder": "planner-web/repo-move",
+          "openedMinutesAgo": 420,
+          "activeMinutesAgo": 400
+        },
+        {
+          "key": "teamsetup",
+          "title": "Streamline Team Onboarding Setup",
+          "project": "Planner",
+          "branch": "main",
+          "folder": "planner-web",
+          "openedMinutesAgo": 60,
+          "activeMinutesAgo": 55
+        },
+        {
+          "key": "signedout",
+          "title": "Dev Planner App Shows Signed Out",
+          "project": "Planner",
+          "branch": "fix/dev-auth",
+          "folder": "planner-web/dev-auth",
+          "openedMinutesAgo": 900,
+          "activeMinutesAgo": 880
+        },
+        {
+          "key": "auditlog",
+          "title": "Audit log for expenses",
+          "project": "Ledger",
+          "branch": "feat/audit",
+          "folder": "ledger",
+          "openedMinutesAgo": 40,
+          "activeMinutesAgo": 35
+        },
+        {
+          "key": "notes",
+          "title": "Weekly notes cleanup",
+          "project": "Home",
+          "branch": "main",
+          "folder": "home",
+          "openedMinutesAgo": 500,
+          "activeMinutesAgo": 480
+        },
+        {
+          "key": "planapi",
+          "title": "Planner API: paginate board list",
+          "project": "Planner",
+          "branch": "feat/board-pagination",
+          "folder": "planner/board-pagination",
+          "openedMinutesAgo": 95,
+          "activeMinutesAgo": 90
+        },
+        {
+          "key": "planperm",
+          "title": "Planner: rename roles and permissions",
+          "project": "Planner",
+          "branch": "feat/roles",
+          "folder": "planner/roles",
+          "openedMinutesAgo": 240,
+          "activeMinutesAgo": 235
+        },
+        {
+          "key": "planseed",
+          "title": "Seed demo boards for planner",
+          "project": "Planner",
+          "branch": "chore/seed",
+          "folder": "planner/seed",
+          "openedMinutesAgo": 600,
+          "activeMinutesAgo": 595
+        },
+        {
+          "key": "ledgerimp",
+          "title": "Import bank CSV into ledger",
+          "project": "Ledger",
+          "branch": "feat/csv-import",
+          "folder": "ledger/csv-import",
+          "openedMinutesAgo": 130,
+          "activeMinutesAgo": 125
+        },
+        {
+          "key": "ledgerfx",
+          "title": "Ledger currency rounding",
+          "project": "Ledger",
+          "branch": "fix/fx-rounding",
+          "folder": "ledger/fx-rounding",
+          "openedMinutesAgo": 720,
+          "activeMinutesAgo": 715
+        },
+        {
+          "key": "notchkeys",
+          "title": "Notch overlay: keyboard shortcuts",
+          "project": "Home",
+          "branch": "feat/keys",
+          "folder": "home/keys",
+          "openedMinutesAgo": 200,
+          "activeMinutesAgo": 195
+        },
+        {
+          "key": "notchdock",
+          "title": "Notch overlay: dock icon toggle",
+          "project": "Home",
+          "branch": "feat/dock",
+          "folder": "home/dock",
+          "openedMinutesAgo": 1000,
+          "activeMinutesAgo": 995
+        },
+        {
+          "key": "dotfiles",
+          "title": "Dotfiles: fish prompt tweaks",
+          "project": "Home",
+          "branch": "main",
+          "folder": "home/main",
+          "openedMinutesAgo": 1500,
+          "activeMinutesAgo": 1495
+        },
+        {
+          "key": "blog",
+          "title": "Blog: draft post on routing",
+          "project": "Site",
+          "branch": "draft/routing",
+          "folder": "site/routing",
+          "openedMinutesAgo": 2000,
+          "activeMinutesAgo": 1995
+        },
+        {
+          "key": "siteperf",
+          "title": "Site: speed up image loading",
+          "project": "Site",
+          "branch": "perf/images",
+          "folder": "site/images",
+          "openedMinutesAgo": 2600,
+          "activeMinutesAgo": 2595
+        },
+        {
+          "key": "tripplan",
+          "title": "Trip planner map view",
+          "project": "Atlas",
+          "branch": "feat/map",
+          "folder": "atlas/map",
+          "openedMinutesAgo": 3000,
+          "activeMinutesAgo": 2995
+        },
+        {
+          "key": "atlasauth",
+          "title": "Atlas sign-in with passkeys",
+          "project": "Atlas",
+          "branch": "feat/passkeys",
+          "folder": "atlas/passkeys",
+          "openedMinutesAgo": 3600,
+          "activeMinutesAgo": 3595
+        }
+      ],
+      "signals": {
+        "port": {
+          "value": "4366",
+          "message": [
+            "boardux"
+          ]
+        },
+        "file": {
+          "value": "prototype/view.tsx",
+          "message": [
+            "boardux"
+          ]
+        }
+      }
+    },
+    {
+      "name": "meeting ask in a work chat app, no chat fits (new chat in Acme)",
+      "image": "shots/meetingwork.png",
+      "comment": "Do this for me",
+      "app": "Slack",
+      "window": "Slack · Dana Reyes (DM) - Acme Corp - Slack",
+      "host": "app.slack.com",
+      "lastOpened": "notch",
+      "expect": "new:Acme",
+      "tags": [
+        "move",
+        "new-chat",
+        "expect-fail"
+      ],
+      "chats": [
+        {
+          "key": "notch",
+          "title": "Notch overlay (main)",
+          "project": "Home",
+          "branch": "main",
+          "openedMinutesAgo": 1,
+          "activeMinutesAgo": 2,
+          "status": "Working"
+        },
+        {
+          "key": "notes",
+          "title": "Weekly notes cleanup",
+          "project": "Home",
+          "branch": "main",
+          "openedMinutesAgo": 300,
+          "activeMinutesAgo": 290
+        },
+        {
+          "key": "dotfiles",
+          "title": "Dotfiles: fish prompt tweaks",
+          "project": "Home",
+          "branch": "main",
+          "openedMinutesAgo": 900,
+          "activeMinutesAgo": 880
+        },
+        {
+          "key": "trip",
+          "title": "Trip planner map view",
+          "project": "Atlas",
+          "branch": "feat/map",
+          "openedMinutesAgo": 120,
+          "activeMinutesAgo": 100
+        },
+        {
+          "key": "billing",
+          "title": "Billing export to CSV",
+          "project": "Acme",
+          "branch": "feat/billing-export",
+          "openedMinutesAgo": 60,
+          "activeMinutesAgo": 40
+        },
+        {
+          "key": "sso",
+          "title": "SSO login loops on Safari",
+          "project": "Acme",
+          "branch": "fix/sso-loop",
+          "openedMinutesAgo": 200,
+          "activeMinutesAgo": 180
+        },
+        {
+          "key": "acmehome",
+          "title": "Acme: weekly status draft",
+          "project": "Acme",
+          "branch": "main",
+          "openedMinutesAgo": 1500,
+          "activeMinutesAgo": 1400
+        }
+      ]
+    },
+    {
+      "name": "dinner ask from a friend, no chat fits (new chat in Home)",
+      "image": "shots/dinnerfriend.png",
+      "comment": "Do this for me",
+      "app": "Messages",
+      "window": "Ola",
+      "lastOpened": "billing",
+      "expect": "new:Home",
+      "tags": [
+        "move",
+        "new-chat",
+        "expect-fail"
+      ],
+      "chats": [
+        {
+          "key": "notch",
+          "title": "Notch overlay (main)",
+          "project": "Home",
+          "branch": "main",
+          "openedMinutesAgo": 1,
+          "activeMinutesAgo": 2,
+          "status": "Working"
+        },
+        {
+          "key": "notes",
+          "title": "Weekly notes cleanup",
+          "project": "Home",
+          "branch": "main",
+          "openedMinutesAgo": 300,
+          "activeMinutesAgo": 290
+        },
+        {
+          "key": "dotfiles",
+          "title": "Dotfiles: fish prompt tweaks",
+          "project": "Home",
+          "branch": "main",
+          "openedMinutesAgo": 900,
+          "activeMinutesAgo": 880
+        },
+        {
+          "key": "trip",
+          "title": "Trip planner map view",
+          "project": "Atlas",
+          "branch": "feat/map",
+          "openedMinutesAgo": 120,
+          "activeMinutesAgo": 100
+        },
+        {
+          "key": "billing",
+          "title": "Billing export to CSV",
+          "project": "Acme",
+          "branch": "feat/billing-export",
+          "openedMinutesAgo": 60,
+          "activeMinutesAgo": 40
+        },
+        {
+          "key": "sso",
+          "title": "SSO login loops on Safari",
+          "project": "Acme",
+          "branch": "fix/sso-loop",
+          "openedMinutesAgo": 200,
+          "activeMinutesAgo": 180
+        },
+        {
+          "key": "acmehome",
+          "title": "Acme: weekly status draft",
+          "project": "Acme",
+          "branch": "main",
+          "openedMinutesAgo": 1500,
+          "activeMinutesAgo": 1400
+        }
+      ]
     }
   ]
 }

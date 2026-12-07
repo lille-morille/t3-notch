@@ -63,6 +63,7 @@ enum RouteCheck {
         options.pad = value("--route-pad").flatMap(Int.init) ?? 0
         options.only = value("--route-cases").map { Set($0.split(separator: "|").map(String.init)) }
         options.out = value("--route-out").map(URL.init(fileURLWithPath:))
+        options.variant = RouteVariant(args: args, value: value)
         let run = options
         Task.detached {
             let code = await Self.run(file: file, run)
@@ -73,7 +74,7 @@ enum RouteCheck {
 
     struct Chat: Decodable {
         var key: String, title: String
-        var project: String?, branch: String?, status: String?, lastMessage: String?
+        var project: String?, branch: String?, status: String?, lastMessage: String?, folder: String?
         var openedMinutesAgo: Double?, activeMinutesAgo: Double?
     }
 
@@ -81,11 +82,12 @@ enum RouteCheck {
         var name: String
         var image: String?
         var comment: String?
-        var app: String?, window: String?, host: String?
+        var app: String?, window: String?, host: String?, path: String?, element: String?
         var lastOpened: String
         var expect: String
         var chats: [Chat]?
         var tags: [String]?
+        var signals: RouteCaseSignals?
     }
 
     struct File: Decodable { var rules: String?; var chats: [Chat]?; var cases: [Case] }
@@ -101,6 +103,8 @@ enum RouteCheck {
         var only: Set<String>?
         /// `--route-out`: one record per case (`RouteRecord`), for `scripts/route-eval`.
         var out: URL?
+        /// What the eval leaves out or changes (`RouteVariant`).
+        var variant = RouteVariant()
     }
 
     /// A new session like `DecisionClient.session`, with no open connection.
@@ -109,7 +113,7 @@ enum RouteCheck {
     }
 
     static func run(file: URL, _ o: Options) async -> Int32 {
-        let (repeats, detail, model) = (o.repeats, o.detail, o.model)
+        let (repeats, detail, model, variant) = (o.repeats, o.detail, o.model, o.variant)
         guard let data = try? Data(contentsOf: file), let spec = try? JSONDecoder().decode(File.self, from: data) else {
             print("route-check: cannot read \(file.path)")
             return 2
@@ -133,10 +137,12 @@ enum RouteCheck {
             }
             client.rules = text
         }
+        if let text = variant.instructions { client.builtIn = text }
         let now = Date()
         func routeChats(_ list: [Chat]) -> [RouteChat] {
             list.map { c in
                 RouteChat(key: c.key, title: c.title, project: c.project, branch: c.branch,
+                          folder: variant.without.contains("folder") ? nil : c.folder,
                           openedAt: c.openedMinutesAgo.map { now.addingTimeInterval(-$0 * 60) },
                           activityAt: c.activeMinutesAgo.map { now.addingTimeInterval(-$0 * 60) },
                           status: c.status, lastMessage: Routing.sendsMessages ? c.lastMessage : nil)
@@ -161,7 +167,8 @@ enum RouteCheck {
         var abTotals: [Bool: [Double]] = [:]
         var index = 0
         for _ in 0..<max(repeats, 1) {
-            for c in spec.cases where o.only?.contains(c.name) ?? true {
+            for c in spec.cases where (o.only?.contains(c.name) ?? true)
+                && (variant.only.map({ (c.tags ?? []).contains($0) }) ?? true) {
                 index += 1
                 let warmThis = o.ab ? (index % 2 == 1) == o.abWarmFirst : o.warm
                 if o.gap > 0 { try? await Task.sleep(for: .seconds(o.gap)) }
@@ -171,7 +178,12 @@ enum RouteCheck {
                     await client.warmUp()
                     warmUps.append((ContinuousClock.now - t).seconds)
                 }
-                var selection = RouteSelection(appName: c.app, windowTitle: c.window, host: c.host)
+                // `--route-without port` sends the host as the app did before it kept the port.
+                let host = variant.without.contains("port")
+                    ? c.host?.replacingOccurrences(of: #":\d+$"#, with: "", options: .regularExpression) : c.host
+                var selection = RouteSelection(appName: c.app, windowTitle: c.window, host: host,
+                                               path: variant.without.contains("path") ? nil : c.path,
+                                               element: variant.without.contains("element") ? nil : c.element)
                 if let image = c.image {
                     let url = URL(fileURLWithPath: image, relativeTo: file.deletingLastPathComponent())
                     guard let src = CGImageSourceCreateWithURL(url as CFURL, nil),
@@ -184,8 +196,9 @@ enum RouteCheck {
                 }
                 // The last opened chat was opened last: a minute ago, unless it says less.
                 let chats = (c.chats.map(routeChats) ?? chats).map { chat -> RouteChat in
-                    guard chat.key == c.lastOpened else { return chat }
                     var chat = chat
+                    chat.evidence = c.signals?.evidence(for: chat.key, using: variant.signals)
+                    guard chat.key == c.lastOpened else { return chat }
                     chat.openedAt = max(chat.openedAt ?? .distantPast, now.addingTimeInterval(-60))
                     return chat
                 }

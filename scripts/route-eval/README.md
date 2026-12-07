@@ -23,6 +23,26 @@ go to the runner, for example `--route-model <id>`, `--route-detail low`, or
 `-routeSendsMessages YES` to send each chat's last message. Each run prints the difference to the
 run before it, so you can see what a prompt, limit or model change did.
 
+Variants (set `ROUTE_EVAL_LABEL=name` so each keeps its own result files):
+
+- `--route-without element,path,folder,port`: leave out the selected element, the page path, each
+  chat's folder, or the page's port (the app sent no port before 2026-12-07).
+- `--route-signals port,file,t3window,lastPick`: send these case signals as chat evidence.
+- `--route-instructions FILE`: other instructions for the question.
+- `--route-only TAG`: only the cases with that tag, such as `split:tune`, `pinned` or `twin`.
+
+Then compare them, by the tune half and the held-out half:
+
+```sh
+python3 -I scripts/route-eval/compare.py ~/.local/share/t3-notch/route-eval/cases.json \
+  ~/.local/share/t3-notch/route-eval/results/*-a.json ~/.local/share/t3-notch/route-eval/results/*-b.json \
+  [--rule t3window,port] [--suggest]
+```
+
+`--rule` puts a hard match before the model (a signal that names exactly one chat answers at once);
+`--suggest` prints how often a suggestion chip would point at the right chat, per limit.
+`python3 -I scripts/route-eval/signals.py` prints how often each signal is present and right.
+
 ## Where the files are
 
 Everything private is outside the repository, in `~/.local/share/t3-notch/route-eval/` (mode 700,
@@ -65,6 +85,20 @@ Each message makes a `move` case: one of the five most recent other chats is mar
 seeded draw), so routing must move the selection to be right. About a third of the messages also
 make a `stay` case, where the right chat is the last opened one. Option keys are shuffled per case.
 
+Each case also records **signals**, from what was true just before the message:
+
+- `port`: the chats whose user or agent messages of the last 2 days named the page's port (`:4366`,
+  `port 4366`), and the chats whose commands did (`command`; the app cannot search commands);
+- `file`: the same for the last two parts of the selected element's source file;
+- `t3window`: the chat a T3 Code window showed, by its title `Project / Chat`;
+- `lastPick`: the chat that got the last selection from the same page (host, port and path) or window
+  in the last 7 days.
+
+Messages from before about 2026-11-26 have no page element record, so `port` and `file` are rare in
+old cases; new messages give them.
+
+A fixed half of the messages is `split:tune`, the other `split:test` (by a hash of the message).
+
 Tags: `move` or `stay`; `comment` or `no-comment`; `chats<=10`, `chats11-20` or `chats21-30`;
 `same-project` or `other-project` (the right chat and the last opened one; `self` in a stay case);
 `src:<source>`; `app` or `no-app`; `renamed-title` when the right chat's title was renamed (it may
@@ -105,6 +139,25 @@ Only your personal projects give cases. What counts as your employer's work is p
 Work chats stay in the lists as distractors, as the app sends their titles in normal use, but their
 last messages are never written.
 
+## Pinned cases
+
+`pinned.json` in the private folder lists cases you reported, made even when the privacy rules would drop
+them (you asked to send them):
+
+```json
+[{"message": "<message id>", "at": "<selection time, ISO>", "expect": "<thread id or title>",
+  "lastOpened": "<thread id or title>", "crop": [x, y, width, height], "suffix": "-live", "note": "..."}]
+```
+
+`at`, `crop`, `suffix` and `note` are optional. `crop` cuts the picture to what routing saw (the
+inside of the outline on the picture the chat got), and `suffix` names that second case.
+
+`"expect": "new:<project title>"` means no chat fits: the right answer is a new chat in that project.
+The case's `expect` is then `new:<project title>` too, tagged `new-chat` and `expect-fail`. Until the
+router can offer a new chat, such a case scores as left alone or wrong; once it can, its answer for a
+new chat must be the choice key `new:<project title>` to score as right. `compare.py` keeps
+`expect-fail` cases out of its half tables.
+
 ## Scoring
 
 `score.py` scores the early call alone and the app's flow (the early call, then the call with the
@@ -124,6 +177,28 @@ of the move limit, and the time per call.
   the chat. Routing gets the selection alone, so these cases may be a little easier than in the app.
 - Titles and branches are today's. Times opened are guessed from your messages.
 - Pasted pictures have no app, so only their project and comment are checked before they are sent.
+
+## Signals and variants (2026-12-07)
+
+144 cases (105 move, 39 stay; 2 pinned), 25 fake. Each variant changes one thing from the app as it was
+(no element, path, folder or port). Right of all cases, then by half:
+
+| Variant | right (all) | tune | held-out | stay right | pinned (full / as routed) |
+| --- | --- | --- | --- | --- | --- |
+| app as it was | 74 | 40/80 | 34/64 | 36/39 | 0.75 / left alone 0.49 |
+| + port | 74 | 40/80 | 34/64 | 36/39 | 0.64 / left alone 0.34 |
+| + port, element and path | 73 | 40/80 | 33/64 | 36/39 | 0.87 / 0.90 |
+| + folder | 76 | 41/80 | 35/64 | 36/39 | left alone 0.56 / 0.49 |
+| no LAST OPENED preference | 73 | 41/80 | 32/64 | 36/39 | 0.63 / left alone 0.41 |
+| + evidence | 80 | 45/80 | 35/64 | 36/39 | 0.96 / 0.88 |
+| + last messages | 100 | 54/80 | 46/64 | 37/39 | 0.69 / left alone 0.44 |
+| element, path, port, evidence (the app now) | 79 | 44/80 | 35/64 | 36/39 | 0.95 / 0.97 |
+| the app now + last messages | 102 | 57/80 | 45/64 | 37/39 | 0.98 / 0.95 |
+
+The T3 Code window signal named the right chat in 13 of 13 cases, so it is a hard match in the app. A
+port or file named the right chat in 2 of 2 cases, but in one message left out for privacy a port pointed
+at two other chats; so they are evidence, not a rule. The last selection from a page was right in 17 of
+20 cases (wrong in stay cases), so it is evidence too.
 
 ## First run (2026-12-07, `google/gemini-decision-1`, limit 0.6)
 

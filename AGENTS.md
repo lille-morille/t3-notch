@@ -49,7 +49,13 @@ dev copy (`pkill -f "/T3 Notch Dev.app/Contents/MacOS/"`) and start the release
   (`DecisionClient`) and `RouteSession`, which runs one selection's calls from the click to ⏎.
   `PanelController.picked` waits for its verdict before the picture flies. The thresholds are constants in
   `enum Routing`.
+- `Sources/T3Notch/RouteSignals.swift`: the evidence routing finds before the call (`RouteSignals.find`:
+  port and source file through `orchestration.searchThreads`, the T3 Code window's chat, the last selection
+  from the same place) and the selection's page path and element excerpt.
 - `Sources/T3Notch/RouteCheck.swift`: `--route-check`, `--store-route-key` and `--has-route-key`.
+  `RouteEval.swift` holds its eval options (`--route-out`, `--route-without`, `--route-instructions`,
+  `--route-only`, `--route-signals`). `--route-instructions` replaces the built-in instruction
+  (`DecisionClient.builtIn`); the rules still go after it.
 - `Sources/T3Notch/CardCheck.swift`: the comment card's routing states (`CardRoute` in `SelectMode.swift`)
   without a key. `--render-card <dir>` draws every state to PNG files (`card-all.png` holds them all) and
   quits; it needs no screen. `--select --select-dry --select-route routed|suggested
@@ -230,6 +236,8 @@ minute, so compare settings in one run (as `--route-ab` does), not in runs one a
 To score routing on your own past selections, run `python3 -I scripts/route-eval/generate.py`, then
 `scripts/route-eval/run.sh`; it prints the difference to the previous run. The cases are private and live
 in `~/.local/share/t3-notch/route-eval/`, never in the repo (see `scripts/route-eval/README.md`).
+`scripts/route-eval/compare.py` compares variants by the tune and held-out half, and `signals.py` says how
+often each signal is present and right.
 
 `T3Notch --store-route-key` saves the key it reads on stdin to the app's Keychain entry and quits, so a key
 can go to a Mac over ssh without showing it. Run it from the installed app's binary, so the Keychain entry

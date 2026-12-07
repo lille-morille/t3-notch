@@ -37,6 +37,8 @@ IMAGE_SIDE = 768        # Routing.imageSide
 LAST_MESSAGE_CHARS = 200
 COMMENT_CHARS = 600
 RECENT_DELETED_HOURS = 24
+SIGNAL_HOURS = 48       # how far back a chat's messages count as naming a port or file
+PICK_DAYS = 7           # how far back an earlier selection counts for the same page or window
 
 # What counts as your employer's work is private, so it is not in the repository: it comes from
 # `rules.json` in the output folder (see README). Each value is a regular expression (case ignored):
@@ -90,6 +92,8 @@ def connect():
     path = os.path.join(T3, "statev2.sqlite")
     db = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
     db.row_factory = sqlite3.Row
+    # Some stored texts end inside a character; read them anyway.
+    db.text_factory = lambda b: b.decode("utf-8", "replace")
     return db
 
 
@@ -122,6 +126,86 @@ def host_of(url):
     return f"{parts.hostname}:{parts.port}" if parts.port else parts.hostname
 
 
+ELEMENT_CHARS = 200    # Routing.elementChars
+PATH_CHARS = 80        # Routing.pathChars
+GENERIC_FOLDERS = {"development", "projects", "clients", "playground", "clones", "developer", "code", "src",
+                   "repos", "documents", "desktop"}
+
+
+def element_excerpt(label, components=None, source=None):
+    """What the app says of the selected element, as `RouteSelection.element`: its label (kind and
+    short words), the nearest three components and the source file without line numbers."""
+    parts = [" ".join((label or "").split())]
+    if components:
+        parts.append("components " + " < ".join(components[:3]))
+    if source:
+        parts.append("file " + re.sub(r"(:\d+)+$", "", source))
+    text = "; ".join(p for p in parts if p)
+    return (text[:ELEMENT_CHARS - 1] + "…" if len(text) > ELEMENT_CHARS else text) or None
+
+
+def path_of(url):
+    """The page's path, without its query or fragment, as `RouteSelection.path`; None for "/"."""
+    try:
+        parts = urlsplit(url or "")
+    except ValueError:
+        return None
+    if parts.scheme not in ("http", "https") or parts.path in ("", "/"):
+        return None
+    return parts.path[:PATH_CHARS]
+
+
+def folder_of(path):
+    """The chat's folder in short, as `RouteChat.folder`: the last two parts of its worktree or
+    project folder, without a generic parent such as `development`."""
+    parts = [x for x in (path or "").rstrip("/").split("/") if x]
+    if not parts:
+        return None
+    tail = parts[-2:]
+    if len(tail) == 2 and (tail[0].lower() in GENERIC_FOLDERS or "/".join(parts[:-1]) == HOME.strip("/")):
+        tail = tail[1:]
+    return "/".join(tail)
+
+
+def port_of(host):
+    """The port of a `host:port` page address, or None."""
+    m = re.search(r":(\d{2,5})$", host or "")
+    return m.group(1) if m else None
+
+
+def port_pattern(port):
+    """A port as a page address names it: `:4366`, `port 4366` or `--port 4366`."""
+    return re.compile(rf"(?::|\bport[ =]?){port}(?!\d)", re.I)
+
+
+def file_key(element):
+    """The last two parts of the selected element's source file, or None."""
+    m = re.search(r"; file (\S+)$", element or "")
+    if not m:
+        return None
+    parts = [x for x in m.group(1).split("/") if x]
+    return "/".join(parts[-2:]) if len(parts) >= 2 else None
+
+
+def t3_window_chat(app, window):
+    """(project, title) of the chat that a T3 Code window shows, from its title `Project / Title`."""
+    if not (app or "").startswith("T3 Code") or " / " not in (window or ""):
+        return None
+    project, title = window.split(" / ", 1)
+    return project.strip(), title.strip()
+
+
+def pick_key(sel):
+    """What makes two selections the same place: the page (host with port, and path), else the
+    app and window title."""
+    host = host_of(sel.get("url"))
+    if host:
+        return "page:" + host + (path_of(sel.get("url")) or "")
+    if sel.get("app"):
+        return "window:" + sel["app"] + "|" + (sel.get("window") or "")
+    return None
+
+
 def classify(payload):
     """What kind of selection a user message carried, and what the app knew about it.
 
@@ -148,6 +232,9 @@ def classify(payload):
             out["url"] = record.get("pageUrl") or None
             m = re.search(r'"bundle_id":"([^"]+)"', record.get("styles") or "")
             out["bundle"] = m.group(1) if m else None
+            comps = [c.strip() for c in (record.get("componentName") or "").split("<") if c.strip()]
+            source = (record.get("source") or {}).get("fileName")
+            out["element"] = element_excerpt(record.get("label"), comps, source)
         else:
             out["source"] = "notch-bare"
         # The first selection's comment: the quoted words right after its chips.
@@ -167,9 +254,14 @@ def classify(payload):
             except (ValueError, IndexError):
                 entry = {}
         attachment = names.get("selection-1-detail.png") or names["selection-1-window.png"]
+        el = entry.get("element") if isinstance(entry.get("element"), dict) else {}
+        role = (el.get("role") or "")
+        role = role[2:] if role.startswith("AX") else role
+        name = el.get("name") or el.get("text") or ""
+        label = f"{role} {name}" if name and len(name) <= 40 else role
         return {"source": "notch-old", "attachment": attachment, "app": entry.get("app"),
                 "window": entry.get("window"), "url": entry.get("url"), "bundle": entry.get("bundle_id"),
-                "comment": strip_chips(text)}
+                "comment": strip_chips(text), "element": element_excerpt(label)}
 
     # T3's snap-shot: a window picture with the app and window it came from.
     snap = next((a for a in attachments if (a.get("source") or {}).get("kind") == "snap-shot"), None)
@@ -253,7 +345,7 @@ def main():
             kind = "tests-on-work"
         else:
             kind = "personal"
-        projects[p["project_id"]] = {"title": p["title"], "kind": kind, "deleted": ms(p["deleted_at"])}
+        projects[p["project_id"]] = {"title": p["title"], "kind": kind, "deleted": ms(p["deleted_at"]), "root": root}
 
     # Top-level chats, as T3's sidebar lists them: no subagents, side chats, workflow steps or
     # delegated children.
@@ -269,6 +361,7 @@ def main():
             "id": t["thread_id"], "project": t["project_id"], "title": t["title"], "branch": p.get("branch"),
             "created": ms(t["created_at"]), "archived": ms(t["archived_at"]), "deleted": ms(t["deleted_at"]),
             "settled": ms(p.get("settledAt")), "renamed": bool(p.get("titleRenamed")),
+            "worktree": p.get("worktreePath"),
         }
 
     user_times = defaultdict(list)
@@ -282,6 +375,44 @@ def main():
     for r in db.execute("select thread_id, requested_at, completed_at from orchestration_v2_projection_runs"):
         if r["thread_id"] in threads:
             runs[r["thread_id"]].append((ms(r["requested_at"]), ms(r["completed_at"])))
+
+    # Texts the app can search through T3 (`orchestration.searchThreads` covers user and agent
+    # messages), and command inputs, which it cannot search: kept to measure what they would add.
+    texts = defaultdict(list)
+    for r in db.execute("select thread_id, created_at, json_extract(payload_json,'$.text') as text "
+                        "from orchestration_v2_projection_messages where streaming=0 and role in ('user','assistant')"):
+        if r["text"]:
+            texts[r["thread_id"]].append((ms(r["created_at"]), r["text"]))
+    commands = defaultdict(list)
+    for r in db.execute("select thread_id, json_extract(payload_json,'$.startedAt') as at, "
+                        "json_extract(payload_json,'$.input') as input from orchestration_v2_projection_turn_items "
+                        "where type='command_execution'"):
+        if r["input"] and isinstance(r["input"], str) and r["at"]:
+            commands[r["thread_id"]].append((ms(r["at"]), r["input"]))
+    # Every earlier selection with a page or window, work ones too: only their place and chat are
+    # kept, to rebuild the map of where the last selection from a place went.
+    picks = []
+    for m in db.execute("select thread_id, created_at, payload_json from orchestration_v2_projection_messages "
+                        "where role='user' and streaming=0 and json_array_length(json_extract(payload_json,'$.attachments'))>0"):
+        sel = classify(json.loads(m["payload_json"]))
+        key = sel and pick_key(sel)
+        if key:
+            picks.append((ms(m["created_at"]), key, m["thread_id"]))
+    picks.sort()
+
+    def named(thread_id, pattern, at, source, hours=SIGNAL_HOURS):
+        lo = at - hours * 3600_000
+        rows = texts if source == "message" else commands
+        return any(lo <= t < at and pattern.search(x) for t, x in rows.get(thread_id, []))
+
+    def last_pick(key, at):
+        best = None
+        for t, k, tid in picks:
+            if t >= at:
+                break
+            if k == key and t >= at - PICK_DAYS * 86400_000 and at - t > 1000:
+                best = tid
+        return best
 
     def last_before(times, at):
         best = None
@@ -337,10 +468,65 @@ def main():
         rows.sort(key=lambda r: -r["recent"])
         return rows, recent_deleted
 
+    pinned = []
+    pin_path = os.path.join(out, "pinned.json")
+    if os.path.exists(pin_path):
+        pinned = json.load(open(pin_path))
+
+    pinned_ids = {p["message"] for p in pinned}
+
+    def thread_ref(ref, at):
+        """A thread by id, or by title among the chats that existed at `at`."""
+        if ref in threads:
+            return threads[ref]
+        alive = [t for t in threads.values() if t["title"] == ref and t["created"] and t["created"] < at
+                 and not (t["deleted"] and t["deleted"] <= at)]
+        return alive[0] if len(alive) == 1 else None
+
+    def build_pinned(pin):
+        """A case you reported: the message's picture and comment, the chat list at `at` (the
+        selection's time, else the message's), `expect` and `lastOpened` by thread id or title.
+        You chose to send it, so the privacy rules for pictures and comments do not apply."""
+        row = db.execute("select message_id, thread_id, created_at, payload_json from orchestration_v2_projection_messages "
+                         "where message_id=?", (pin["message"],)).fetchone()
+        if not row:
+            skipped["pinned: message not found"] += 1
+            return None
+        sel = classify(json.loads(row["payload_json"]))
+        at = ms(pin.get("at") or row["created_at"])
+        last = thread_ref(pin["lastOpened"], at)
+        # `"expect": "new:<project title>"`: no chat fits, the right answer is a new chat there.
+        new_project = pin["expect"][4:] if pin["expect"].startswith("new:") else None
+        right = {"id": None, "project": next((k for k, v in projects.items() if v["title"] == new_project
+                                               and not v["deleted"]), None), "renamed": False} \
+            if new_project else thread_ref(pin["expect"], at)
+        src = sel and os.path.join(T3, "attachments", sel["attachment"]["id"] + ".png")
+        if not (sel and right and right["project"] and last and os.path.exists(src)):
+            skipped["pinned: message, chats or picture not found"] += 1
+            return None
+        rows, _ = chat_list(at, right["id"])
+        if pin.get("crop"):
+            # The part routing saw: `crop` is [x, y, width, height] in the picture's pixels, for
+            # example the inside of the outline T3 Notch draws on the picture it sends the chat.
+            x, y, w, h = pin["crop"]
+            cut = os.path.join(shots, f"crop-{hashlib.sha256(src.encode()).hexdigest()[:8]}.png")
+            subprocess.run(["sips", "--cropOffset", str(y), str(x), "-c", str(h), str(w), src, "--out", cut],
+                           check=True, capture_output=True)
+            src = cut
+        c = {"message": row["message_id"], "at": at, "sel": sel, "src": src, "rows": rows, "thread": right}
+        suffix = pin.get("suffix", "")
+        tags = ("pinned",) + ((f"pinned{suffix}",) if suffix else ()) + \
+            (("new-chat", "expect-fail") if new_project else ())
+        case = build_case(c, "move" if right["id"] != last["id"] else "stay", last["id"], tags, suffix)
+        if pin.get("crop"):
+            os.remove(src)
+        return case
+
     counts = Counter()
     dropped = Counter()
     skipped = Counter()
     by_source = Counter()
+    work_signal = Counter()
     candidates = []
 
     for m in db.execute("select message_id, thread_id, created_at, payload_json from orchestration_v2_projection_messages "
@@ -353,6 +539,9 @@ def main():
         if not sel:
             continue
         counts["picture messages"] += 1
+        if m["message_id"] in pinned_ids:
+            skipped["pinned (made as its own case)"] += 1
+            continue
         by_source[sel["source"]] += 1
         if sel["source"] not in sources:
             skipped["source left out"] += 1
@@ -365,6 +554,11 @@ def main():
         if not project:
             skipped["no project"] += 1
             continue
+        # Whether the app, window title or page host alone tells work from personal (counts only):
+        # it decides the project of a new chat.
+        meta = " ".join(x for x in (sel.get("app"), sel.get("window"), host_of(sel.get("url")), sel.get("bundle")) if x)
+        if meta and project["kind"] in ("work", "personal"):
+            work_signal[f"{project['kind']} chat, work words {'found' if WORK_WORDS.search(meta) else 'not found'}"] += 1
         # Privacy first: the right chat and its picture must be personal.
         if project["kind"] == "work":
             dropped["work project"] += 1
@@ -375,12 +569,18 @@ def main():
         if project["kind"] == "tests-on-work":
             dropped["personal tool tried on work apps"] += 1
             continue
-        meta = " ".join(x for x in (sel.get("app"), sel.get("window"), host_of(sel.get("url")), sel.get("bundle")) if x)
         if WORK_WORDS.search(meta):
             dropped["work app, window or page"] += 1
             continue
         if WORK_WORDS.search(sel.get("comment") or ""):
             dropped["work words in the comment"] += 1
+            continue
+        port = port_of(host_of(sel.get("url")))
+        if port and any(projects.get(t["project"], {}).get("kind") == "work"
+                        and named(t["id"], port_pattern(port), ms(m["created_at"]), "message", PICK_DAYS * 24)
+                        for t in threads.values()):
+            # A dev server that a work chat started or named: the page is a work app.
+            dropped["page on a work dev server"] += 1
             continue
         rule = sensitive_rule(sel)
         if rule:
@@ -412,79 +612,113 @@ def main():
             continue
         candidates.append({"message": m["message_id"], "at": at, "sel": sel, "src": src, "rows": rows, "thread": thread})
 
+    def build_case(c, kind, last, extra_tags=(), suffix=""):
+        """One case from a candidate, with `last` (a thread id) marked LAST OPENED; None to skip."""
+        crng = random.Random(int(hashlib.sha256(f"{args.seed}:{c['message']}:{kind}".encode()).hexdigest(), 16))
+        right_id = c["thread"]["id"]  # None: the right answer is a new chat in c["thread"]["project"]
+        # The list the app would build: the last opened chat, then the most recent ones.
+        picked = [r for r in c["rows"] if r["thread"]["id"] == last]
+        picked += [r for r in c["rows"] if r["thread"]["id"] != last][:MAX_CHATS - 1]
+        if (right_id is not None and right_id not in {r["thread"]["id"] for r in picked}) \
+                or not any(r["thread"]["id"] == last for r in picked):
+            skipped["right chat beyond the 30 most recent"] += 1
+            return None
+        # Keys are by place in a shuffled order, so a key says nothing about the answer.
+        order = list(range(len(picked)))
+        crng.shuffle(order)
+        keys = {picked[j]["thread"]["id"]: f"c{n + 1:02d}" for n, j in enumerate(order)}
+        chats = []
+        for r in picked:
+            personal = r["project"]["kind"] == "personal"
+            chat = {"key": keys[r["thread"]["id"]], "title": r["thread"]["title"], "project": r["project"]["title"],
+                    "branch": r["thread"]["branch"],
+                    "folder": folder_of(r["thread"]["worktree"] or r["project"]["root"]),
+                    "activeMinutesAgo": round((c["at"] - r["activity"]) / 60000, 1)}
+            if r["opened"] is not None:
+                chat["openedMinutesAgo"] = round((c["at"] - r["opened"]) / 60000, 1)
+            if r["status"]:
+                chat["status"] = r["status"]
+            if personal:
+                lm = last_message(r["thread"]["id"], c["at"])
+                if lm:
+                    chat["lastMessage"] = lm
+            chats.append(chat)
+        chats.sort(key=lambda ch: ch["key"])
+        sel = c["sel"]
+        # Evidence that ties the selection to a chat, from what was true just before it.
+        ids = {keys[r["thread"]["id"]]: r["thread"]["id"] for r in picked}
+        signals = {}
+        port = port_of(host_of(sel.get("url")))
+        if port:
+            pat = port_pattern(port)
+            signals["port"] = {"value": port,
+                               "message": sorted(k for k, t in ids.items() if named(t, pat, c["at"], "message")),
+                               "command": sorted(k for k, t in ids.items() if named(t, pat, c["at"], "command"))}
+        fk = file_key(sel.get("element"))
+        if fk:
+            pat = re.compile(re.escape(fk))
+            signals["file"] = {"value": fk,
+                               "message": sorted(k for k, t in ids.items() if named(t, pat, c["at"], "message")),
+                               "command": sorted(k for k, t in ids.items() if named(t, pat, c["at"], "command"))}
+        shown = t3_window_chat(sel.get("app"), sel.get("window"))
+        if shown:
+            signals["t3window"] = sorted(k for k, t in ids.items() if threads[t]["title"] == shown[1]
+                                         and projects[threads[t]["project"]]["title"] == shown[0])
+        pk = pick_key(sel)
+        if pk:
+            prev = last_pick(pk, c["at"])
+            signals["lastPick"] = {"kind": pk.split(":")[0],
+                                   "chats": [k for k, t in ids.items() if t == prev] if prev else []}
+        last_row = next(r for r in picked if r["thread"]["id"] == last)
+        same = last_row["thread"]["project"] == c["thread"]["project"]
+        # Named by a hash of the message, so a case keeps its name when the cases are made again.
+        digest = hashlib.sha256(c["message"].encode()).hexdigest()
+        name = digest[:10] + "-" + kind + suffix
+        shot = f"shots/{name}.png"
+        if not write_picture(c["src"], os.path.join(out, shot)):
+            skipped["picture unreadable"] += 1
+            return None
+        comment = (sel.get("comment") or "")[:COMMENT_CHARS]
+        n = len(chats)
+        # A fixed half to tune on and a half to check on, by the message, so a move case and its
+        # stay case are in the same half.
+        split = "split:tune" if int(digest[:8], 16) % 2 == 0 else "split:test"
+        tags = [kind, "comment" if comment else "no-comment",
+                "chats<=10" if n <= 10 else ("chats11-20" if n <= 20 else "chats21-30"),
+                "same-project" if (kind == "move" and same) else ("other-project" if kind == "move" else "self"),
+                f"src:{sel['source']}", "app" if sel.get("app") else "no-app",
+                "element" if sel.get("element") else "no-element", split, *extra_tags]
+        if c["thread"]["renamed"]:
+            tags.append("renamed-title")
+        return {"name": name, "image": shot, "comment": comment or None, "app": sel.get("app"),
+                "window": sel.get("window"), "host": host_of(sel.get("url")), "path": path_of(sel.get("url")),
+                "element": sel.get("element"), "lastOpened": keys[last],
+                "expect": keys[right_id] if right_id else "new:" + projects[c["thread"]["project"]]["title"], "tags": tags,
+                "project": projects[c["thread"]["project"]]["title"], "signals": signals, "chats": chats}
+
+    cases = []
+    # Pinned cases first: ones you reported, with the right chat and the last opened chat named.
+    for pin in pinned:
+        case = build_pinned(pin)
+        if case:
+            cases.append(case)
+
     rng = random.Random(args.seed)
     rng.shuffle(candidates)
-    cases = []
     used = 0
     for c in candidates:
-        h = int(hashlib.sha256(f"{args.seed}:{c['message']}".encode()).hexdigest(), 16)
-        crng = random.Random(h)
+        crng = random.Random(int(hashlib.sha256(f"{args.seed}:{c['message']}".encode()).hexdigest(), 16))
         kinds = ["move"] + (["stay"] if crng.random() < args.stay_share else [])
+        others = [r for r in c["rows"] if r["thread"]["id"] != c["thread"]["id"]]
+        # The wrong chat you were in: one of the five most recent other chats, by a seeded draw.
+        wrong = crng.choice(others[:5])["thread"]["id"]
         for kind in kinds:
             if used >= args.max_cases:
                 break
-            right_id = c["thread"]["id"]
-            others = [r for r in c["rows"] if r["thread"]["id"] != right_id]
-            if kind == "move":
-                # The wrong chat you were in: one of the five most recent other chats, by a seeded draw.
-                last = crng.choice(others[:5])["thread"]["id"]
-            else:
-                last = right_id
-            # The list the app would build: the last opened chat, then the most recent ones.
-            picked = [r for r in c["rows"] if r["thread"]["id"] == last]
-            picked += [r for r in c["rows"] if r["thread"]["id"] != last][:MAX_CHATS - 1]
-            if right_id not in {r["thread"]["id"] for r in picked}:
-                skipped["right chat beyond the 30 most recent"] += 1
-                continue
-            keys = {}
-            chats = []
-            for i, r in enumerate(picked):
-                key = f"c{i + 1:02d}"
-                keys[r["thread"]["id"]] = key
-                personal = r["project"]["kind"] == "personal"
-                chat = {"key": key, "title": r["thread"]["title"], "project": r["project"]["title"],
-                        "branch": r["thread"]["branch"],
-                        "activeMinutesAgo": round((c["at"] - r["activity"]) / 60000, 1)}
-                if r["opened"] is not None:
-                    chat["openedMinutesAgo"] = round((c["at"] - r["opened"]) / 60000, 1)
-                if r["status"]:
-                    chat["status"] = r["status"]
-                if personal:
-                    lm = last_message(r["thread"]["id"], c["at"])
-                    if lm:
-                        chat["lastMessage"] = lm
-                chats.append(chat)
-            # Keys are by place in a shuffled order, so a key says nothing about the answer.
-            order = list(range(len(chats)))
-            crng.shuffle(order)
-            remap = {chats[j]["key"]: f"c{n + 1:02d}" for n, j in enumerate(order)}
-            for ch in chats:
-                ch["key"] = remap[ch["key"]]
-            chats.sort(key=lambda ch: ch["key"])
-            right_key, last_key = remap[keys[right_id]], remap[keys[last]]
-            last_row = next(r for r in picked if r["thread"]["id"] == last)
-            same = last_row["thread"]["project"] == c["thread"]["project"]
-            sel = c["sel"]
-            # Named by a hash of the message, so a case keeps its name when the cases are made again.
-            name = hashlib.sha256(c["message"].encode()).hexdigest()[:10] + "-" + kind
-            shot = f"shots/{name}.png"
-            if not write_picture(c["src"], os.path.join(out, shot)):
-                skipped["picture unreadable"] += 1
-                continue
-            comment = (sel.get("comment") or "")[:COMMENT_CHARS]
-            n = len(chats)
-            tags = [kind, "comment" if comment else "no-comment",
-                    "chats<=10" if n <= 10 else ("chats11-20" if n <= 20 else "chats21-30"),
-                    "same-project" if (kind == "move" and same) else ("other-project" if kind == "move" else "self"),
-                    f"src:{sel['source']}", "app" if sel.get("app") else "no-app"]
-            if c["thread"]["renamed"]:
-                tags.append("renamed-title")
-            case = {"name": name, "image": shot, "comment": comment or None, "app": sel.get("app"),
-                    "window": sel.get("window"), "host": host_of(sel.get("url")), "lastOpened": last_key,
-                    "expect": right_key, "tags": tags, "project": projects[c["thread"]["project"]]["title"],
-                    "chats": chats}
-            cases.append(case)
-            used += 1
+            case = build_case(c, kind, wrong if kind == "move" else c["thread"]["id"])
+            if case:
+                cases.append(case)
+                used += 1
 
     summary = {
         "generated": datetime.now(timezone.utc).isoformat(timespec="seconds"), "seed": args.seed,
@@ -493,6 +727,7 @@ def main():
         "move": sum(1 for c in cases if "move" in c["tags"]), "stay": sum(1 for c in cases if "stay" in c["tags"]),
         "dropped (privacy)": dict(dropped), "skipped (cannot rebuild honestly)": dict(skipped),
         "cases by project": dict(Counter(c["project"] for c in cases)),
+        "work signal (selections with an app or page)": dict(work_signal),
         "cases by source": dict(Counter(t for c in cases for t in c["tags"] if t.startswith("src:"))),
     }
     path = os.path.join(out, "cases.json")

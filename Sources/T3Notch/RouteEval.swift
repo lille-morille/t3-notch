@@ -56,3 +56,43 @@ struct RouteRecord: Encodable {
         }
     }
 }
+
+/// What `--route-check` changes for an eval variant: `--route-without element,path,folder` leaves
+/// those out, `--route-instructions <file>` replaces the question's instructions, and
+/// `--route-only <tag>` runs only the cases with that tag.
+struct RouteVariant {
+    var without: Set<String> = []
+    var instructions: String?
+    var only: String?
+    /// `--route-signals port,file,t3window,lastPick`: the case signals to send as evidence.
+    var signals: Set<String> = []
+
+    init() {}
+
+    init(args: [String], value: (String) -> String?) {
+        without = Set((value("--route-without") ?? "").split(separator: ",").map(String.init))
+        instructions = value("--route-instructions").flatMap { try? String(contentsOfFile: $0, encoding: .utf8) }
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        only = value("--route-only")
+        signals = Set((value("--route-signals") ?? "").split(separator: ",").map(String.init))
+    }
+}
+
+/// The signals an eval case records (`scripts/route-eval/generate.py`), as chat keys.
+struct RouteCaseSignals: Decodable {
+    struct Named: Decodable { var value: String; var message: [String] }
+    struct Pick: Decodable { var kind: String; var chats: [String] }
+    var port: Named?
+    var file: Named?
+    var t3window: [String]?
+    var lastPick: Pick?
+
+    func evidence(for key: String, using names: Set<String>) -> [String]? {
+        var out: [String] = []
+        if names.contains("port"), let p = port, p.message.contains(key) { out.append(RouteEvidence.port(p.value)) }
+        if names.contains("file"), let f = file, f.message.contains(key) { out.append(RouteEvidence.file(f.value)) }
+        if names.contains("t3window"), t3window?.contains(key) == true { out.append(RouteEvidence.t3Window) }
+        if names.contains("lastPick"), let p = lastPick, p.chats.contains(key) { out.append(RouteEvidence.lastPick(page: p.kind == "page")) }
+        return out.isEmpty ? nil : out
+    }
+}
