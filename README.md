@@ -18,18 +18,18 @@ The keys being pressed show in the bottom-right corner. [Watch the full-quality 
 
 - **Prompt from anywhere.** ⌥Space opens the island over any app, fullscreen ones included. The input appears
   when you start typing. After you send, the island stays open on the chat; Esc or a click elsewhere closes it.
-- **Live replies.** While the agent works, the island shows its thinking (and, with **Show Commands While
-  Working** on in settings, its current step: `$ swift test`, `Editing Store.swift`). Then the reply streams in, sliding the old one out as it blurs in.
+- **Live replies.** While the agent works, the island shows its thinking (or, with **While an agent works**
+  set to Step in settings, its current step: `$ swift test`, `Editing Store.swift`). Then the reply streams in, sliding the old one out as it blurs in.
   Images the agent puts in its reply (screenshots, charts) show in place; click one to open it.
 - **Steer or queue.** ⏎ steers the turn that is running; ⌘⏎ queues your message after it. A setting swaps the two.
 - **Pick the chat.** ⌘K opens a list that mirrors T3's sidebar: pinned, then active, then the rest, with
   project, status, time, branch and provider. With no chat picked, the island opens on this list.
-- **Clip the screen.** ⌘P freezes the screen. Hover to pick a UI element (scroll to grow or shrink it), or drag
-  a rectangle, and the clip is attached to your next message as an image.
-- **Comment on anything.** Hold ⌃⌥ in any app and the element under the pointer lights up. Click it, type a
-  comment, and ⏎ puts the picture of it with your comment in the island, ready to send to the chat. The island
-  does not have to be open. Tap ⌃⌥ and select mode stays on with your hands free: ⎋, a second tap or a
-  finished comment ends it. Settings can give the mode a shortcut of its own (⌫ while recording clears it).
+- **Comment on anything.** Hold ⌃⌥ in any app and the element under the pointer lights up (scroll to grow or
+  shrink it, or drag a rectangle). Click it, type a comment, and ⏎ puts the picture of it with your comment in
+  the island, ready to send to the chat; ⌘⏎ sends it to the chat at once. The island does not have to be open.
+  Tap ⌃⌥ (or press ⌘P in the island) and select mode stays on with your hands free: ⎋, a second tap or a
+  finished comment ends it. Settings → Select sets the keys to hold, freezes the screen while you pick, skips
+  the comment, or swaps what ⏎ and ⌘⏎ do.
 - **Answer approvals.** When the agent asks for permission or has a question, the island opens with the
   request. ⏎ accepts, ⌘⏎ accepts for the session, ⌘⌫ declines. ⎋ only closes the island, and ⏎ accepts
   only when the message field is empty and the request has been in view for a moment. A request in another
@@ -70,7 +70,7 @@ The keys being pressed show in the bottom-right corner. [Watch the full-quality 
     <td><img src="docs/screenshots/approval.png" alt="An approval request with Decline, For session and Accept"></td>
   </tr>
   <tr>
-    <td align="center">⌘P: clip an element of the screen</td>
+    <td align="center">Select mode: pick an element of the screen</td>
     <td align="center">Answer approvals in place</td>
   </tr>
 </table>
@@ -108,8 +108,8 @@ Install T3 Notch, a macOS notch overlay for T3 Code, from https://github.com/lil
    `ditto -x -k`, move "T3 Notch.app" to /Applications (or ~/Applications), and open it.
 3. Confirm it runs (`pgrep -x T3Notch`); right-clicking the status dot beside the notch opens
    settings, which should say "Connected".
-4. Tell me how to use it: ⌥Space opens the island; ⌘K picks the chat; ⌘P clips the screen and asks
-   once for Screen Recording and Accessibility (the island shows a button that opens the right
+4. Tell me how to use it: ⌥Space opens the island; ⌘K picks the chat; holding ⌃⌥ (or ⌘P in the
+   island) selects something on screen and asks once for Screen Recording and Accessibility (the island shows a button that opens the right
    System Settings page); right-click the dot (or ⌘, in the island) for settings, including
    "Launch at login"; updates show as a
    green button in the island.
@@ -130,13 +130,14 @@ make install   # builds, signs, copies to ~/Applications and starts it
 ```
 
 A source build is **T3 Notch Dev** (bundle id `dev.t3notch.app.dev`). It has its own permissions,
-settings and logs (`~/Library/Logs/T3Notch-Dev`), and it never updates itself, so it can run beside the
-release. Global shortcuts go to whichever copy starts first; give the other one different keys in its
-settings.
+settings and logs (`~/Library/Logs/T3Notch-Dev`), and it never updates itself. It and the release never run
+together: the copy that starts last quits the other.
 
-**Signing.** `make app` signs with the first *Apple Development* certificate in your keychain, so macOS keeps
-the Screen Recording and Accessibility permissions across rebuilds. Without one it signs ad hoc, which works,
-but each rebuild asks for those permissions again. Choose an identity with `make SIGN_ID=<hash> install`.
+**Signing.** `make app` signs with the first *Apple Development* certificate in your keychain, else with
+"T3 Notch Dev Signing", a self-signed certificate that `scripts/make-dev-signing-cert.sh` makes once. Either
+way macOS keeps the Screen Recording and Accessibility permissions across rebuilds. Without one it signs ad hoc,
+which works, but each rebuild asks for those permissions again. Choose an identity with
+`make SIGN_ID=<hash> install`.
 
 Releases are built by CI; see [RELEASING.md](RELEASING.md).
 
@@ -157,8 +158,8 @@ Releases are built by CI; see [RELEASING.md](RELEASING.md).
 | ⌘K | Pick the chat (rebind in settings) |
 | ⌘⏎ in the chat list | Move the whole draft (text and selections) to the highlighted chat, after what waits there. A right-click on a row does the same |
 | ⌘Z after a move | Send the draft (or a routed selection) back to the chat it came from. Also the arrow beside the chat's name |
-| ⌘P | Clip part of the screen into the next message |
-| Hold ⌃⌥ | Select mode, from any app: point, click, comment, ⏎ (turn off in settings) |
+| ⌘P | Select mode, as a tap of ⌃⌥ starts it |
+| Hold ⌃⌥ | Select mode, from any app: point, click, comment, ⏎ (other keys or off in Settings → Select) |
 | ⌘O | Open the chat in T3, taking the draft and clips along (rebind in settings) |
 | ⌘. | Stop the running agent |
 | ⌃J ⌃N / ⌃K ⌃P | Down / up in the chat list. With an empty message field: scroll the reply |
@@ -166,24 +167,10 @@ Releases are built by CI; see [RELEASING.md](RELEASING.md).
 | ⌥⇧Space | Hide or show the status dot, from any app (rebind in settings) |
 | ⌘, | Open settings (also: right-click the status dot) |
 
-### Clipping
-
-⌘P freezes every screen.
-
-- **Pick an element** by hovering over it. Scroll to grow it out to its parent or shrink it back; the level
-  below the smallest element is the whole window. The level is kept until you send.
-- **Draw a rectangle** by dragging.
-- **Releasing** adds the clip and returns to the island. Hold **⇧** while releasing to keep clipping.
-- **Remove a clip** by clicking it: on the frozen screen while clipping, or on its thumbnail in the island.
-  Hover a thumbnail for a larger preview.
-
-Clipping needs **Screen Recording**. Element picking also needs **Accessibility**; without it, hovering picks
-whole windows. When a permission is missing, the island shows a button that opens the exact System Settings
-list, so only the toggle is left.
-
 ### Select mode
 
-Hold **⌃⌥** in any app. The element under the pointer gets an outline that follows the pointer. The app keeps
+Hold **⌃⌥** in any app (Settings → Select can set two or more other keys of ⌃⌥⇧⌘). A tap of the keys, or ⌘P
+in the island, keeps it on until ⎋. The element under the pointer gets an outline that follows the pointer. The app keeps
 the keyboard and nothing is sent. Let go, and the outline goes away.
 
 | While you hold ⌃⌥ | |
@@ -197,6 +184,7 @@ After the click you can let go of the keys. The screen dims, and the comment fie
 | In the comment field | |
 | --- | --- |
 | ⏎ | Put the selection and its comment in the island |
+| ⌘⏎ | Send the selection and its comment to the chat now, as its own message |
 | ⇧⏎ | New line |
 | ⎋ | Back one step: to pointing if you still hold ⌃⌥, else out |
 | ⌃K ⌃P / ⌃J ⌃N | Select the parent / the child |
@@ -205,9 +193,12 @@ After the click you can let go of the keys. The screen dims, and the comment fie
 | ⌘K, or a click on the chat's name | The chat list, under the card: search, ⌃J ⌃K or arrows, ⏎ picks, ⎋ back to the comment |
 | Click, drag, ⌃⌥ scroll | Select something else. The comment stays |
 
+Settings → Select changes this: **Freeze the screen** makes the screen a still picture while you pick, **Ask
+for a comment** off makes the click the whole pick, and **A pick goes to** Chat swaps ⏎ and ⌘⏎.
+
 The selection flies into the island, which opens on the chat you last opened in T3 or picked in the island;
-its name is under the field. With **Route selections** on, a decision model can send it to another chat
-(see *Routing* below). There it is a chip. Select more, write a message, and ⏎ sends all of it. Each
+its name is under the field. With **Route picks to their chat** on (Settings → Routing), a decision model can
+send it to another chat (see *Routing* below). There it is a chip. Select more, write a message, and ⏎ sends all of it. Each
 selection keeps its own comment: click a chip to read or change it, and click its ✕ to remove the selection.
 
 The agent gets one picture per selection (the selection with what is around it), the app, the element and
@@ -216,9 +207,10 @@ its HTML, the styles that decide its look and, on a development build, its compo
 T3 shows these as chips, not as text. Text you selected in the app is the selection while the pointer is
 on it.
 
-Select mode shows after both keys are down for 0.15 s with nothing else pressed, so an app's own ⌃⌥ shortcut
+Select mode shows after the keys are down for 0.15 s with nothing else pressed, so an app's own ⌃⌥ shortcut
 still works. It is off while VoiceOver runs and while a password field has the keyboard. It needs
-**Accessibility** and **Screen Recording**.
+**Accessibility** and **Screen Recording**; when one is missing, the island shows a button that opens the exact
+System Settings list, so only the toggle is left.
 
 ### Status dot
 
@@ -230,34 +222,36 @@ still works. It is off while VoiceOver runs and while a password field has the k
 | Red ✕ | The last run failed |
 | Blue ✓ | A reply you haven't opened yet |
 
-Click the dot to open the island. It hides while an app is fullscreen, and ⌥⇧Space (or **Hide status dot** in
-settings) hides it until you show it again.
+Click the dot to open the island. It hides while an app is fullscreen, and ⌥⇧Space (or the **Status dot**
+switch in settings) hides it until you show it again.
 
 ### Settings
 
-Right-click (or ⌃-click) the status dot, or press ⌘, in the island. Esc or a click elsewhere closes it.
+Right-click (or ⌃-click) the status dot, press ⌘, in the island, or click the gear in the island's header.
+Settings open in their own window, and the island folds away. Tabs along the top (⌘1 to ⌘7), the settings on
+the left, and on the right what the setting under the pointer does. Esc or ⌘W closes it.
 
-- **Expand on notch hover** (on by default): moving the pointer onto the notch peeks at the focused chat.
-- **Show when chat finishes** (on by default) pops the island open with the reply when the chat's run ends,
-  unless you are already in T3 Code. Clicking the popped-up island opens it fully.
-- **Show commands while working** (off by default): besides the thinking, show the agent's commands and tool
-  steps while it works.
-- **Hide status dot** (⌥⇧Space).
-- **Launch at login**.
-- **Route selections** (off by default): a decision model picks the chat for each selection. Its key,
-  endpoint and model show when it is on. A dot by the key: green works, red the provider refused the key,
-  orange the last call failed. **Send last messages** (off by default) adds each chat's last message.
-- **Show island**, **Toggle dot**, **Show chats** and **Open in T3**: click the shortcut, then press new keys to rebind it (⎋ cancels).
-- **Reconnect**, **New token** and **Logs**; the circular arrows check for updates (green with the new version when one is out: click to install); the power button quits.
+- **General**: launch at login, open on hover, the status dot and its shortcut, the welcome tour.
+- **Island**: its shortcut, open when a chat finishes, steer or queue on ⏎, share the draft with T3, and
+  thinking or step while an agent works.
+- **Select**: hold to select and the keys to hold, freeze the screen, ask for a comment, where a pick goes,
+  the permissions and the browser extension.
+- **Routing**: **Route picks to their chat** (off by default). When it is on: the **API key** (paste it and
+  press ⏎; it goes to the Keychain, and the line under it says if the provider takes it), the **Endpoint** and
+  the **Model** (⏎ saves, empty means the default), and **Send last messages** (off by default), which adds
+  each chat's last message.
+- **Shortcuts**: click a shortcut, then press new keys (⎋ cancels). The dot and Open in T3 can be unbound.
+- **Connection**: T3 Code, linked environments, a new token and the logs. **About**: updates and quit.
 
 ## Routing
 
-With **Route selections** on and a key saved, select mode asks a decision model which chat a selection
-belongs to. The default is OpenRouter's Decisions endpoint (`https://openrouter.ai/api/alpha/decisions`) with
+With **Route picks to their chat** on (Settings → Routing) and a key saved, select mode asks a decision
+model which chat a selection belongs to. The default is OpenRouter's Decisions endpoint (`https://openrouter.ai/api/alpha/decisions`) with
 `google/gemini-decision-1`. You can set another endpoint of the same shape and another model.
 
 - The first call goes at the click or at the end of the drag. If its answer is not sure (below 0.9) and you
   wrote a comment, a second call with the comment goes at ⏎. The selection waits at most 1.5 s after ⏎.
+  A pick sent to the chat now (⌘⏎) goes to the chat routing names, too.
 - The last opened chat wins, unless the model gives another chat at least 0.6. With the switch off, without a
   key, on an error or after the 1.5 s, the selection goes where it went before.
 - No call when the island's draft already holds a selection (the next one goes with it), or when you pick a
