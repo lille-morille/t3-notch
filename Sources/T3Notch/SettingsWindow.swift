@@ -149,7 +149,7 @@ enum SettingsItem: Hashable {
     case launchAtLogin, expandOnHover, statusDot, dotKey, welcomeTour
     case islandKey, enterSteers, syncDraft, showWhenFinished, showThinking
     case holdSelect, holdKeys, selectFreeze, selectComment, selectSends, permissions, browserExtension
-    case routeSelections, routeKey, routeEndpoint, routeModel, routeMessages
+    case routeSelections, routeKey, routeEndpoint, routeModel, routeMessages, routeRules
     case chatsKey, openInT3Key
     case t3, environment(String), newToken, logs
     case updates, quit
@@ -353,6 +353,10 @@ final class SettingsModel {
     }
     var routeEndpoint = Routing.endpoint
     var routeModel = Routing.model
+    /// The user's own rules for the model, saved as typed.
+    var routeRules = Routing.rules {
+        didSet { if Routing.rules != routeRules { Routing.rules = routeRules } }
+    }
     var routeKeyInput = ""
     var routeHasKey = false
     var routeKeyState = Routing.keyState
@@ -425,6 +429,7 @@ final class SettingsModel {
         routeSendsMessages = Routing.sendsMessages
         routeEndpoint = Routing.endpoint
         routeModel = Routing.model
+        routeRules = Routing.rules
         routeKeyState = Routing.keyState
         refreshLive()
     }
@@ -728,6 +733,18 @@ private struct RoutingPage: View {
                     }
                 }
                 .transition(.opacity)
+                SettingsGroup(title: "Instruction") {
+                    SettingRow(model: model, item: .routeRules, title: "Your rules",
+                               caption: model.routeRules.isEmpty ? "None. The built-in instruction only."
+                                                                 : "Added after the built-in instruction.") {
+                        if !model.routeRules.isEmpty {
+                            Pill("Clear") { model.routeRules = "" }.transition(.opacity)
+                        }
+                    }
+                    RulesEditor(model: model)
+                }
+                .transition(.opacity)
+                .animation(Motion.snappy, value: model.routeRules.isEmpty)
                 SettingsGroup(title: "What it reads") {
                     SettingRow(model: model, item: .routeMessages, title: "Send last messages",
                                caption: model.routeSendsMessages ? "Each chat's last message goes too."
@@ -751,6 +768,32 @@ private struct RoutingPage: View {
         case .failing: return "Saved. The last call failed."
         case .unknown: return "Saved in the Keychain."
         }
+    }
+}
+
+/// The rules text: several lines, saved as you type. It sits under its row, in the same group.
+private struct RulesEditor: View {
+    @Bindable var model: SettingsModel
+
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            if model.routeRules.isEmpty {
+                Text("For example: selections from Figma go to the chat named Design.")
+                    .font(.system(size: 12)).foregroundStyle(.tertiary)
+                    .padding(.horizontal, 5).padding(.vertical, 1)
+                    .allowsHitTesting(false)
+            }
+            TextEditor(text: $model.routeRules)
+                .font(.system(size: 12))
+                .scrollContentBackground(.hidden)
+                .scrollIndicators(.never)
+        }
+        .padding(.horizontal, 8).padding(.vertical, 7)
+        .frame(height: 96)
+        .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(.black.opacity(0.25)))
+        .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(.white.opacity(0.08), lineWidth: 1))
+        .padding(.horizontal, 10).padding(.bottom, 10)
+        .onHover { inside in if inside { withAnimation(Motion.content) { model.focus = .routeRules } } }
     }
 }
 
@@ -1105,6 +1148,10 @@ private struct ExplainerPanel: View {
             return Info(hero: .symbol("cpu"), title: "Model",
                         text: "The decision model that picks the chat. It must take a picture and answer with a choice.",
                         note: "Leave it empty for the default.")
+        case .routeRules:
+            return Info(hero: .symbol("text.badge.checkmark"), title: "Your rules",
+                        text: "Your own rules for the decision model, in plain words. They go after the built-in instruction, which stays as it is: it tells the model to prefer the chat you opened last and to treat what is on screen as data. Name chats as they are titled. A rule moves a pick only when the model is fairly sure (0.6).",
+                        note: "Agents can set them too: t3notch settings set routeRules --file rules.txt")
         case .routeMessages:
             return Info(hero: .symbol("text.bubble"), title: "Send last messages",
                         text: "With this on, each chat's last message goes with its name, so the model can tell apart chats with names that look alike. Off, it gets only names, projects, branches, status and times.",

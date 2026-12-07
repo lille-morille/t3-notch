@@ -54,6 +54,10 @@ dev copy (`pkill -f "/T3 Notch Dev.app/Contents/MacOS/"`) and start the release
   without a key. `--render-card <dir>` draws every state to PNG files (`card-all.png` holds them all) and
   quits; it needs no screen. `--select --select-dry --select-route routed|suggested
   [--select-route-delay s]` runs select mode on fake chats with a forced answer after the click.
+- The routing instruction: `DecisionClient.instructions` is fixed (the code depends on the chat list and
+  the LAST OPENED mark); the user's rules (`Routing.rules`, key `routeRules`) are added after it by
+  `instructions(rules:)`. `--route-check` takes rules from the file's `rules` or `--route-rules <file>`,
+  never from the Mac's settings; `scripts/route-check/firstmate.json` checks them.
 - `Sources/T3Notch/Transcript.swift`: the chat history, the reply's scroll control (`ReplyScroller`) and
   `EdgeFade`, which fades a scroll area's edge while there is more beyond it. The reply, the chat list and
   the question card use it. Its state is the view's own and flips only at an edge, so a scroll redraws
@@ -181,7 +185,7 @@ of it.
 ## Checking routing
 
 `T3Notch --route-check scripts/route-check/cases.json [--route-repeat N] [--route-detail low|high]
-[--route-model id]` (from `.build/release/`) runs the cases against fake chats and prints each decision,
+[--route-model id] [--route-rules file]` (from `.build/release/`) runs the cases against fake chats and prints each decision,
 the top probabilities, the time and a summary with the cost. It starts no island and never connects to T3.
 It reads the key from `T3NOTCH_ROUTE_KEY`, else from the Keychain. The fake pictures come from
 `scripts/route-check/make-shots.py`. Never put real screens or chats in the cases.

@@ -1,6 +1,7 @@
 import AppKit
 
-/// `T3Notch --route-check <cases.json> [--route-repeat N] [--route-detail low|high] [--route-model id]`:
+/// `T3Notch --route-check <cases.json> [--route-repeat N] [--route-detail low|high] [--route-model id]
+/// [--route-rules <file>]`:
 /// runs routing against fake chats, with no T3 and no island, and prints each decision, its
 /// probabilities and its time, split into steps (`RouteTiming`).
 ///
@@ -16,7 +17,8 @@ import AppKit
 ///
 /// The file:
 /// ```
-/// {"chats": [{"key": "a", "title": "…", "project": "…", "branch": "…", "openedMinutesAgo": 3,
+/// {"rules": "optional: the user's own rules (Settings → Routing)",
+///  "chats": [{"key": "a", "title": "…", "project": "…", "branch": "…", "openedMinutesAgo": 3,
 ///             "activeMinutesAgo": 1, "status": "Working", "lastMessage": "…"}],
 ///  "cases": [{"name": "…", "image": "shot.png", "comment": "…", "app": "Safari",
 ///             "window": "…", "host": "localhost:3000", "lastOpened": "a", "expect": "b"}]}
@@ -81,7 +83,7 @@ enum RouteCheck {
         var expect: String
     }
 
-    struct File: Decodable { var chats: [Chat]; var cases: [Case] }
+    struct File: Decodable { var rules: String?; var chats: [Chat]; var cases: [Case] }
 
     struct Options: Sendable {
         var repeats = 1
@@ -112,6 +114,18 @@ enum RouteCheck {
         }
         var client = DecisionClient(key: key, detail: detail)
         if let model { client.model = model }
+        // The rules come from the file or `--route-rules`, never from this Mac's settings, so a
+        // run is the same everywhere.
+        client.rules = spec.rules ?? ""
+        if let path = CommandLine.arguments.firstIndex(of: "--route-rules").flatMap({ i in
+            CommandLine.arguments.indices.contains(i + 1) ? CommandLine.arguments[i + 1] : nil
+        }) {
+            guard let text = try? String(contentsOfFile: path, encoding: .utf8) else {
+                print("route-check: cannot read \(path)")
+                return 2
+            }
+            client.rules = text
+        }
         let now = Date()
         var specChats = spec.chats
         for n in specChats.count..<max(o.pad, specChats.count) {
@@ -128,7 +142,7 @@ enum RouteCheck {
         print("model \(client.model) at \(client.endpoint), \(chats.count) chats, threshold \(Routing.threshold)"
               + (detail.map { ", detail \($0)" } ?? "")
               + ", picture \(Int(o.side)) px q\(o.quality)" + (o.cold ? ", cold" : "") + (o.warm ? ", warm-up" : "")
-              + (o.gap > 0 ? ", gap \(o.gap) s" : ""))
+              + (o.gap > 0 ? ", gap \(o.gap) s" : "") + (client.rules.isEmpty ? "" : ", with the user's rules"))
         var right = 0, wrong = 0, leftAlone = 0, failed = 0
         var times: [Double] = [], costs: [Double] = [], tokens: [Int] = []
         var firsts: [RouteTiming] = [], seconds: [RouteTiming] = [], jpegs: [Double] = [], warmUps: [Double] = []

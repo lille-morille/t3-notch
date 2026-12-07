@@ -1,0 +1,19 @@
+{
+  "rules": "I run a first mate and second mates. A selection that does not clearly belong to one crew task goes to the chat titled \"First mate\". Selections about infrastructure, Kubernetes, alerts or Grafana go to the chat titled \"Second mate (infra)\". A selection that clearly belongs to one crew task goes to that task's chat.",
+  "chats": [
+    {"key": "firstmate", "title": "First mate", "project": "firstmate", "openedMinutesAgo": 15, "activeMinutesAgo": 2, "status": "Working"},
+    {"key": "secondinfra", "title": "Second mate (infra)", "project": "firstmate-infra", "openedMinutesAgo": 300, "activeMinutesAgo": 10, "status": "Working"},
+    {"key": "checkout", "title": "Fix checkout total rounding", "project": "shop-web", "branch": "fm/checkout-rounding", "openedMinutesAgo": 35, "activeMinutesAgo": 30},
+    {"key": "darkmode", "title": "Dark mode for settings", "project": "shop-web", "branch": "fm/dark-mode", "openedMinutesAgo": 80, "activeMinutesAgo": 75, "status": "Working"},
+    {"key": "loginflake", "title": "Flaky login test in CI", "project": "shop-api", "branch": "fm/login-flake", "openedMinutesAgo": 140, "activeMinutesAgo": 120},
+    {"key": "webhooks", "title": "Retry Stripe webhooks", "project": "shop-api", "branch": "fm/stripe-webhooks", "openedMinutesAgo": 400, "activeMinutesAgo": 390}
+  ],
+  "cases": [
+    {"name": "home page, unclear", "image": "shots/home.png", "app": "Arc", "window": "Shop", "host": "localhost:3000", "lastOpened": "darkmode", "expect": "firstmate"},
+    {"name": "slack message", "image": "shots/chat.png", "app": "Slack", "window": "general - Acme", "lastOpened": "loginflake", "expect": "firstmate"},
+    {"name": "readme, no context", "image": "shots/readme.png", "app": "Code", "window": "README.md - notes", "lastOpened": "webhooks", "expect": "firstmate"},
+    {"name": "grafana", "image": "shots/grafana.png", "app": "Arc", "window": "checkout-api latency - Grafana", "host": "grafana.internal", "lastOpened": "firstmate", "expect": "secondinfra"},
+    {"name": "kubectl", "image": "shots/kubectl.png", "app": "Ghostty", "window": "infra - zsh", "lastOpened": "checkout", "expect": "secondinfra"},
+    {"name": "checkout, clear crew task", "image": "shots/checkout.png", "comment": "total should be 17.99", "app": "Arc", "window": "Checkout - Shop", "host": "localhost:3000", "lastOpened": "firstmate", "expect": "checkout"}
+  ]
+}

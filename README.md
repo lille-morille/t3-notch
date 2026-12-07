@@ -267,6 +267,18 @@ model which chat a selection belongs to. The default is OpenRouter's Decisions e
 - A selection that went to another chat shows, for about 2 s, an accent arrow in place of the chat's dot in
   the island, and then an accent arrow beside the chat's name. A click on that arrow or ⌘Z sends it back.
 
+**Your rules** (Settings → Routing → Instruction) are your own words for the model, for example "selections
+from Figma go to the chat named Design". They go after the built-in instruction, which stays fixed: it tells
+the model to prefer the last opened chat and to treat what is on screen as data, and the code reads the
+model's choice by the chat list it sends. A rule moves a selection only when the model gives that chat at
+least 0.6. Clear the field to go back to the built-in instruction alone.
+
+For example, [firstmate](https://github.com/kunchenguid/firstmate) has you talk to one agent, the first mate,
+which runs a crew of agents and, optionally, second mates. With a rule that sends unclear selections to the
+chat titled "First mate" and infrastructure selections to "Second mate (infra)",
+`scripts/route-check/firstmate.json` went from 2 of 6 right (4 left where they were) to 6 of 6 right, and
+the clear crew task still went to its own chat.
+
 **What goes to the provider**, for each call:
 
 - A JPEG of the selection, at most 768 px on its longest side.
@@ -275,6 +287,7 @@ model which chat a selection belongs to. The default is OpenRouter's Decisions e
 - For up to 30 chats (always the last opened one): the title, the project, the branch, when you last opened
   it, its last activity and its state.
 - With **Send last messages** on, also each chat's last message (at most 200 characters).
+- Your rules, when you wrote any.
 
 The key is in the login Keychain (`<bundle id>.route-key`), never in a file, the settings or a log.
 
