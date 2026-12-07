@@ -1,6 +1,7 @@
 import AppKit
 import Carbon.HIToolbox
 import ServiceManagement
+import os
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
@@ -15,6 +16,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusDot: StatusDotController!
     private var demo: DemoController?
     private var questionCheck: QuestionCheck?
+    private var settingsObserver: NSObjectProtocol?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         quitOtherCopy()
@@ -114,6 +116,42 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             demo?.run()
         }
         setUpEditMenu()
+        // `t3notch settings set` changed a setting: take it now.
+        settingsObserver = SettingsSync.observe { [weak self] key in self?.settingChangedOutside(key) }
+    }
+
+    /// A setting changed in another process (`t3notch`). Most settings are read where they are
+    /// used; these hold a copy: the global shortcuts, the dot, the Keychain key and the window.
+    private func settingChangedOutside(_ key: String) {
+        switch key {
+        case "showIslandKey":
+            // macOS or another app owns it: the old one stays, and the command line reports it.
+            if !hotkey.binding.sameKeys(as: Settings.showIslandKey), !hotkey.rebind(Settings.showIslandKey) {
+                Settings.showIslandKey = hotkey.binding
+            }
+        case "toggleDotKey":
+            if let key = Settings.toggleDotKey {
+                if let dotHotkey {
+                    if !dotHotkey.binding.sameKeys(as: key), !dotHotkey.rebind(key) { Settings.toggleDotKey = dotHotkey.binding }
+                } else {
+                    let made = makeDotHotkey(key)
+                    if made.isRegistered { dotHotkey = made } else { made.suspend(); Settings.toggleDotKey = nil }
+                }
+            } else {
+                dotHotkey?.suspend()
+                dotHotkey = nil
+            }
+        case "statusDotHidden":
+            let hidden = UserDefaults.standard.bool(forKey: "statusDotHidden")
+            if panel.ui.dotHiddenByUser != hidden { panel.ui.dotHiddenByUser = hidden }
+        case "routeKey":
+            RouteKey.forget()
+        default:
+            break
+        }
+        settings.refresh()
+        Logger(subsystem: Bundle.main.bundleIdentifier ?? "dev.t3notch.app", category: "settings")
+            .notice("changed outside: \(key, privacy: .public)")
     }
 
     /// Text editing shortcuts (⌘X/C/V/A/Z) reach a text field through the main menu's key
@@ -176,9 +214,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return true
     }
 
-    /// An island shortcut must not be one of its fixed ones or its other rebindable one.
+    /// An island shortcut must not be one of its fixed ones or its other rebindable one. The
+    /// command line checks with the same function.
     private func islandKeyFree(_ binding: KeyBinding, besides other: KeyBinding?) -> Bool {
-        !KeyBinding.islandReserved.contains { $0.sameKeys(as: binding) } && other?.sameKeys(as: binding) != true
+        (try? SettingsTable.checkIslandKey(binding, besides: other)) != nil
     }
 
     private func makeDotHotkey(_ binding: KeyBinding) -> Hotkey {
@@ -229,6 +268,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 }
 
+
+// `t3notch …` (the script `--install-cli` writes) or `T3Notch settings …`: the command line for
+// settings, which quits when done (see SettingsCLI.swift).
+MainActor.assumeIsolated { SettingsCLI.runIfAsked() }
 
 if let i = CommandLine.arguments.firstIndex(of: "--render-dots"), CommandLine.arguments.count > i + 1 {
     MainActor.assumeIsolated { DotPreview.render(to: CommandLine.arguments[i + 1]) }

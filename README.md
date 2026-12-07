@@ -231,7 +231,8 @@ Right-click (or ⌃-click) the status dot, press ⌘, in the island, or click th
 Settings open in their own window, and the island folds away. Tabs along the top (⌘1 to ⌘7), the settings on
 the left, and on the right what the setting under the pointer does. Esc or ⌘W closes it.
 
-- **General**: launch at login, open on hover, the status dot and its shortcut, the welcome tour.
+- **General**: launch at login, open on hover, the status dot and its shortcut, the welcome tour, and the
+  command line tool (`t3notch`, see "For agents").
 - **Island**: its shortcut, open when a chat finishes, steer or queue on ⏎, share the draft with T3, and
   thinking or step while an agent works.
 - **Select**: hold to select and the keys to hold, freeze the screen, ask for a comment, where a pick goes,
@@ -303,6 +304,44 @@ new connection. Select mode opens the connection when it starts (a `HEAD` with n
 first call does not wait for that. A smaller picture (512 px) or `detail: low` saved about 100 and 140 ms in single
 runs, too little against the provider's spread, and `low` lost a hard case; neither is used. The 285 ms
 median measured earlier came from pictures the provider had already seen.
+
+## For agents
+
+`t3notch` reads and changes every setting in the settings window, so an agent can set up T3 Notch for you.
+It changes settings only.
+
+**Put it on the PATH (once).** Click **Install** at **Command line tool** in Settings → General, or run the
+app's own binary:
+
+```sh
+"/Applications/T3 Notch.app/Contents/MacOS/T3Notch" --install-cli
+```
+
+Both write `~/.local/bin/t3notch`, a small script that runs the binary of the copy that wrote it. No sudo.
+If `~/.local/bin` is not on your PATH, the result says so. Install again from a copy to point `t3notch` at
+it: from the release for the release, from **T3 Notch Dev** for the dev copy. `t3notch` with no command
+names the copy it changes (its bundle id and path) and whether that copy runs. The two copies keep
+separate settings, and a change goes only to the copy whose binary runs.
+
+```sh
+t3notch                                   # this copy, and how many settings changed
+t3notch settings                          # every setting: key, value, default, type, meaning
+t3notch settings get selectSends          # one setting, with its valid values
+t3notch settings set selectSends true     # ⏎ sends a selection at once, ⌘⏎ adds it
+t3notch settings set showChatsKey cmd+j   # shortcuts are text: ctrl, opt, shift, cmd and a key
+t3notch settings set openInT3Key none     # unbinds a shortcut that may be unbound
+t3notch settings set routeRules --file rules.txt   # or - to read stdin
+printf %s "$KEY" | t3notch settings set routeKey   # stored in the Keychain
+t3notch settings reset showIslandKey
+```
+
+- The running app takes a change at once. The answer says `applied: now, in the running app`, or `at next
+  launch` when the app is not running.
+- A value is checked as the settings window checks it. An unknown key or a bad value exits 2 and lists the
+  valid ones. Setting a value that is already set does nothing and exits 0.
+- The API key (`routeKey`) is read from stdin only, never from an argument. `get routeKey` says `saved` or
+  `none`. Nothing prints the key.
+- Output is TOON, or JSON with `--json`. Every level has `--help`.
 
 ## How it works
 

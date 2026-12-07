@@ -58,6 +58,11 @@ dev copy (`pkill -f "/T3 Notch Dev.app/Contents/MacOS/"`) and start the release
   the LAST OPENED mark); the user's rules (`Routing.rules`, key `routeRules`) are added after it by
   `instructions(rules:)`. `--route-check` takes rules from the file's `rules` or `--route-rules <file>`,
   never from the Mac's settings; `scripts/route-check/firstmate.json` checks them.
+- `Sources/T3Notch/SettingsTable.swift`: one table of every setting (`SettingsTable.all`): key, tab, type,
+  default, a one-line meaning, and the get and set that check a value as the window does. The CLI uses it,
+  and the window's shortcut checks too. A new setting gets a row here.
+- `Sources/T3Notch/SettingsCLI.swift`: `t3notch` (see "Changing settings"), `SettingsSync` (the distributed
+  notification that tells the running copy) and `CLIInstall` (the `~/.local/bin/t3notch` script).
 - `Sources/T3Notch/Transcript.swift`: the chat history, the reply's scroll control (`ReplyScroller`) and
   `EdgeFade`, which fades a scroll area's edge while there is more beyond it. The reply, the chat list and
   the question card use it. Its state is the view's own and flips only at an edge, so a scroll redraws
@@ -181,6 +186,21 @@ over and what the destination held; ⌘Z or the arrow in the title wing (`ui.mov
 the destination's draft is as the move left it. Any edit, a send or another chat forgets it, and ⌘Z is
 text undo again. A draft with an attachment from T3's own field does not move: the island has no picture
 of it.
+
+## Changing settings
+
+Use `t3notch` (README, "For agents"): `t3notch settings`, `settings get <key>`, `settings set <key>
+<value>`, `settings reset <key>`. It is the app's own binary: `T3NOTCH_CLI` set, or a first argument of
+`settings`, makes `SettingsCLI.runIfAsked` run it as the CLI before the app starts. It writes the defaults
+of the bundle it runs from, so `~/.local/bin/t3notch` changes the copy that installed it (`t3notch` names
+it). After a write it posts `<bundle id>.settingsChanged`; `settingChangedOutside` in `main.swift` binds
+the global shortcuts again (and puts back the old value if a key is taken), shows or hides the dot, drops
+the cached key and refreshes an open settings window. Other settings are read where they are used.
+
+Check it without touching the installed copies: copy `T3 Notch Dev.app` to a scratch folder, set a new
+`CFBundleIdentifier` with `plutil -replace`, sign it ad hoc and run `"<copy>/Contents/MacOS/T3Notch"
+settings ...`. Delete its defaults domain when done. Never put a real key on the command line; test
+`routeKey` with a dummy value on stdin and reset it.
 
 ## Checking routing
 

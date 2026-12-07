@@ -34,6 +34,9 @@ final class SettingsController: NSObject, NSWindowDelegate {
 
     var isOpen: Bool { window?.isVisible == true }
 
+    /// A setting changed outside the window (`t3notch`): the open window shows it.
+    func refresh() { if isOpen { model.refresh() } }
+
     func toggle() { isOpen && window?.isKeyWindow == true ? close() : open() }
 
     func open(tab: SettingsTab? = nil) {
@@ -146,7 +149,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
 
 /// One setting, for the panel that explains it.
 enum SettingsItem: Hashable {
-    case launchAtLogin, expandOnHover, statusDot, dotKey, welcomeTour
+    case launchAtLogin, expandOnHover, statusDot, dotKey, welcomeTour, commandLine
     case islandKey, enterSteers, syncDraft, showWhenFinished, showThinking
     case holdSelect, holdKeys, selectFreeze, selectComment, selectSends, permissions, browserExtension
     case routeSelections, routeKey, routeEndpoint, routeModel, routeMessages, routeRules
@@ -334,6 +337,14 @@ final class SettingsModel {
         didSet { Settings.enterSteers = enterSteers }
     }
     var launchAtLogin = SMAppService.mainApp.status == .enabled
+    /// `t3notch` in `~/.local/bin`, and whether it runs this copy.
+    var cliState = CLIInstall.state
+    var cliProblem: String?
+
+    func installCLI() {
+        cliProblem = CLIInstall.install()
+        withAnimation(Motion.snappy) { cliState = CLIInstall.state }
+    }
     /// A browser with the T3 Notch extension is connected.
     var browserConnected = BrowserBridge.shared.isConnected
     /// Select mode's permissions that are still off.
@@ -412,6 +423,13 @@ final class SettingsModel {
     }
 
     func refresh() {
+        if recording == nil {
+            showIslandKey = Settings.showIslandKey
+            toggleDotKey = Settings.toggleDotKey
+            showChatsKey = Settings.showChatsKey
+            openInT3Key = Settings.openInT3Key
+        }
+        cliState = CLIInstall.state
         showWhenChatFinishes = Settings.showWhenChatFinishes
         showThinking = Settings.showThinking
         expandOnHover = Settings.expandOnHover
@@ -588,7 +606,22 @@ private struct GeneralPage: View {
                            caption: "Go through the basics again, in the island.") {
                     Pill("Start") { model.actions.showWelcome() }
                 }
+                RowDivider()
+                SettingRow(model: model, item: .commandLine, title: "Command line tool", caption: cliCaption) {
+                    if model.cliState == .thisCopy { StatusMark(ok: true) } else { Pill("Install") { model.installCLI() } }
+                }
             }
+        }
+    }
+}
+
+extension GeneralPage {
+    fileprivate var cliCaption: String {
+        if let problem = model.cliProblem { return "Not installed: \(problem)." }
+        switch model.cliState {
+        case .thisCopy: return "t3notch in ~/.local/bin. Agents can change these settings."
+        case .otherCopy: return "t3notch runs the other copy of T3 Notch. Install to use this one."
+        case .missing: return "Puts t3notch in ~/.local/bin, so agents can change these settings."
         }
     }
 }
@@ -1148,6 +1181,10 @@ private struct ExplainerPanel: View {
             return Info(hero: .symbol("cpu"), title: "Model",
                         text: "The decision model that picks the chat. It must take a picture and answer with a choice.",
                         note: "Leave it empty for the default.")
+        case .commandLine:
+            return Info(hero: .symbol("terminal"), title: "Command line tool",
+                        text: "t3notch lets you and your agents read and change every setting here from a terminal, and T3 Notch takes a change at once. Install writes a small script to ~/.local/bin that runs this copy of T3 Notch; no password is needed.",
+                        note: "Try: t3notch settings. An agent can install it too: \"<app>/Contents/MacOS/T3Notch\" --install-cli")
         case .routeRules:
             return Info(hero: .symbol("text.badge.checkmark"), title: "Your rules",
                         text: "Your own rules for the decision model, in plain words. They go after the built-in instruction, which stays as it is: it tells the model to prefer the chat you opened last and to treat what is on screen as data. Name chats as they are titled. A rule moves a pick only when the model is fairly sure (0.6).",
