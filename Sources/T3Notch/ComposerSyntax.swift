@@ -209,6 +209,12 @@ enum ComposerSyntax {
     private static let looseFilePattern = try! NSRegularExpression(pattern: #"\[([^\[\]\n]+)\]\(([^\s()]+)\)"#)
     private static let looseSkillPattern = try! NSRegularExpression(
         pattern: #"(?<=^|\s)\p{Sc}(?![0-9][0-9_]*(?:[kKmMbBtT]|[eE][0-9]+)?(?:\s|$))(?=[a-zA-Z0-9:_-]*[a-zA-Z])([a-zA-Z0-9][a-zA-Z0-9:_-]*)(?![a-zA-Z0-9:_-])"#)
+    /// T3's older file mention, `@path` or `@"a path"`, which its field still shows as a chip.
+    private static let mentionPattern = try! NSRegularExpression(pattern: #"(?<=^|\s)@(?:"((?:\\.|[^"\\])*)"|([^\s@"]+))(?=\s)"#)
+    private static let looseMentionPattern = try! NSRegularExpression(pattern: #"(?<=^|\s)@(?:"((?:\\.|[^"\\])*)"|([^\s@"]+))"#)
+    /// What T3 leaves as text after an unquoted `@`: a package (`@scope/name`) or a decorator call.
+    private static let scopedPackage = try! NSRegularExpression(pattern: #"^[a-z0-9][a-z0-9._-]*/[a-z0-9][a-z0-9._-]*(?:/[^\s@"]+)*$"#)
+    private static let decoratorCall = try! NSRegularExpression(pattern: #"^[\p{ID_Start}_$][\p{ID_Continue}.$\u200c\u200d]*\("#)
     private static let modelPattern = try! NSRegularExpression(
         pattern: #"(?<![^\s,(\["'])model:([a-zA-Z][a-zA-Z0-9_-]*)/([^\s,"']+)"#)
 
@@ -218,7 +224,7 @@ enum ComposerSyntax {
     static func tokens(in text: String, vocabulary: Vocabulary, loose: Bool = false) -> [Token] {
         let s = text as NSString
         let all = NSRange(location: 0, length: s.length)
-        guard s.length > 0, text.contains("[") || text.contains("model:") || text.unicodeScalars.contains(where: {
+        guard s.length > 0, text.contains("[") || text.contains("@") || text.contains("model:") || text.unicodeScalars.contains(where: {
             $0.properties.generalCategory == .currencySymbol
         }) else { return [] }
         var found: [Token] = []
@@ -235,6 +241,19 @@ enum ComposerSyntax {
             guard !destination.hasPrefix("t3-context:"), let path = filePath(destination),
                   path.split(separator: "/", omittingEmptySubsequences: false).last.map(String.init) == label else { continue }
             found.append(Token(kind: .file(path: path), range: m.range, label: label))
+        }
+        for m in (loose ? looseMentionPattern : mentionPattern).matches(in: text, range: all) {
+            let path: String
+            if m.range(at: 1).location != NSNotFound {
+                path = s.substring(with: m.range(at: 1)).replacingOccurrences(of: #"\\(["\\])"#, with: "$1", options: .regularExpression)
+            } else {
+                path = s.substring(with: m.range(at: 2))
+                let whole = NSRange(location: 0, length: (path as NSString).length)
+                if scopedPackage.firstMatch(in: path, range: whole) != nil || decoratorCall.firstMatch(in: path, range: whole) != nil { continue }
+            }
+            guard !path.isEmpty else { continue }
+            let name = path.split(separator: "/", omittingEmptySubsequences: false).last.map(String.init) ?? path
+            found.append(Token(kind: .file(path: path), range: m.range, label: name.isEmpty ? path : name))
         }
         for m in (loose ? looseSkillPattern : skillPattern).matches(in: text, range: all) {
             let name = s.substring(with: m.range(at: 1))
