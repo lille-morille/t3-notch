@@ -282,6 +282,9 @@ if let i = CommandLine.arguments.firstIndex(of: "--render-dots"), CommandLine.ar
 // `--render-card <dir>` draws the comment card's routing states and quits (see CardCheck.swift).
 MainActor.assumeIsolated { SelectRouteCheck.renderIfAsked() }
 
+// `--new-chat-payload` and `--picker-check` print what a new chat would get and quit (see NewChatCheck.swift).
+MainActor.assumeIsolated { NewChatCheck.runIfAsked() }
+
 // `--route-check <cases.json>` runs routing against fake chats and quits (see RouteCheck.swift).
 RouteCheck.runIfAsked()
 

@@ -134,10 +134,19 @@ enum SelectRouteCheck {
             ("long-names", CardRoute(stay: long, model: CardRoute.Chat(key: "d", title: "Investigate the very slow Grafana dashboards"),
                                      toModel: true), false, ""),
         ]
+        // A new chat in a project: picked by hand (no route), or routing's answer.
+        let home = CardRoute.Chat(key: Store.newChatKey(project: "demo/p-home"), title: "Home")
+        let newStates: [(String, CardRoute?, Bool, String)] = [
+            ("new-chat", nil, false, ""),
+            ("routed-new", CardRoute(stay: stay, model: home, toModel: true), false, "renew the passport"),
+            ("routed-new-swapped", CardRoute(stay: stay, model: home, toModel: false, chosen: true), false, ""),
+            ("suggested-new", CardRoute(stay: stay, model: home, toModel: false), false, ""),
+        ]
         CommentCard.rendering = true
-        func card(_ route: CardRoute?, _ sends: Bool, _ comment: String) -> some View {
+        func card(_ route: CardRoute?, _ sends: Bool, _ comment: String, newChat: Bool = false) -> some View {
             let state = ClipState()
-            state.destination = stay.title
+            state.destination = newChat ? home.title : stay.title
+            state.destinationIsNew = newChat
             state.route = route
             state.enterSends = sends
             state.comment = comment
@@ -159,12 +168,20 @@ enum SelectRouteCheck {
                 card(s.1, s.2, s.3)
             }
         }, "card-all.png")
+        write(VStack(alignment: .leading, spacing: 10) {
+            ForEach(Array(newStates.enumerated()), id: \.offset) { i, s in
+                Text(s.0).font(.system(size: 11, weight: .medium)).foregroundStyle(.black.opacity(0.7))
+                card(s.1, s.2, s.3, newChat: i == 0)
+            }
+        }, "card-new-chat.png")
         // The closed notch after a selection was sent at once (`SentNoticeView`), on a 190×32
         // notch: the real notch is drawn darker so the wings show.
         let picture = fakePicture
         let notices: [(String, SentNotice)] = [
             ("sent", SentNotice(thumbnail: picture, title: "Fix checkout total rounding", routed: false)),
             ("sent-routed", SentNotice(thumbnail: picture, title: "Dark mode", routed: true)),
+            ("sent-new", SentNotice(thumbnail: picture, title: "Home", routed: false, newChat: true)),
+            ("sent-new-routed", SentNotice(thumbnail: picture, title: "Home", routed: true, newChat: true)),
         ]
         func notice(_ n: SentNotice) -> some View {
             SentNoticeView(notice: n, notchWidth: 190, height: 32)
@@ -178,6 +195,23 @@ enum SelectRouteCheck {
                 notice(n.1)
             }
         }, "notice-all.png")
+        // The chat list searched for "home": the chats, then a new chat in each project found.
+        let rowProjects: [String: JSON] = [
+            "demo/p-home": ["id": "p-home", "key": "demo/p-home", "environmentId": "demo", "title": "Home", "workspaceRoot": "/tmp/home"],
+            "demo/p-work": ["id": "p-work", "key": "demo/p-work", "environmentId": "demo", "title": "Work Home", "workspaceRoot": "/tmp/work"],
+        ]
+        let chatRow: JSON = ["key": "demo/c3", "id": "c3", "title": "Tidy the README", "projectId": "p-home",
+                             "environmentId": "demo", "providerInstanceId": "claudeAgent", "pinnedAt": .null,
+                             "updatedAt": .string(ISO8601DateFormatter().string(from: Date().addingTimeInterval(-3600)))]
+        let listRows = [chatRow] + ["demo/p-home", "demo/p-work"].compactMap { rowProjects[$0] }.map(Store.newChatRow)
+        write(VStack(alignment: .leading, spacing: 2) {
+            ForEach(Array(listRows.enumerated()), id: \.offset) { i, r in
+                ThreadRow(thread: r, project: rowProjects[Store.projectKey(for: r)], now: Date())
+                    .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(.white.opacity(i == 1 ? 0.12 : 0)))
+            }
+        }
+        .padding(10).frame(width: 380).background(.black, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .environment(\.colorScheme, .dark), "rows-new-chat.png")
         exit(0)
     }
 }
