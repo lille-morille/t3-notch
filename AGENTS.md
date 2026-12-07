@@ -36,9 +36,12 @@ dev copy (`pkill -f "/T3 Notch Dev.app/Contents/MacOS/"`) and start the release
   closed island or the dot draws, a pointer move reaches the app, or the CPU goes over 0.3 % (quiet, pointer)
   or 0.6 % (busy, focused). Then it measures one change of the ear's count, one open and close of the island
   (its body runs a few times, not on each frame: a frame read during the animation goes in an object that only
-  the view using it reads, as `ComposerFrames`) and the encoding of all chats as a linked server's saved shell.
-  The island holds its content only while its window is on screen (`ui.canvasOnScreen`). `--idle-hover` also moves the real pointer onto the notch and back, and checks that the island
-  peeks. Run it after a change to the store or the closed notch. Its rules: what shows while the island is
+  the view using it reads, as `ComposerFrames`), one small and one full peek with its close, and the encoding of
+  all chats as a linked server's saved shell.
+  The island holds its content only while its window is on screen (`ui.canvasOnScreen`). `--idle-hover` also moves the real pointer slowly over the notch (no peek: the
+  pointer must rest still for `hoverRestMs`), then onto the notch and back, and checks that the island peeks.
+  Each open, peek and close logs one line with its cause under the `island` category (`log stream --predicate
+  'category == "island"'`), so a burst of CPU can be tied to what opened the island. Run it after a change to the store or the closed notch. Its rules: what shows while the island is
   closed reads `store.targetThread` and the kept `store.indicator`, never `store.threads` (each change to any
   chat reaches every reader of it); work for each shell update is kept with `setRow`, not a pass over all
   chats; a global event monitor runs only while the island shows (`NotchHoverSensor` hears the pointer on the

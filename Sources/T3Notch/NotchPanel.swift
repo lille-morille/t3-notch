@@ -1363,25 +1363,36 @@ final class PanelController {
         let g = NotchGeometry.forScreen(NotchGeometry.screenUnderMouse())
         let rect = g.notchRect.insetBy(dx: -8, dy: 0)
         // A pointer that passes on its way to a tab or a menu, or that drags something, is
-        // not asking: the pointer must rest on the notch.
+        // not asking: the pointer must rest on the notch. Each move of more than a few points
+        // starts the wait again, so a slow pass over the notch never peeks.
         guard NSMouseInRect(p, rect, false), NSEvent.pressedMouseButtons == 0 else {
             hoverDwell?.cancel()
             hoverDwell = nil
             return
         }
-        guard hoverDwell == nil else { return }
+        if hoverDwell != nil, abs(p.x - hoverRestAt.x) <= Self.hoverRestSlop, abs(p.y - hoverRestAt.y) <= Self.hoverRestSlop {
+            return
+        }
+        hoverDwell?.cancel()
+        hoverRestAt = p
         hoverDwell = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(300))
+            try? await Task.sleep(for: .milliseconds(Self.hoverRestMs))
             guard let self, !Task.isCancelled else { return }
             self.hoverDwell = nil
-            guard self.ui.mode == .hidden, NSEvent.pressedMouseButtons == 0,
-                  NSMouseInRect(NSEvent.mouseLocation, rect, false) else { return }
+            let now = NSEvent.mouseLocation
+            guard self.ui.mode == .hidden, NSEvent.pressedMouseButtons == 0, NSMouseInRect(now, rect, false),
+                  abs(now.x - p.x) <= Self.hoverRestSlop, abs(now.y - p.y) <= Self.hoverRestSlop else { return }
             self.peek(autoHide: false, compact: true, cause: "hover")
             self.schedulePeekHide(after: 1.5) // stays while hovered
         }
     }
 
     private var hoverDwell: Task<Void, Never>?
+    /// Where the pointer came to rest on the notch.
+    private var hoverRestAt = NSPoint.zero
+    /// How long and how still the pointer rests before the island peeks.
+    static let hoverRestMs = 350
+    static let hoverRestSlop: CGFloat = 4
 
     // MARK: - Keyboard
 

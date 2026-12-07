@@ -40,6 +40,8 @@ enum IdleCheck {
     static let openLimit = 800.0
     /// The island's body runs a few times for an open, not on each frame of its animation.
     static let openBodiesLimit = 10
+    /// A peek and its close: the pointer's small one, and the full one of a finished chat.
+    static let peekLimit = 400.0
     static let saveLimit = 60.0
     static let chats = 3000
 
@@ -69,6 +71,12 @@ enum IdleCheck {
     }
 
     private static func run() async {
+        // A pointer that rests on a notch peeks the island, as it should, and the closed parts
+        // would measure an open one.
+        if NSScreen.screens.contains(where: { NotchHoverSensor.rect(for: $0).map { NSMouseInRect(NSEvent.mouseLocation, $0, false) } ?? false }) {
+            print("FAIL: the pointer is on a notch, so the island peeks; move it off and run again")
+            exit(1)
+        }
         let store = Store()
         let panel = PanelController(store: store)
         let dot = StatusDotController(store: store, ui: panel.ui, onClick: {}, onRightClick: {})
@@ -165,6 +173,18 @@ enum IdleCheck {
             try? await Task.sleep(for: .seconds(1))
         }
         let openMs = open.cpu * 10 * 2
+        // The pointer's small peek, then a finished chat's full peek: each shows, settles,
+        // closes and settles.
+        var peeks: [(String, Double, Int)] = []
+        for (name, compact) in [("small peek", true), ("full peek", false)] {
+            let peek = await measure(for: 8) {
+                panel.peek(autoHide: false, compact: compact, cause: "check")
+                try? await Task.sleep(for: .seconds(1))
+                panel.hide(cause: "check")
+                try? await Task.sleep(for: .seconds(1))
+            }
+            peeks.append((name, peek.cpu * 10 * 2, peek.island))
+        }
         // All chats encoded as the saved shell of a linked server is, and read back.
         let rows = Array(store.threads.values)
         let before = cpuSeconds()
@@ -173,6 +193,9 @@ enum IdleCheck {
         let same = (try? JSON.parse(data))?["threads"].array == rows
         print(String(format: "ear: %.1f ms per count change, island bodies %d, dot bodies %d", earMs, ear.island, ear.dot))
         print(String(format: "open: %.1f ms per open and close, island bodies %d", openMs, open.island))
+        for (name, ms, bodies) in peeks {
+            print(String(format: "%@: %.1f ms per peek and close, island bodies %d", name, ms, bodies))
+        }
         print(String(format: "save: %.1f ms for %d chats (%d KB), read back %@", saveMs, rows.count, data.count / 1024,
                      same ? "the same" : "different"))
         if earMs > earLimit { failures.append(String(format: "one ear change costs %.1f ms > %.0f ms", earMs, earLimit)) }
@@ -180,6 +203,12 @@ enum IdleCheck {
         // Four opens in the 8 seconds.
         if open.island > 4 * openBodiesLimit {
             failures.append("the island drew \(open.island / 4) times for one open and close, more than \(openBodiesLimit)")
+        }
+        for (name, ms, bodies) in peeks {
+            if ms > peekLimit { failures.append(String(format: "one %@ and close costs %.1f ms > %.0f ms", name, ms, peekLimit)) }
+            if bodies > 4 * openBodiesLimit {
+                failures.append("the island drew \(bodies / 4) times for one \(name) and close, more than \(openBodiesLimit)")
+            }
         }
         if saveMs > saveLimit { failures.append(String(format: "the save costs %.1f ms > %.0f ms", saveMs, saveLimit)) }
         if !same { failures.append("the saved shell does not read back the same") }
@@ -194,8 +223,23 @@ enum IdleCheck {
             CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: p, mouseButton: .left)?
                 .post(tap: .cghidEventTap)
         }
-        // From the side of the notch onto it, as a hand moves; CoreGraphics counts y down from the top.
+        // CoreGraphics counts y down from the top.
         let y = primary.frame.maxY - rect.midY
+        // A slow pass over the notch on the way to a tab under it: no peek.
+        for i in 0...20 {
+            move(CGPoint(x: rect.minX - 20 + (rect.width + 40) * CGFloat(i) / 20, y: y))
+            try? await Task.sleep(for: .milliseconds(40))
+        }
+        move(CGPoint(x: rect.maxX + 20, y: primary.frame.maxY - rect.minY + 20))
+        try? await Task.sleep(for: .milliseconds(600))
+        let passed = panel.mode == .hidden
+        print("hover: the pointer passed over the notch, island \(passed ? "stayed closed" : "peeked")")
+        if !passed {
+            panel.hide(cause: "check")
+            move(back)
+            return "a pointer that passed over the notch opened the island"
+        }
+        // From the side of the notch onto it, as a hand moves.
         move(CGPoint(x: rect.minX - 40, y: y))
         try? await Task.sleep(for: .milliseconds(100))
         move(CGPoint(x: rect.midX, y: y))
