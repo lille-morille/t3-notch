@@ -68,7 +68,7 @@ dev copy (`pkill -f "/T3 Notch Dev.app/Contents/MacOS/"`) and start the release
 - `Sources/T3Notch/ClipMode.swift`: clip mode (⌘P) and select mode (hold ⌃⌥), and the overlay that draws
   both. What is under the pointer comes from `ScreenPicker` (see "The picker").
 - `Sources/T3Notch/Picking/`: the picker (`ScreenPicker.swift`), its sources (`AXSource.swift`,
-  `PageSource.swift`), the chain they share (`ElementChain.swift`), screen space and pictures
+  `PageSource.swift`, `ImageSource.swift`), the chain they share (`ElementChain.swift`), screen space and pictures
   (`ScreenFrames.swift`), and `--pick-check` (`PickCheck.swift`).
 - `Sources/T3Notch/SelectTrigger.swift`: reports while the select keys are held in any app. They are ⌃⌥ by
   default; the settings window records others (two or more of ⌃⌥⇧⌘, `Settings.selectHoldKeys`).
@@ -300,7 +300,14 @@ returns a better one. Their order, timeouts, the tree switches and the merge liv
 - Electron apps build their page tree after `AXManualAccessibility`. Chromium browsers and apps on the
   Chromium Embedded Framework (Spotify) reject that and take `AXEnhancedUserInterface`. The picker turns
   that on at the first probe in such an app, asks again while the tree builds (up to about 1 s), and turns
-  it off at `end()` if it was off before. Callers never branch on `Pick.source`, and the overlay and card code make no Accessibility calls,
+  it off at `end()` if it was off before.
+- Where the tree stops at something coarse (no element, one of 150x100 pt or more, an image), `ImageSource`
+  adds parts of the picture taken at the start: the edges near the point joined at six distances, and the
+  flat area of one color. They are `vision` picks, and the sent record says `picked_by`. Scored on 322
+  Accessibility boxes in seven apps: 51% at the first level picked, 72% within the levels, 1.3 ms a pick.
+  Vision's subject, saliency and rectangle requests found 0 to 12%. SAM 2.1 tiny (Core ML, Apache-2.0)
+  found 52% with its top mask and 64% within its three, at 10.8 ms a pick after a 204 ms encode, but it is
+  80 MB: not worth a download for that gain. Callers never branch on `Pick.source`, and the overlay and card code make no Accessibility calls,
 no extension calls and no coordinate conversions. A new way of picking is a new `ChainSource` behind
 `ScreenPicker`, never a branch in a caller.
 

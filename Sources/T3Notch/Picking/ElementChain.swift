@@ -34,6 +34,11 @@ struct ElementChain: @unchecked Sendable {
     /// The app was asked to build its element tree just now (see `AXSource`), so the chain may
     /// be coarse: ask again in a moment.
     var treeBuilding = false
+    /// Which frames are parts of the picture (`ImageSource`), not elements.
+    var fromPicture: [Bool] = []
+
+    /// Whether the frame at `i` is a part of the picture.
+    func isPicture(at i: Int) -> Bool { fromPicture.indices.contains(i) && fromPicture[i] }
 
     /// The page element behind a frame index, if any.
     func dom(at i: Int) -> DOMNode? { dom.indices.contains(i) ? dom[i] : nil }
@@ -49,6 +54,7 @@ struct ElementChain: @unchecked Sendable {
         r.labels = page.labels.map { Optional($0) } + (labels.count == frames.count ? Array(labels[start...]) : frames[start...].map { _ in nil })
         r.dom = page.nodes.map { Optional($0) } + frames[start...].map { _ in nil }
         r.preferred = page.preferred ?? 0
+        r.fromPicture = []
         return r
     }
 }

@@ -16,6 +16,8 @@ enum PickSource: String, Sendable {
     case region
     /// A window or a whole screen, from the window server.
     case window
+    /// A part of the screen's picture (its edges and flat areas), where no element was found.
+    case vision
 }
 
 /// What the picker has picked: where it is, what it is called, and how it was found.
@@ -58,9 +60,7 @@ final class ScreenPicker {
         guard let frame = selection else { return nil }
         if region != nil { return Pick(frame: frame, label: nil, source: .region) }
         if preset != nil { return Pick(frame: frame, label: label, source: .text) }
-        let i = index(of: frame)
-        let source: PickSource = i.flatMap { chainDOM[$0] } != nil ? .dom : i.flatMap { chainElements[$0] } != nil ? .ax : .window
-        return Pick(frame: frame, label: label, source: source)
+        return Pick(frame: frame, label: label, source: index(of: frame).map(source(at:)) ?? .window)
     }
 
     /// The frame picked now: a dragged region, selected text, or the element at the level shown.
@@ -79,8 +79,7 @@ final class ScreenPicker {
     /// Every level under the pointer, smallest first: what a scroll moves through.
     var levels: [Pick] {
         chain.indices.map { i in
-            Pick(frame: chain[i], label: chainLabels[i],
-                 source: chainDOM[i] != nil ? .dom : chainElements[i] != nil ? .ax : .window)
+            Pick(frame: chain[i], label: chainLabels[i], source: source(at: i))
         }
     }
 
@@ -111,16 +110,19 @@ final class ScreenPicker {
     func begin(freeze: Bool, accept: @escaping @MainActor () -> Bool, textFound: @escaping @MainActor () -> Void) {
         let canCapture = Permission.screenRecording.isGranted
         if canCapture { shareable = Task { await ScreenCapture.content() } }
-        if freeze, canCapture {
-            // Every window of T3 Notch but the overlays stays in the picture (the island, the
-            // status dot), so none of them vanishes under the frozen screen.
+        if canCapture {
+            // The picture at the start: where no element is found, parts of it are picked, and
+            // with `freeze` the screens show it. Every window of T3 Notch but the overlays is in
+            // it (the island, the status dot), so none of them vanishes under a frozen screen.
             let windows = ScreenSpace.windowFrames()
-            Task { [weak self, shareable] in
-                let frozen = await ScreenCapture.screens(await shareable?.value, island: true)
-                guard let self, accept(), !frozen.isEmpty else { return }
+            Task { [weak self, shareable, queue] in
+                let shots = await ScreenCapture.screens(await shareable?.value, island: true)
+                guard let self, accept(), !shots.isEmpty else { return }
+                queue.run({ queue.image.use(shots) }) { _ in }
+                guard freeze else { return }
                 self.frozenWindows = windows
                 withAnimation(Motion.hold) {
-                    self.frozen = frozen
+                    self.frozen = shots
                     self.isFrozen = true
                 }
             }
@@ -138,6 +140,7 @@ final class ScreenPicker {
     func beginFrozen() async {
         frozenWindows = ScreenSpace.windowFrames()
         frozen = await ScreenCapture.everything()
+        queue.run({ [queue, frozen] in queue.image.use(frozen) }) { _ in }
     }
 
     /// Windows drawn over the screen while picking (the overlays): never picked, never in a
@@ -156,7 +159,10 @@ final class ScreenPicker {
         shareable?.cancel()
         cancelPending()
         lastPoint = nil // no more asking again while a tree builds
-        queue.run({ [queue] in queue.ax.restoreTrees() }) { _ in }
+        queue.run({ [queue] in
+            queue.ax.restoreTrees()
+            queue.image.use([])
+        }) { _ in }
     }
 
     /// Drops every result still on its way.
@@ -364,10 +370,13 @@ final class ScreenPicker {
         // screens is cut to this one).
         let shot = frozen.max(by: { area($0.rect.intersection(rect)) < area($1.rect.intersection(rect)) })
         let shotImage = shot.flatMap { $0.image.map(SendableImage.init) }, shotRect = shot?.rect ?? .null
+        let pickedBy = current.flatMap { $0.frame.isSame(as: rect) ? $0.source : nil }
+            ?? index(of: rect).map(source(at:)) ?? .region
         queue.run({
             var ctx = PickReader.read(pid: p.pid, windowID: p.windowID, windowFrame: p.window, clipFrame: rect,
                                       element: element?.element, subtree: node == nil,
                                       screenshot: shotImage?.image, screenshotRect: shotRect)
+            ctx.pickedBy = pickedBy.rawValue
             if let node, let d = BrowserBridge.shared.describe(node) { ctx.applyPage(d) }
             return ctx
         }, done)
@@ -432,6 +441,8 @@ final class ScreenPicker {
     @ObservationIgnored private var probe = ElementChain()
     @ObservationIgnored private var chainElements: [AXUIElement?] = []
     @ObservationIgnored private var chainDOM: [DOMNode?] = []
+    /// Which levels are parts of the picture, not elements.
+    @ObservationIgnored private var chainPicture: [Bool] = []
     private var chainLabels: [String?] = []
     /// The chain index of the answer's preferred element, if any.
     private var preferred: Int?
@@ -462,24 +473,34 @@ final class ScreenPicker {
 
     /// Takes an answer. A frame that comes again further out is dropped (the outer one stays,
     /// so the window is always last): each level then looks different.
+    /// How the level at `i` was found.
+    private func source(at i: Int) -> PickSource {
+        if chainDOM.indices.contains(i), chainDOM[i] != nil { return .dom }
+        if chainElements.indices.contains(i), chainElements[i] != nil { return .ax }
+        if chainPicture.indices.contains(i), chainPicture[i] { return .vision }
+        return .window
+    }
+
     private func setChain(_ result: ElementChain) {
         probe = result
         let labels = result.labels.count == result.frames.count ? result.labels : result.frames.map { _ in nil }
-        var unique: [(CGRect, AXUIElement?, String?, DOMNode?)] = []
+        var unique: [(CGRect, AXUIElement?, String?, DOMNode?, Bool)] = []
         for (i, r) in result.frames.enumerated().reversed() where !unique.contains(where: { $0.0.isSame(as: r) }) {
-            unique.append((r, result.elements.indices.contains(i) ? result.elements[i] : nil, labels[i], result.dom(at: i)))
+            unique.append((r, result.elements.indices.contains(i) ? result.elements[i] : nil, labels[i], result.dom(at: i),
+                           result.isPicture(at: i)))
         }
         unique.reverse()
         // One level above the window: the whole screen it is on.
         if let outer = unique.last?.0,
            let screen = screens.max(by: { area($0.intersection(outer)) < area($1.intersection(outer)) }),
            !unique.contains(where: { $0.0.isSame(as: screen) }) {
-            unique.append((screen, nil, "Screen", nil))
+            unique.append((screen, nil, "Screen", nil, false))
         }
         chain = unique.map(\.0)
         chainElements = unique.map(\.1)
         chainLabels = unique.map(\.2)
         chainDOM = unique.map(\.3)
+        chainPicture = unique.map(\.4)
         preferred = result.preferred.flatMap { p in
             result.frames.indices.contains(p) ? chain.firstIndex(where: { $0.isSame(as: result.frames[p]) }) : nil
         }
@@ -561,7 +582,8 @@ private final class ProbeQueue: @unchecked Sendable {
     // The sources, in order. Only touched on `queue`.
     let ax = AXSource()
     let page = PageSource()
-    private lazy var sources: [ChainSource] = [WindowSource(), ax, page]
+    let image = ImageSource()
+    private lazy var sources: [ChainSource] = [WindowSource(), ax, page, image]
 
     func probe(at point: CGPoint, _ done: @escaping @MainActor (ElementChain) -> Void) {
         lock.lock()

@@ -57,6 +57,8 @@ struct PickContext: Sendable, Codable {
     var readTruncated = false
     /// The picked page element, from the browser extension.
     var page: PageElement?
+    /// How the pick was found (`PickSource`: ax, dom, vision, text, region, window).
+    var pickedBy: String?
 
     /// A page element as the browser extension describes it. Text is clipped and the HTML
     /// has no scripts, styles, inline handlers or typed values.
@@ -592,8 +594,10 @@ extension PickContext {
                 o["dom"] = .object(d)
             }
         } else {
-            o["element"] = "dragged rectangle, no element"
+            o["element"] = pickedBy == PickSource.vision.rawValue
+                ? "a part of the screen picture, no element" : "dragged rectangle, no element"
         }
+        if let pickedBy { o["picked_by"] = .string(pickedBy) }
         let c = clipFrame.offsetBy(dx: -windowFrame.minX, dy: -windowFrame.minY)
         o["bounds_in_window_pt"] = ["x": .number(c.minX.rounded()), "y": .number(c.minY.rounded()),
                                     "width": .number(c.width.rounded()), "height": .number(c.height.rounded())]

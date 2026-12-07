@@ -1,6 +1,7 @@
 import AppKit
 
-/// `--pick-check x,y [x,y ...] [--pick-dot x,y] [--pick-shot <file>] [--pick-settle]` runs the picker at each
+/// `--pick-check x,y [x,y ...] [--pick-dot x,y] [--pick-shot <file>] [--pick-settle] [--pick-context]`
+/// runs the picker at each
 /// point (global points, top-left origin) as select mode's pointer would, prints the pick,
 /// every level and the windows there, and quits. Run it from a shell that has Accessibility
 /// and Screen Recording (it uses the shell's grants).
@@ -9,7 +10,8 @@ import AppKit
 /// red, so a picture that shows red has the overlay in it. `--pick-dot x,y` also shows a small
 /// window of T3 Notch at that point, as the status dot is. `--pick-shot` saves the frozen
 /// picture of the main screen, as select mode takes it at the start. `--pick-settle` holds the
-/// pointer still for 0.8 s at each point and prints the pick after that.
+/// pointer still for 0.8 s at each point and prints the pick after that. `--pick-context` prints
+/// what a comment on the last pick would send about it.
 @MainActor
 enum PickCheck {
     static func runIfAsked() {
@@ -43,7 +45,9 @@ enum PickCheck {
             w.orderFrontRegardless()
             dot = w
         }
-        spin(0.4)
+        // As select mode starts: the screen content ahead, the picture at the start.
+        picker.begin(freeze: false, accept: { true }, textFound: {})
+        spin(1.0)
         let settle = args.contains("--pick-settle")
         for p in points {
             var answered = false
@@ -57,6 +61,19 @@ enum PickCheck {
             if let pick = picker.current { print("  pick: \(line(pick))") } else { print("  pick: none") }
             for (n, level) in picker.levels.enumerated() { print("  \(n): \(line(level))") }
             print("  windows: " + windowsAt(p).joined(separator: " | "))
+        }
+        if args.contains("--pick-context"), let pick = picker.current {
+            // What a comment on the last pick would send about it (the window image left out).
+            var captured = false
+            Task { await picker.capture(around: pick.frame, newWindows: true); captured = true }
+            while !captured { spin(0.01) }
+            var entry: JSON?
+            if picker.context(of: pick.frame, { ctx in entry = ctx.promptEntry(index: 1, windowImage: nil, detailImage: nil) }) {
+                let start = ContinuousClock.now
+                while entry == nil, ContinuousClock.now - start < .seconds(3) { spin(0.01) }
+            }
+            let text = entry.flatMap { try? JSONEncoder().encode($0) }.flatMap { String(data: $0, encoding: .utf8) }
+            print("context: \(text ?? "none")")
         }
         if let file = value(after: "--pick-shot") {
             var shots: [FrozenScreen]?
