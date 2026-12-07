@@ -1,7 +1,8 @@
 // T3 Notch browser bridge. T3 Notch (the macOS app) runs a WebSocket server on this Mac;
 // the release app listens on 127.0.0.1:47823 and the dev build on 47824. The server only
 // accepts this extension's origin. It asks what is under a screen point in a page, and this
-// worker answers from the matching tab with page.js.
+// worker answers from the matching tab with page.js. A failed request gets a `reason`, so
+// the app can log why a pick had no page element.
 
 const PORTS = [47823, 47824];
 const sockets = new Map(); // port -> WebSocket
@@ -33,7 +34,9 @@ function connect(port) {
 
 function schedule(port) {
   const delay = retry.get(port) ?? 1000;
-  retry.set(port, Math.min(delay * 2, 30000));
+  // At most 5 s: after the app starts, a pick finds the browser soon. A refused connection
+  // to 127.0.0.1 costs next to nothing.
+  retry.set(port, Math.min(delay * 2, 5000));
   setTimeout(() => connect(port), delay);
 }
 
@@ -66,17 +69,27 @@ async function handle(ws, data) {
   let msg;
   try { msg = JSON.parse(data); } catch { return; }
   if (!msg.id) return;
-  let result = null;
+  let result = null, reason = null;
   try {
     if (msg.type === "hit") result = await hit(msg);
-    else if (msg.type === "sibling") result = await run(msg.tab, (h, d) => globalThis.__t3n?.sibling(h, d), [msg.handle, msg.dir]);
+    else if (msg.type === "sibling") result = await run(msg.tab, (h, d) => globalThis.__t3n?.sibling(h, d), [msg.handle, msg.dir]) ?? fail("no visible sibling");
     else if (msg.type === "describe") result = await describe(msg);
+    else result = fail("unknown request");
   } catch (e) {
-    result = null;
+    result = fail(clean(e?.message));
   }
+  if (result?.fail !== undefined) { reason = result.fail; result = null; }
+  else if (!result) reason = "no answer";
   if (result && msg.type !== "describe") result.tab ??= msg.tab;
-  if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ id: msg.id, ok: !!result, result }));
+  if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ id: msg.id, ok: !!result, result, reason }));
 }
+
+const fail = (reason) => ({ fail: reason });
+
+// An error's message, short and with any address cut to its origin: the app logs it.
+const clean = (s) => String(s ?? "error").replace(/\b[a-z][a-z0-9+.-]*:\/\/[^\s"'<>)]*/gi, (u) => {
+  try { const x = new URL(u); return `${x.protocol}//${x.host}`; } catch { return "(address)"; }
+}).slice(0, 160);
 
 const sameURL = (a, b) => {
   try {
@@ -105,15 +118,51 @@ async function findTab(msg) {
 }
 
 async function hit(msg) {
+  if (!msg.url) return hitInFrames(msg);
   const found = await findTab(msg);
-  if (!found) return null;
+  if (!found) return fail("no active tab has the web area's address");
   const { tab, score } = found;
   // The point in CSS pixels: the web area is the viewport, so scale its points to the
   // page's width.
-  return run(tab.id, (px, py, areaWidth) => {
+  const r = await run(tab.id, (px, py, areaWidth) => {
     const s = innerWidth / areaWidth;
     return globalThis.__t3n?.hit(px * s, py * s);
-  }, [msg.x - msg.area.x, msg.y - msg.area.y, msg.area.w]).then((r) => (r ? { ...r, tab: tab.id, score } : null));
+  }, [msg.x - msg.area.x, msg.y - msg.area.y, msg.area.w]);
+  return r ? { ...r, tab: tab.id, score } : fail("nothing at the point");
+}
+
+// A hit without the web area: the app sends the screen frames around the point, and the
+// active tab whose viewport has the size of one of them answers (see page.js `hitIn`). Only
+// an active tab with the size of a frame can be under the point. When several have it, only
+// one whose title starts the title of the window under the pointer, or whose window has that
+// window's frame, may answer: else the answer is a failure, never a hit in another window.
+// `exact` tells the app that the title or the frame matched, so it can choose between two
+// browsers in the same way.
+async function hitInFrames(msg) {
+  if (!Array.isArray(msg.frames) || !(msg.scale > 0) || !msg.window) return fail("bad request");
+  const near = (w) => Math.abs(w.left - msg.window.x) + Math.abs(w.top - msg.window.y) +
+    Math.abs(w.width - msg.window.w) + Math.abs(w.height - msg.window.h);
+  const sized = (t) => msg.frames.some((f) => Math.abs(f.w - t.width) <= 2 && Math.abs(f.h - t.height) <= 2);
+  const titled = (t) => !!(msg.title && t.title && msg.title.startsWith(t.title));
+  const windows = await chrome.windows.getAll({ populate: true });
+  let candidates = windows.filter((w) => w.state !== "minimized")
+    .map((w) => ({ tab: w.tabs?.find((t) => t.active), score: near(w) }))
+    .filter((c) => c.tab && sized(c.tab))
+    .map((c) => ({ ...c, exact: titled(c.tab) || c.score <= 4 }));
+  if (candidates.length === 0) return fail("no active tab has the size of a frame at the point");
+  if (candidates.length > 1) {
+    const byTitle = candidates.filter((c) => titled(c.tab));
+    candidates = byTitle.length === 1 ? byTitle : (byTitle.length > 1 ? byTitle : candidates).filter((c) => c.score <= 4);
+    if (candidates.length !== 1) return fail("several windows have an active tab of this size");
+  }
+  const [{ tab, score, exact }] = candidates;
+  const r = await run(tab.id, (px, py, frames, scale) => globalThis.__t3n?.hitIn?.(px, py, frames, scale),
+    [msg.x, msg.y, msg.frames, msg.scale]);
+  if (!r) return fail("nothing at the point");
+  if (r.fail !== undefined) return r;
+  let host = null;
+  try { host = new URL(tab.url).host || null; } catch {}
+  return { ...r, tab: tab.id, score, exact, host };
 }
 
 // The element as page.js describes it, plus where it comes from in the code: the components
@@ -121,7 +170,7 @@ async function hit(msg) {
 async function describe(msg) {
   const mark = "t" + Math.random().toString(36).slice(2);
   const result = await run(msg.tab, (h, m) => globalThis.__t3n?.describe(h, m), [msg.handle, mark]);
-  if (!result) return null;
+  if (!result) return fail("the element is gone");
   try {
     const [{ result: code }] = await chrome.scripting.executeScript({
       target: { tabId: msg.tab }, world: "MAIN", func: sourceOf, args: [mark],
@@ -224,7 +273,7 @@ async function run(tabId, func, args) {
   const call = async () => (await chrome.scripting.executeScript({ target: { tabId }, func, args }))[0]?.result;
   let result = await call();
   if (result === undefined || result === null) {
-    const [{ result: present }] = await chrome.scripting.executeScript({ target: { tabId }, func: () => !!globalThis.__t3n });
+    const [{ result: present }] = await chrome.scripting.executeScript({ target: { tabId }, func: () => globalThis.__t3n?.version >= 2 });
     if (present) return result ?? null;
     await chrome.scripting.executeScript({ target: { tabId }, files: ["page.js"] });
     result = await call();

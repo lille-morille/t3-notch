@@ -911,13 +911,14 @@ final class ClipController {
         let app = inWindow ? NSRunningApplication(processIdentifier: p.pid)?.localizedName : nil
         let window = inWindow ? PickReader.windowTitle(p.windowID) : nil
         let web = inWindow ? p.webAreaElement.map(AXRef.init) : nil
+        let pageHost = inWindow ? p.pageHost : nil
         if quick {
             select?.onCapture(image, app, window, nil)
             return
         }
         let picture = SendableImage(image)
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let host = web.flatMap { ref -> String? in
+            let host = pageHost ?? web.flatMap { ref -> String? in
                 AXUIElementSetMessagingTimeout(ref.element, 0.2)
                 guard let raw = PickReader.urlValue(ref.element, kAXURLAttribute), let url = URL(string: raw),
                       let host = url.host else { return nil }
@@ -1344,6 +1345,10 @@ struct ProbeResult: @unchecked Sendable {
     var webArea: CGRect = .null
     /// The web area's element and the page URL, found while building the chain.
     var webAreaElement: AXUIElement?
+    /// Frames of ancestors above the 14 levels of `frames`, for the browser extension only.
+    var outerFrames: [CGRect] = []
+    /// The page's host, when the browser extension found the page without the web area.
+    var pageHost: String?
 
     /// The page element behind a frame index, if any.
     func dom(at i: Int) -> DOMNode? { dom.indices.contains(i) ? dom[i] : nil }
@@ -1374,6 +1379,12 @@ final class ElementProbe: @unchecked Sendable {
     /// Apps that did not answer in time, and until when they get no second try. Only touched on `queue`.
     private var slowUntil: [pid_t: Date] = [:]
     private let me = ProcessInfo.processInfo.processIdentifier
+    /// Whether each app is a Chromium browser. Only touched on `queue`.
+    private var chromium: [pid_t: Bool] = [:]
+    /// The last page-hit outcome logged, and when each one was logged. Only touched on `queue`.
+    private var lastPageNote: String?
+    private var pageNoteTimes: [String: Date] = [:]
+    private let log = Logger(subsystem: Bundle.main.bundleIdentifier ?? "dev.t3notch.app", category: "browser")
 
     func probe(at point: CGPoint, _ done: @escaping @MainActor (ProbeResult) -> Void) {
         lock.lock()
@@ -1507,6 +1518,7 @@ final class ElementProbe: @unchecked Sendable {
         var elements: [AXUIElement?] = []
         var info: [ElementInfo] = []
         var webArea: (AXUIElement, CGRect)?
+        var reachedTop = false
         for _ in 0..<14 {
             let role = Self.string(element, kAXRoleAttribute)
             if role == "AXWebArea", webArea == nil, let f = Self.frame(of: element) { webArea = (element, f) }
@@ -1520,11 +1532,25 @@ final class ElementProbe: @unchecked Sendable {
                                             name: Self.name(of: element)))
                 }
             }
-            if role == kAXWindowRole as String { break }
-            var parent: CFTypeRef?
-            guard AXUIElementCopyAttributeValue(element, kAXParentAttribute as CFString, &parent) == .success,
-                  let next = parent, CFGetTypeID(next) == AXUIElementGetTypeID() else { break }
-            element = next as! AXUIElement
+            if role == kAXWindowRole as String { reachedTop = true; break }
+            guard let next = Self.parent(of: element) else { reachedTop = true; break }
+            element = next
+        }
+        // A deep page element: go on up for the web area and the frames around the point,
+        // which the browser extension needs, without adding levels to the chain.
+        var outer: [CGRect] = []
+        if !reachedTop, webArea == nil {
+            for _ in 0..<40 {
+                let role = Self.string(element, kAXRoleAttribute)
+                if role == kAXWindowRole as String { break }
+                if let f = Self.frame(of: element) {
+                    if role == "AXWebArea" { webArea = (element, f); break }
+                    let r = f.intersection(window)
+                    if !r.isNull, r.width >= 16, r.height >= 12, !(outer.last ?? frames.last ?? .null).isSame(as: r) { outer.append(r) }
+                }
+                guard let next = Self.parent(of: element) else { break }
+                element = next
+            }
         }
         var labels = info.map(\.label)
         let preferred = Self.preferredIndex(info, frames: frames, window: window)
@@ -1533,6 +1559,7 @@ final class ElementProbe: @unchecked Sendable {
         }
         var result = ProbeResult(pid: pid, windowID: windowID, window: window, frames: frames, elements: elements,
                                  labels: labels, preferred: preferred)
+        result.outerFrames = outer
         if let (e, f) = webArea {
             result.webAreaElement = e
             result.webArea = f.intersection(window)
@@ -1542,13 +1569,109 @@ final class ElementProbe: @unchecked Sendable {
 
     /// Asks the browser extension for the page elements under `p`, when the chain is in a web
     /// page and a browser is connected. Falls back to the accessibility chain.
+    ///
+    /// First choice: the web area in the accessibility chain and its URL tell the extension
+    /// which tab to ask. A Chromium browser shows the web area only while its page
+    /// accessibility tree is on, and it can turn the tree off. Then, or when the URL did not
+    /// lead to a tab, the extension gets the frames around the point and finds the tab whose
+    /// viewport has the size of one of them (`BrowserBridge.hit(at:frames:window:title:scale:browser:)`).
     private func withPage(_ result: ProbeResult, at p: CGPoint) -> ProbeResult {
-        guard let area = result.webAreaElement, !result.webArea.isNull, result.webArea.contains(p),
-              BrowserBridge.shared.isConnected,
-              let url = PickReader.urlValue(area, kAXURLAttribute),
-              let page = BrowserBridge.shared.hit(at: p, area: result.webArea, window: result.window, url: url)
-        else { return result }
-        return result.merging(page)
+        let bridge = BrowserBridge.shared
+        var why: String
+        var host: String?
+        if let area = result.webAreaElement, !result.webArea.isNull {
+            // A point outside the web area is in the browser's own controls.
+            guard result.webArea.contains(p) else { return result }
+            if let url = PickReader.urlValue(area, kAXURLAttribute) {
+                host = URL(string: url).flatMap(\.host)
+                guard bridge.isConnected else { notePage("not connected", app: result.pid, host: host); return result }
+                switch bridge.hit(at: p, area: result.webArea, window: result.window, url: url) {
+                case .success(let page):
+                    notePage(nil, app: result.pid, host: host)
+                    return result.merging(page)
+                case .failure(let miss):
+                    why = "web area hit failed: \(miss.reason)"
+                    // A browser that did not answer in time gets no second request now: the
+                    // highlight must not lag.
+                    if miss.timedOut { notePage(why, app: result.pid, host: host); return result }
+                }
+            } else {
+                why = "the web area has no URL"
+            }
+        } else {
+            why = "no web area"
+        }
+        guard isChromium(result.pid) else { return result }
+        guard bridge.isConnected else { notePage("\(why); not connected", app: result.pid, host: host); return result }
+        var frames = result.frames
+        for f in result.outerFrames where !frames.contains(where: { $0.isSame(as: f) }) { frames.append(f) }
+        let title = Self.windowTitle(of: result.elements.lazy.compactMap { $0 }.first) ?? PickReader.windowTitle(result.windowID)
+        switch bridge.hit(at: p, frames: frames, window: result.window, title: title,
+                          scale: Self.backingScale(of: result.window), browser: result.pid) {
+        case .success(let hit):
+            var r = result
+            r.webArea = frames[hit.area]
+            r.webAreaElement = hit.area < r.elements.count ? r.elements[hit.area] : nil
+            r.pageHost = hit.host
+            notePage("\(why); found without it", app: result.pid, host: hit.host ?? host)
+            return r.merging(hit.chain)
+        case .failure(let miss):
+            notePage("\(why); without it: \(miss.reason)", app: result.pid, host: host)
+            return result
+        }
+    }
+
+    /// Logs why a pick in a browser has no page element, at a level the system log keeps, so
+    /// a failure can be found after the fact. Only a change of outcome is logged, and the same
+    /// outcome at most every 30 s. The log has the host only, no page content.
+    private func notePage(_ outcome: String?, app pid: pid_t, host: String?) {
+        let key = outcome ?? "ok"
+        guard key != lastPageNote else { return }
+        lastPageNote = key
+        if let last = pageNoteTimes[key], Date().timeIntervalSince(last) < 30 { return }
+        pageNoteTimes[key] = Date()
+        let name = NSRunningApplication(processIdentifier: pid)?.localizedName ?? "pid \(pid)"
+        if let outcome {
+            log.notice("page hit: \(outcome, privacy: .public) app=\(name, privacy: .public) host=\(host ?? "-", privacy: .public)")
+        } else {
+            log.notice("page hit: ok app=\(name, privacy: .public) host=\(host ?? "-", privacy: .public)")
+        }
+    }
+
+    /// Whether the app is a Chromium browser: its framework has a renderer helper. Electron
+    /// apps keep their helpers outside the framework, so they are not.
+    private func isChromium(_ pid: pid_t) -> Bool {
+        if let known = chromium[pid] { return known }
+        var found = false
+        if let bundle = NSRunningApplication(processIdentifier: pid)?.bundleURL {
+            let frameworks = bundle.appendingPathComponent("Contents/Frameworks")
+            let fm = FileManager.default
+            for name in (try? fm.contentsOfDirectory(atPath: frameworks.path)) ?? [] where name.hasSuffix(".framework") {
+                let helpers = frameworks.appendingPathComponent(name).appendingPathComponent("Helpers")
+                if ((try? fm.contentsOfDirectory(atPath: helpers.path)) ?? []).contains(where: { $0.hasSuffix("Helper (Renderer).app") }) {
+                    found = true
+                    break
+                }
+            }
+        }
+        chromium[pid] = found
+        return found
+    }
+
+    /// The pixels per point of the display that shows most of `window` (global points).
+    private static func backingScale(of window: CGRect) -> CGFloat {
+        var count: UInt32 = 0
+        guard CGGetActiveDisplayList(0, nil, &count) == .success, count > 0 else { return 2 }
+        var ids = [CGDirectDisplayID](repeating: 0, count: Int(count))
+        guard CGGetActiveDisplayList(count, &ids, &count) == .success else { return 2 }
+        var best: (scale: CGFloat, area: CGFloat)?
+        for id in ids.prefix(Int(count)) {
+            let r = CGDisplayBounds(id).intersection(window)
+            guard !r.isNull, let mode = CGDisplayCopyDisplayMode(id), mode.width > 0 else { continue }
+            let area = r.width * r.height
+            if best.map({ area > $0.area }) ?? true { best = (CGFloat(mode.pixelWidth) / CGFloat(mode.width), area) }
+        }
+        return best?.scale ?? 2
     }
 
     /// The previous (−1) or next (+1) sibling of a page element, with the rest of `base`'s
@@ -1666,6 +1789,22 @@ final class ElementProbe: @unchecked Sendable {
         guard AXValueGetValue(pos as! AXValue, .cgPoint, &origin),
               AXValueGetValue(size as! AXValue, .cgSize, &extent) else { return nil }
         return CGRect(origin: origin, size: extent)
+    }
+
+    /// The title of the window that holds `e`.
+    private static func windowTitle(of e: AXUIElement?) -> String? {
+        guard let e else { return nil }
+        var v: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(e, kAXWindowAttribute as CFString, &v) == .success,
+              let v, CFGetTypeID(v) == AXUIElementGetTypeID() else { return nil }
+        return string(v as! AXUIElement, kAXTitleAttribute).flatMap { $0.isEmpty ? nil : $0 }
+    }
+
+    private static func parent(of e: AXUIElement) -> AXUIElement? {
+        var v: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(e, kAXParentAttribute as CFString, &v) == .success,
+              let v, CFGetTypeID(v) == AXUIElementGetTypeID() else { return nil }
+        return (v as! AXUIElement)
     }
 
     private static func string(_ e: AXUIElement, _ attr: String) -> String? {

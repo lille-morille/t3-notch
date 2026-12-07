@@ -2,7 +2,9 @@
 // sibling, and describes an element the user picked. Elements are kept by handle number
 // only as weak references, so the page can drop them.
 (() => {
-  if (globalThis.__t3n) return;
+  // A page.js from before an update of the extension can still be here: replace it.
+  const VERSION = 2;
+  if (globalThis.__t3n?.version >= VERSION) return;
 
   const byHandle = new Map(); // handle -> WeakRef(element)
   const handles = new WeakMap(); // element -> handle
@@ -84,6 +86,29 @@
       el = inner;
     }
     return el ? chain(el) : null;
+  };
+
+  // The hit for a screen point when the browser shows no web area to T3 Notch (its page
+  // accessibility tree is off). `frames` are the screen frames (in points) around the point
+  // that the app found, `scale` the screen's points-to-pixels factor. The viewport is the
+  // frame with the viewport's size in points: innerWidth x devicePixelRatio / scale (that
+  // takes the page zoom into account). No guess about where the browser puts its toolbars,
+  // side bars and panels: when no frame has that size, or two different frames have it, or
+  // the point is outside it, the answer is a failure with the reason, never another element.
+  const hitIn = (px, py, frames, scale) => {
+    if (!(scale > 0) || !Array.isArray(frames)) return { fail: "bad request" };
+    if (visualViewport && Math.abs(visualViewport.scale - 1) > 0.01) return { fail: "the page is pinch-zoomed" };
+    const zoom = devicePixelRatio / scale;
+    const vw = innerWidth * zoom, vh = innerHeight * zoom;
+    const fits = frames.map((f, i) => ({ f, i })).filter(({ f }) => Math.abs(f.w - vw) <= 2 && Math.abs(f.h - vh) <= 2);
+    if (fits.length === 0) return { fail: `no frame has the viewport's size (${Math.round(vw)}x${Math.round(vh)} pt)` };
+    const { f, i } = fits[0];
+    if (fits.some(({ f: g }) => Math.abs(g.x - f.x) > 2 || Math.abs(g.y - f.y) > 2)) return { fail: "two frames have the viewport's size" };
+    const s = innerWidth / f.w; // CSS pixels per point
+    const x = (px - f.x) * s, y = (py - f.y) * s;
+    if (x < 0 || y < 0 || x >= innerWidth || y >= innerHeight) return { fail: "the point is outside the viewport" };
+    const r = hit(x, y);
+    return r ? { ...r, area: i } : { fail: "nothing at the point" };
   };
 
   const visible = (el) => {
@@ -204,5 +229,5 @@
     };
   };
 
-  globalThis.__t3n = { hit, sibling, describe };
+  globalThis.__t3n = { version: VERSION, hit, hitIn, sibling, describe };
 })();
