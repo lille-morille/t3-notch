@@ -8,6 +8,10 @@ enum LinkedCredentials {
     struct Entry: Codable, Equatable {
         var url: String
         var token: String
+        /// The scopes the overlay asked for when it paired, and those it got. Nil for a
+        /// pairing from before the overlay recorded them.
+        var asked: [String]?
+        var granted: [String]?
     }
 
     private static var file: URL {
@@ -74,7 +78,9 @@ enum ShellCache {
 ///    (`peerLinks.pairClient`). That needs a full-access link and `access:write` here.
 /// 2. The overlay tries the addresses the pairing names (`/.well-known/t3/environment` must
 ///    answer with this environment's id) and redeems the pairing at the first that does
-///    (`POST /oauth/token`), for a bearer token with only the orchestration scopes.
+///    (`POST /oauth/token`), for a bearer token with only the scopes in `scopes`. The linked
+///    environment grants those of them the pairing carries, and the pairing carries only
+///    scopes the local token holds (`PeerClientPairing.ts`, `EnvironmentAuth.ts`).
 /// 3. With that token it opens the environment's own `/ws`, as for the local server.
 ///
 /// The token is kept, so the next launch skips the pairing. A rejected token pairs again.
@@ -105,6 +111,10 @@ final class LinkedEnvironment {
     /// True while an attempt runs. Only one runs at a time: two would share `rpc`, and the
     /// one that finished last would replace the other's socket.
     @ObservationIgnored private var connecting = false
+
+    /// The scopes the overlay asks a linked environment for: the chats, and the files for the
+    /// `@` list (`projects.searchEntries`).
+    static let scopes = ["orchestration:read", "orchestration:operate", "filesystem:read"]
 
     /// Asks the local server for a pairing with this environment (`peerLinks.pairClient`).
     @ObservationIgnored var requestPairing: (String) async throws -> JSON = { _ in throw AppError.rpc("no local server") }
@@ -150,6 +160,12 @@ final class LinkedEnvironment {
         connecting = true
         defer { connecting = false }
         state = .connecting
+        // A pairing from before the overlay asked for a scope it asks for now: pair again once
+        // for it, while the local token holds it (else the pairing could not carry it).
+        if let saved = LinkedCredentials.get(id), !Set(Self.scopes).isSubset(of: saved.asked ?? []),
+           Set(Self.scopes).isSubset(of: Auth.grantedScopes) {
+            LinkedCredentials.set(id, nil)
+        }
         if let saved = LinkedCredentials.get(id), let base = URL(string: saved.url) {
             do {
                 try await rpc.connect(httpBase: base, token: saved.token)
@@ -182,8 +198,8 @@ final class LinkedEnvironment {
                 fail("no address of \(label) answers from this Mac" + (why.map { ": \($0)" } ?? ""))
                 return
             }
-            let token = try await redeem(credential, at: base)
-            LinkedCredentials.set(id, .init(url: base.absoluteString, token: token))
+            let (token, granted) = try await redeem(credential, at: base)
+            LinkedCredentials.set(id, .init(url: base.absoluteString, token: token, asked: Self.scopes, granted: granted))
             try await rpc.connect(httpBase: base, token: token)
             connected(base: base, token: token)
         } catch {
@@ -256,7 +272,8 @@ final class LinkedEnvironment {
     private struct ProbeError: Error { let reason: String; init(_ reason: String) { self.reason = reason } }
 
     /// Redeems a one-time pairing for a bearer token with only the scopes the overlay needs.
-    private func redeem(_ credential: String, at base: URL) async throws -> String {
+    /// Returns the token and the scopes it got.
+    private func redeem(_ credential: String, at base: URL) async throws -> (String, [String]?) {
         var request = URLRequest(url: base.appendingPathComponent("oauth/token"))
         request.httpMethod = "POST"
         request.timeoutInterval = 15
@@ -267,7 +284,7 @@ final class LinkedEnvironment {
             .init(name: "subject_token", value: credential),
             .init(name: "subject_token_type", value: "urn:t3:params:oauth:token-type:environment-bootstrap"),
             .init(name: "requested_token_type", value: "urn:ietf:params:oauth:token-type:access_token"),
-            .init(name: "scope", value: "orchestration:read orchestration:operate"),
+            .init(name: "scope", value: Self.scopes.joined(separator: " ")),
             .init(name: "client_label", value: "T3 Notch"),
             .init(name: "client_device_type", value: "desktop"),
             .init(name: "client_os", value: "macOS"),
@@ -276,10 +293,11 @@ final class LinkedEnvironment {
         request.httpBody = Data((form.percentEncodedQuery ?? "").replacingOccurrences(of: "+", with: "%2B").utf8)
         let (data, response) = try await URLSession.shared.data(for: request)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-        guard status == 200, let token = try? JSON.parse(data)["access_token"].string else {
+        let body = try? JSON.parse(data)
+        guard status == 200, let token = body?["access_token"].string else {
             throw AppError.auth("\(label) refused the pairing (\(status)): \(String(decoding: data.prefix(200), as: UTF8.self))")
         }
-        return token
+        return (token, body?["scope"].string?.split(separator: " ").map(String.init))
     }
 
     private static func describe(unsupported reason: String?) -> String {

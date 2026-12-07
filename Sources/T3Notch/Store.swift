@@ -536,7 +536,6 @@ final class Store {
             return try await rpc.call("peerLinks.pairClient", ["environmentId": .string(environmentId)])
         } catch let error as AppError where "\(error)".contains("missing required scope") && !reissuedForScopes {
             reissuedForScopes = true
-            Auth.clear()
             _ = try await Auth.issueToken()
             // Reconnects the local socket with the new token; linked environments start again.
             reconnectNow()

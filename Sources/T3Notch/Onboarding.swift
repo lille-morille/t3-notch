@@ -54,7 +54,7 @@ enum Onboarding {
         guard !Store.demo else { return false }
         // A saved step means a tour is under way: resume it even though a token exists.
         let defaults = UserDefaults.standard
-        if defaults.object(forKey: doneKey) == nil, defaults.object(forKey: stepKey) == nil, Auth.storedToken() != nil {
+        if defaults.object(forKey: doneKey) == nil, defaults.object(forKey: stepKey) == nil, Auth.hasToken {
             finish()
             return false
         }
