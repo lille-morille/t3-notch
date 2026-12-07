@@ -1252,27 +1252,13 @@ final class Store {
         let id = UUID().uuidString.lowercased()
         lastSendError = nil
         var sent = false
-        var command: [String: JSON] = [
-            "type": "message.dispatch",
-            "commandId": .string(id),
-            "threadId": .string(threadId),
-            "messageId": .string(id),
-            "text": .string(trimmed),
-            "attachments": [],
-            "dispatchMode": ["type": "queue_after_active"],
-            "createdBy": "user",
-            "creationSource": "web",
-        ]
-        if steer {
-            command["dispatchMode"] = ["type": "start_immediately"]
-            command["deliveryIntent"] = "steer"
-        }
+        var command = messageCommand(trimmed, steer: steer, threadId: threadId, id: id)
         do {
             if !clips.isEmpty {
                 let parts = try await messageParts(text, clips: clips, threadId: threadId, messageId: id, rpc: target.rpc)
                 command["text"] = .string(parts.text)
                 command["attachments"] = parts.attachments
-                if let context = parts.context { command["context"] = context }
+                command["context"] = Self.mergedContext(command["context"], parts.context)
             }
             _ = try await target.rpc.call("orchestration.dispatchCommand", .object(command))
             awaitingThreadId = key
@@ -1326,6 +1312,62 @@ final class Store {
         }
         return (Self.textWithChips(text, clips: clips, chips: chips), attachments,
                 records.isEmpty ? nil : ["version": .number(1), "records": .array(records)])
+    }
+
+    /// The `message.dispatch` command for a text, before any picture is uploaded: what T3's
+    /// composer sends. A chat or machine named in the text has its record in `context`.
+    func messageCommand(_ text: String, steer: Bool, threadId: String, id: String) -> [String: JSON] {
+        var command: [String: JSON] = [
+            "type": "message.dispatch",
+            "commandId": .string(id),
+            "threadId": .string(threadId),
+            "messageId": .string(id),
+            "text": .string(text),
+            "attachments": [],
+            "dispatchMode": ["type": "queue_after_active"],
+            "createdBy": "user",
+            "creationSource": "web",
+        ]
+        if steer {
+            command["dispatchMode"] = ["type": "start_immediately"]
+            command["deliveryIntent"] = "steer"
+        }
+        let records = contextRecords(in: text)
+        if !records.isEmpty { command["context"] = ["version": .number(1), "records": .array(records)] }
+        return command
+    }
+
+    /// The records T3 sends with each chat and machine reference in a text
+    /// (`threadContextRecord` and `environmentContextRecord` in T3). They are found from the
+    /// text alone, so a reference that came from T3's field has its record too. A reference
+    /// to a chat or machine this island does not know stays a plain link.
+    func contextRecords(in text: String) -> [JSON] {
+        var records: [JSON] = [], seen = Set<String>()
+        for token in ComposerSyntax.tokens(in: text, vocabulary: .init()) {
+            guard case .context(let kind, let contextId) = token.kind, seen.insert(contextId).inserted else { continue }
+            let label = ComposerSyntax.contextLabel(token.label, kind: kind)
+            switch kind {
+            case "thread":
+                guard let t = threads.values.first(where: {
+                    ComposerSyntax.contextId(kind: "thread", id: $0["id"].string ?? "") == contextId
+                }), let env = t["environmentId"].string, let threadId = t["id"].string else { continue }
+                records.append(["version": .number(1), "kind": "thread", "contextId": .string(contextId), "label": .string(label),
+                                "environmentId": .string(env), "threadId": .string(threadId), "title": .string(label)])
+            case "environment":
+                let envs = [environmentId].compactMap { $0 } + Array(linked.keys)
+                guard let env = envs.first(where: { ComposerSyntax.contextId(kind: "environment", id: $0) == contextId }) else { continue }
+                records.append(["version": .number(1), "kind": "environment", "contextId": .string(contextId),
+                                "label": .string(label), "environmentId": .string(env)])
+            default: continue
+            }
+        }
+        return records
+    }
+
+    /// One context from two: the records of the text's references, then those of its selections.
+    static func mergedContext(_ a: JSON?, _ b: JSON?) -> JSON? {
+        let records = (a?["records"].array ?? []) + (b?["records"].array ?? [])
+        return records.isEmpty ? nil : ["version": .number(1), "records": .array(records)]
     }
 
     /// Stores PNGs with T3 (`assets.persistChatAttachments`, base64 data URLs) and returns

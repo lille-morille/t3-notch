@@ -134,12 +134,15 @@ extension Store {
             let settings = try await rpc.call("server.getSettings", [:])
             let branch = await Self.worktreeBase(project, settings: settings, rpc: rpc)
             var message: [String: JSON] = ["messageId": .string(messageId), "text": .string(text), "attachments": []]
+            // A chat or machine named in the text has its record, as in `messageCommand`.
+            let records = contextRecords(in: text)
+            if !records.isEmpty { message["context"] = ["version": .number(1), "records": .array(records)] }
             if !clips.isEmpty {
                 // T3's composer stores the pictures for the new chat before it exists, too.
                 let parts = try await messageParts(text, clips: clips, threadId: threadId, messageId: messageId, rpc: rpc)
                 message["text"] = .string(parts.text)
                 message["attachments"] = parts.attachments
-                if let context = parts.context { message["context"] = context }
+                if let context = Self.mergedContext(message["context"], parts.context) { message["context"] = context }
             }
             let payload = try Self.launchPayload(
                 project: project, settings: settings, threadId: threadId, commandId: UUID().uuidString.lowercased(),
