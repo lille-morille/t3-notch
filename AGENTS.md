@@ -100,11 +100,15 @@ dev copy (`pkill -f "/T3 Notch Dev.app/Contents/MacOS/"`) and start the release
   `tokens(in:)`, which finds the references in a draft. Keep it equal to T3's code: the port was checked
   against T3's TypeScript on odd paths and ids, so check it again after a change.
 - `Sources/T3Notch/ComposerMenu.swift`: the mention list. `ComposerMenu` is its state (trigger, items,
-  highlight, `replace`), `ComposerCandidates` finds the items for the destination chat in T3's order
+  highlight, `replace`), `ComposerCandidates` finds the items for `store.destination` in T3's order
   (chats, machines, models, projects, files; skills; commands, and skills as `/skill:name` while T3's
   `showSkillsInSlashMenu` is on), and `ComposerMenuView` draws it with the chat list's rows, in fixed
   colours (the glass's adaptive text colour went dark in renders without the glass). `DraftField` shows each reference as a `ReferenceAttachment` chip while the draft keeps
-  T3's text; `Store.contextRecords` builds T3's context records from that text at send time.
+  T3's text; `Store.contextRecords` builds T3's context records from that text at send time, also for a
+  new chat's first message (`launchChat`). For a new chat (`new:<env>/<projectId>`) the list uses the
+  project's machine and folder and the provider of its default model (`Store.projectSetting` on the
+  settings in `server.getConfig`), as `launchChat` does; until those settings are here, the first ready
+  provider.
 - `Sources/T3Notch/T3ClientSettings.swift`: the settings of T3's own window
   (`~/.t3/userdata/client-settings.json`), read again when the file changes. The island follows
   `showSkillsInSlashMenu` (default on).
@@ -315,11 +319,12 @@ folder to start clean. Quit the copy after each check. The fake chat has two qui
 
 ## Checking the composer
 
-`T3Notch --composer-menu [at|skill|slash|mention]` (from `.build/release/`, in the checkout: the file
+`T3Notch --composer-menu [at|skill|slash|mention|newchat]` (from `.build/release/`, in the checkout: the file
 rows are its files) opens the island on a fake store with the message field focused and the mention list
 open on fake chats, projects, skills and commands. It never connects to T3 and sends nothing. `slash` also
 prints the list mid-message and with T3's skills option off; `mention` types older `@path` mentions and
-counts the chips. Add `--composer-pick` to take the highlighted item, `--composer-keys` to post a key
+counts the chips; `newchat` sends to a new chat in the fake project and prints its `$`, `/` and `@`
+rows. Add `--composer-pick` to take the highlighted item, `--composer-keys` to post a key
 sequence (↓, ⌃N, ↑, ⎋, Tab, ⌫, ⌘Z) and print the draft after each key, and `--composer-shot <png>` to
 save the island once the list is at rest, with `screencapture` (glass and all; without Screen Recording
 it saves the island's own drawing, which has no glass).

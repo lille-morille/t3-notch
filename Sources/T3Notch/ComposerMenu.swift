@@ -113,7 +113,7 @@ final class ComposerCandidates {
     init(store: Store) { self.store = store }
 
     /// Each environment's providers and own label, as `server.getConfig` gave them.
-    private var configs: [String: (providers: [JSON], label: String?, at: Date)] = [:]
+    private var configs: [String: (providers: [JSON], label: String?, settings: JSON, at: Date)] = [:]
     private var loadingConfig: Set<String> = []
     /// Workspace snapshots asked for already, by environment, instance and folder.
     private var refreshed: Set<String> = []
@@ -122,8 +122,8 @@ final class ComposerCandidates {
     private var localFiles: [String: (paths: [String], folders: Set<String>, at: Date)] = [:]
 
     /// A fake provider list, for the check (`--composer-menu`).
-    func demoConfig(environmentId: String, providers: [JSON], label: String) {
-        configs[environmentId] = (providers, label, .distantFuture)
+    func demoConfig(environmentId: String, providers: [JSON], label: String, settings: JSON = [:]) {
+        configs[environmentId] = (providers, label, settings, .distantFuture)
         onVocabulary?()
     }
     /// Called when a provider list arrives, so the field can name its skill chips.
@@ -131,21 +131,33 @@ final class ComposerCandidates {
 
     // MARK: The chat
 
+    /// Where the message goes: a chat, or a new chat in a project (`new:<env>/<projectId>`).
     private struct Chat {
         let key: String
         let environmentId: String
-        let threadId: String
-        let thread: JSON
         let cwd: String?
         let instance: String?
     }
 
     private func chat(_ key: String?) -> Chat? {
-        guard let key, let thread = store.threads[key], let env = thread["environmentId"].string,
-              let id = thread["id"].string else { return nil }
+        guard let key else { return nil }
+        if let project = store.newChatProject(key) { return newChat(key, project: project) }
+        guard let thread = store.threads[key], let env = thread["environmentId"].string else { return nil }
         let cwd = thread["worktreePath"].string ?? store.project(for: thread)?["workspaceRoot"].string
-        return Chat(key: key, environmentId: env, threadId: id, thread: thread, cwd: cwd,
+        return Chat(key: key, environmentId: env, cwd: cwd,
                     instance: thread["providerInstanceId"].string ?? thread["modelSelection"]["instanceId"].string)
+    }
+
+    /// A new chat works in its project's folder, with the provider of the project's default
+    /// model: what `launchChat` gives T3. Until the machine's settings are here, or when the
+    /// project has no default model, the first ready provider.
+    private func newChat(_ key: String, project: JSON) -> Chat? {
+        guard let env = project["environmentId"].string else { return nil }
+        let config = configs[env]
+        let model = config.map { Store.projectSetting("defaultModelSelection", project: project, settings: $0.settings) }
+        let instance = model?["instanceId"].string
+            ?? config?.providers.first(where: Self.ready)?["instanceId"].string
+        return Chat(key: key, environmentId: env, cwd: project["workspaceRoot"].string, instance: instance)
     }
 
     /// The names the field shows for this chat's chips.
@@ -171,7 +183,10 @@ final class ComposerCandidates {
     /// Loads the chat's providers ahead of the first `$`, so its chips show at once.
     func prepare(for key: String?) {
         guard let chat = chat(key) else { return }
-        loadConfig(chat.environmentId, then: { [weak self] in self?.refreshSnapshot(chat) })
+        loadConfig(chat.environmentId, then: { [weak self] in
+            guard let self, let chat = self.chat(chat.key) else { return }
+            self.refreshSnapshot(chat)
+        })
     }
 
     // MARK: Search
@@ -184,7 +199,7 @@ final class ComposerCandidates {
             menu.show(skillRows(chat, query: word.query), for: word)
             if configs[chat.environmentId] == nil {
                 loadConfig(chat.environmentId) { [weak self] in
-                    guard let self else { return }
+                    guard let self, let chat = self.chat(chat.key) else { return }
                     menu.show(self.skillRows(chat, query: word.query), for: word)
                 }
             }
@@ -192,7 +207,7 @@ final class ComposerCandidates {
             menu.show(commandRows(chat, word: word), for: word)
             if configs[chat.environmentId] == nil {
                 loadConfig(chat.environmentId) { [weak self] in
-                    guard let self else { return }
+                    guard let self, let chat = self.chat(chat.key) else { return }
                     menu.show(self.commandRows(chat, word: word), for: word)
                 }
             }
@@ -465,7 +480,7 @@ final class ComposerCandidates {
             guard let self else { return }
             self.loadingConfig.remove(env)
             guard let config else { return }
-            self.configs[env] = (config["providers"].array ?? [], config["environment"]["label"].string, Date())
+            self.configs[env] = (config["providers"].array ?? [], config["environment"]["label"].string, config["settings"], Date())
             self.onVocabulary?()
             done?()
         }
@@ -480,7 +495,7 @@ final class ComposerCandidates {
         Task { [weak self] in
             guard let result = try? await rpc.call("server.refreshProviders", ["instanceId": .string(instance), "cwd": .string(cwd)]),
                   let providers = result["providers"].array, let self, let old = self.configs[chat.environmentId] else { return }
-            self.configs[chat.environmentId] = (providers, old.label, old.at)
+            self.configs[chat.environmentId] = (providers, old.label, old.settings, old.at)
             self.onVocabulary?()
         }
     }

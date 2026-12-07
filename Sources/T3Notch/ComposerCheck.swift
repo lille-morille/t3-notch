@@ -2,7 +2,7 @@ import AppKit
 
 /// Checks for the composer's references. Neither connects to T3 or sends anything.
 ///
-/// `T3Notch --composer-menu [at|skill|slash|mention] [--composer-pick] [--composer-shot <png>]` opens the
+/// `T3Notch --composer-menu [at|skill|slash|mention|newchat] [--composer-pick] [--composer-shot <png>]` opens the
 /// island on fake chats, types a trigger into the message field, and prints the rows the list
 /// shows. The rows come from the real matching code: chats and projects from the fake store,
 /// skills, commands and models from a fake provider list, files from git in this checkout.
@@ -14,12 +14,14 @@ import AppKit
 /// changed for a moment, so no row is mid-animation), from the screen with `screencapture`,
 /// glass and all. Without Screen Recording it saves the island as it draws itself, without
 /// the glass. `slash` also prints the rows mid-message and with T3's skills option off.
+/// `newchat` sends the message to a new chat in the fake project (`new:<env>/<projectId>`)
+/// and prints the `$`, `/` and `@` rows there: the project's folder and default provider.
 ///
 /// `T3Notch --composer-payload` prints, and quits: the message command for a draft with one
 /// reference of each kind, and the formats for some hard cases (to compare with T3's code).
 @MainActor
 final class ComposerCheck {
-    enum Kind: String { case at, skill, slash, mention }
+    enum Kind: String { case at, skill, slash, mention, newchat }
 
     nonisolated(unsafe) static var kind: Kind?
     static let pick = CommandLine.arguments.contains("--composer-pick")
@@ -101,7 +103,10 @@ final class ComposerCheck {
 
     func run() {
         Self.fill(store)
-        panel.composerCandidates.demoConfig(environmentId: "demo", providers: Self.providers, label: "This Mac")
+        // The project's default model is Claude's, so a new chat there has Claude's skills.
+        panel.composerCandidates.demoConfig(environmentId: "demo", providers: Self.providers, label: "This Mac",
+                                            settings: ["defaultModelSelection": ["instanceId": "claudeAgent", "model": "claude-opus-5-5"]])
+        if kind == .newchat { store.focusedThreadId = Store.newChatKey(project: Store.key("demo", "p-check")) }
         store.onDemoSend = { text, steer, clips in Self.log("sent (demo, nothing left the app): \(text) steer=\(steer) clips=\(clips)") }
         DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
             self?.panel.expand()
@@ -122,6 +127,7 @@ final class ComposerCheck {
         case .skill: "Use $"
         case .slash: "/"
         case .mention: #"Read @AGENTS.md and @"docs/My File.md" "#
+        case .newchat: "Use $"
         }
         field.insertText(text, replacementRange: field.selectedRange())
         Self.log("typed \(text)")
@@ -160,6 +166,7 @@ final class ComposerCheck {
         printRows(menu)
         if let shot = Self.shot { save(to: shot) }
         if kind == .slash, !Self.keys, !Self.pick { slashVariants(); return }
+        if kind == .newchat { newChatVariants(); return }
         if Self.keys { pressKeys(); return }
         guard Self.pick else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
@@ -242,6 +249,23 @@ final class ComposerCheck {
                 field.insertText("Use /", replacementRange: NSRange(location: 0, length: (field.string as NSString).length))
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { Self.log("list open: \(menu.isOpen), \(menu.items.count) rows") }
             }
+        }
+    }
+
+    /// In the new chat: `/` (commands and skills of the project's provider), then `@` (files of
+    /// the project's folder, and the chats).
+    private func newChatVariants() {
+        let menu = panel.ui.composer
+        guard let field = panel.panel.firstResponder as? NSTextView else { return }
+        Self.log("destination: \(store.destination ?? "none"), title: \(store.destinationTitle ?? "none")")
+        field.insertText("/", replacementRange: NSRange(location: 0, length: (field.string as NSString).length))
+        Self.log("typed / in the new chat")
+        atRest { [weak self] in
+            guard let self else { return }
+            self.printRows(menu)
+            field.insertText("Look at @sto", replacementRange: NSRange(location: 0, length: (field.string as NSString).length))
+            Self.log("typed Look at @sto in the new chat")
+            self.atRest { self.printRows(menu) }
         }
     }
 

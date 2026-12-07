@@ -48,7 +48,8 @@ The keys being pressed show in the bottom-right corner. [Watch the full-quality 
   filters as you type. ↓ ↑ (or ⌃J ⌃K, ⌃N ⌃P) move, ⏎ or Tab takes the item, ⎋ closes only the list. The item
   becomes a chip that ⌫ deletes as one unit. The message carries T3's own text for each reference, and a chat
   or a machine also goes as T3's context record, so the agent sees what T3 would send. The list shows the
-  destination chat's own files, skills and commands, and changes when you pick another chat. Chips stay in
+  destination chat's own files, skills and commands, and changes when you pick another chat. For a new chat
+  in a project, it shows that project's files and the skills and commands of its default model's provider. Chips stay in
   the saved draft and in the draft shared with T3. An older `@path` mention shows as a file chip, as in T3.
 - **Nothing is lost.** Each chat keeps its own draft and selections, also after a restart. A click outside the
   island or a switch to another app closes it and keeps the draft; the pin in the header keeps it open. A

@@ -130,7 +130,7 @@ final class PanelController {
         self.composerCandidates = ComposerCandidates(store: store)
         ui.composer.onQuery = { [weak self] word in
             guard let self else { return }
-            self.composerCandidates.search(word, menu: self.ui.composer, key: self.store.targetThreadId)
+            self.composerCandidates.search(word, menu: self.ui.composer, key: self.store.destination)
         }
         composerCandidates.onVocabulary = { [weak self] in self?.refreshComposerVocabulary() }
         ui.onClose = { [weak self] in self?.hide() }
@@ -1446,12 +1446,12 @@ final class PanelController {
     /// names follow that chat.
     private func composerTargetChanged() {
         ui.composer.close()
-        composerCandidates.prepare(for: store.targetThreadId)
+        composerCandidates.prepare(for: store.destination)
         refreshComposerVocabulary()
     }
 
     private func refreshComposerVocabulary() {
-        let vocabulary = composerCandidates.vocabulary(for: store.targetThreadId)
+        let vocabulary = composerCandidates.vocabulary(for: store.destination)
         if ui.composer.vocabulary != vocabulary { ui.composer.vocabulary = vocabulary }
     }
 
