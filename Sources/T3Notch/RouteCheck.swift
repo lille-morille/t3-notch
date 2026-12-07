@@ -25,6 +25,11 @@ import AppKit
 /// ```
 /// A case may carry its own `"chats"` (they replace the file's) and `"tags"`. `--route-out <file.json>`
 /// writes one record per case run (`RouteRecord`), for `scripts/route-eval`.
+///
+/// The projects of the chats (and the file's `"projects": ["Home"]`) that the rules name are new chats
+/// the model may choose, as the app offers them (`Store.routeNewChats`), keyed `new:<project>`; a case
+/// expects one by that key.
+///
 /// Image paths are relative to the file. The case's last opened chat counts as opened a minute ago. Each case runs as the app runs it: one call without the
 /// comment, and a second with it when the first was not sure and there is a comment.
 enum RouteCheck {
@@ -90,7 +95,7 @@ enum RouteCheck {
         var signals: RouteCaseSignals?
     }
 
-    struct File: Decodable { var rules: String?; var chats: [Chat]?; var cases: [Case] }
+    struct File: Decodable { var rules: String?; var chats: [Chat]?; var cases: [Case]; var projects: [String]? }
 
     struct Options: Sendable {
         var repeats = 1
@@ -156,6 +161,12 @@ enum RouteCheck {
         }
         let chats = routeChats(specChats)
         var records: [RouteRecord] = []
+        // New chats, as the app offers them: the projects of the chats and the file's that the rules name.
+        func newChats(_ list: [Chat]) -> [RouteChat] {
+            var titles: [String] = []
+            for t in list.compactMap(\.project) + (spec.projects ?? []) where !titles.contains(t) { titles.append(t) }
+            return Store.routeNewChats(titles.map { ("new:" + $0, $0) }, rules: client.rules)
+        }
         print("model \(client.model) at \(client.endpoint), \(chats.count) chats, threshold \(Routing.threshold)"
               + (detail.map { ", detail \($0)" } ?? "")
               + ", picture \(Int(o.side)) px q\(o.quality)" + (o.cold ? ", cold" : "") + (o.warm ? ", warm-up" : "")
@@ -201,7 +212,7 @@ enum RouteCheck {
                     guard chat.key == c.lastOpened else { return chat }
                     chat.openedAt = max(chat.openedAt ?? .distantPast, now.addingTimeInterval(-60))
                     return chat
-                }
+                } + newChats(c.chats ?? specChats)
                 let started = ContinuousClock.now
                 var rec = RouteRecord(name: c.name, tags: c.tags ?? [], expect: c.expect, lastOpened: c.lastOpened,
                                       chats: chats.count)

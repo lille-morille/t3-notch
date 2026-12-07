@@ -532,8 +532,7 @@
       "expect": "new:Acme",
       "tags": [
         "move",
-        "new-chat",
-        "expect-fail"
+        "new-chat"
       ],
       "chats": [
         {
@@ -605,8 +604,7 @@
       "expect": "new:Home",
       "tags": [
         "move",
-        "new-chat",
-        "expect-fail"
+        "new-chat"
       ],
       "chats": [
         {

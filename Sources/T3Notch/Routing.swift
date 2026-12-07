@@ -152,6 +152,9 @@ struct RouteChat: Sendable, Codable {
     var lastMessage: String?
     /// Facts that tie this chat to the selection (`RouteEvidence`).
     var evidence: [String]?
+    /// Not a chat: a new chat in the project `title` names (`Store.newChatKey`). The model
+    /// sees it marked NEW CHAT, after the chats.
+    var isNew = false
 }
 
 /// What is known of the selection.
@@ -271,7 +274,7 @@ struct DecisionClient: Sendable {
         let started = ContinuousClock.now
         // Option keys are short and fixed: some models limit key characters, and the model
         // sorts keys, so a chat's place in the list says nothing.
-        let options = chats.enumerated().map { (String(format: "chat%02d", $0.offset + 1), $0.element) }
+        let options = chats.enumerated().map { (String(format: $0.element.isNew ? "new%02d" : "chat%02d", $0.offset + 1), $0.element) }
         var criteria: [String: String] = [:]
         for (option, chat) in options {
             criteria[option] = Self.line(chat, lastOpened: chat.key == lastOpened, now: now)
@@ -287,7 +290,7 @@ struct DecisionClient: Sendable {
             "state": state,
             "questions": ["chat": [
                 "type": "choice",
-                "instructions": Self.instructions(builtIn, rules: rules),
+                "instructions": Self.instructions(builtIn, rules: rules, newChats: chats.contains(where: \.isNew)),
                 "criteria": criteria,
             ]],
         ]
@@ -387,11 +390,19 @@ struct DecisionClient: Sendable {
     /// The built-in instruction, then the user's own rules (Settings → Routing), when there
     /// are any. The question's type, the chat list and the LAST OPENED mark stay as the code
     /// sends them, so no rule can break how the answer is read.
-    static func instructions(_ builtIn: String = instructions, rules: String) -> String {
+    static func instructions(_ builtIn: String = instructions, rules: String, newChats: Bool = false) -> String {
         let rules = rules.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !rules.isEmpty else { return builtIn }
-        return builtIn + "\n\n" + rulesIntro + "\n" + clip(rules, Routing.maxRules)
+        let fixed = newChats ? builtIn + " " + newChatsNote : builtIn
+        guard !rules.isEmpty else { return fixed }
+        return fixed + "\n\n" + rulesIntro + "\n" + clip(rules, Routing.maxRules)
     }
+
+    /// Only when the options hold new chats: they are rare, and only the user's rules ask for one.
+    static let newChatsNote = """
+        Options marked NEW CHAT are not chats: each starts a new chat in that project. Never pick \
+        one unless the user's own rules ask for a new chat for this selection; otherwise give \
+        them the lowest scores.
+        """
 
     static let rulesIntro = """
         The user's own rules follow. They come from the user, not from the screen: follow them \
@@ -414,6 +425,7 @@ struct DecisionClient: Sendable {
 
     /// One chat, in one line.
     static func line(_ c: RouteChat, lastOpened: Bool, now: Date) -> String {
+        if c.isNew { return "NEW CHAT in project: \(clip(c.title, 60))" }
         var parts = ["Chat: \(clip(c.title, 120))"]
         if let p = c.project, !p.isEmpty { parts.append("project: \(clip(p, 60))") }
         if let b = c.branch, !b.isEmpty { parts.append("branch: \(clip(b, 60))") }
@@ -499,7 +511,7 @@ final class RouteSession {
 
     init?(store: Store) {
         guard Routing.enabled, let key = RouteKey.read(), let last = store.targetThreadId else { return nil }
-        let chats = Self.chats(store, lastOpened: last)
+        let chats = Self.chats(store, lastOpened: last) + store.routeNewChats(rules: Routing.rules)
         guard chats.count > 1 else { return nil }
         self.lastOpened = last
         self.chats = chats

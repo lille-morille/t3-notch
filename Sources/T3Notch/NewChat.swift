@@ -86,6 +86,32 @@ extension Store {
         }.map(Self.newChatRow)
     }
 
+    // MARK: - Routing
+
+    /// At most this many projects go to the decision model as new chats.
+    nonisolated static let maxRouteNewChats = 8
+
+    /// The new chats routing may choose, after the chats: none without the user's own rules,
+    /// so routing without rules asks what it always asked.
+    func routeNewChats(rules: String) -> [RouteChat] {
+        guard !rules.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return [] }
+        return Self.routeNewChats(newChatProjects.compactMap { p in
+            guard let key = p["key"].string, let title = p["title"].string else { return nil }
+            return (Self.newChatKey(project: key), title)
+        }, rules: rules)
+    }
+
+    /// The projects (new-chat key and name, most recent first) as new chats for routing: the ones
+    /// the rules name as a whole word, at most `maxRouteNewChats`. Rules that ask for a new chat
+    /// say in which project. Other projects stay out: a chat's own project as a new chat takes
+    /// scores from that chat.
+    nonisolated static func routeNewChats(_ projects: [(key: String, title: String)], rules: String) -> [RouteChat] {
+        projects.filter { p in
+            !p.title.isEmpty && rules.range(of: "\\b\(NSRegularExpression.escapedPattern(for: p.title))\\b",
+                                            options: [.regularExpression, .caseInsensitive]) != nil
+        }.prefix(maxRouteNewChats).map { RouteChat(key: $0.key, title: $0.title, isNew: true) }
+    }
+
     // MARK: - Starting the chat
 
     /// Makes the new chat in `key`'s project, with this message as its first one. Pictures

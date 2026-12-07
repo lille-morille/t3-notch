@@ -234,6 +234,45 @@ SHOTS["meetingwork"] = svg(560, 110, bubble("Dana Reyes", ["Hi! Could you set up
 SHOTS["dinnerfriend"] = svg(520, 110, bubble("Ola", ["Can you book us a table for six on Friday?",
                                                      "Somewhere near the station, around 19:00."]), "#f5f5f7")
 
+# S. A personal page with no chat to fit: booking a passport renewal.
+slots = "".join(rect(40 + (i % 4) * 130, 150 + (i // 4) * 50, 118, 38, "#e8f0fe" if i != 5 else "#1a56db", 8) +
+                text(99 + (i % 4) * 130, 174 + (i // 4) * 50, t, 14, "#1a56db" if i != 5 else "#fff", anchor="middle")
+                for i, t in enumerate(["Mon 09:00", "Mon 10:30", "Tue 08:15", "Tue 14:00", "Wed 11:45", "Thu 09:30",
+                                       "Thu 16:00", "Fri 10:00"]))
+passport = (text(40, 50, "Renew your passport", 26, weight="bold") +
+            text(40, 82, "Your passport expires on 14 March 2027.", 15, "#444") +
+            text(40, 128, "Choose an appointment at the passport office", 15, weight="bold") + slots +
+            rect(40, 270, 200, 44, "#1a56db", 10) + text(140, 298, "Book appointment", 15, "#fff", "bold", anchor="middle"))
+SHOTS["passport"] = svg(620, 420, browser(620, 420, "passport.gov.example/renew/appointment", "Passport renewal", passport))
+
+# T. A personal page: a gym class booking.
+gym = (text(40, 50, "Spin class · Saturday", 24, weight="bold") +
+       text(40, 80, "Studio 2 · 45 min · 3 places left", 15, "#555") +
+       "".join(rect(40, 110 + i * 56, 540, 46, "#f4f4f5", 10) + text(60, 139 + i * 56, t, 15) +
+               text(560, 139 + i * 56, b, 14, "#16a34a", "bold", anchor="end")
+               for i, (t, b) in enumerate([("08:00  Spin with Lea", "Book"), ("09:30  Yoga flow", "Full"),
+                                           ("11:00  Strength basics", "Book")])))
+SHOTS["gym"] = svg(620, 330, browser(620, 330, "fitpass.example/classes", "Classes · FitPass", gym))
+
+# U. A work mail that fits no chat: a contract review at the company.
+mail = (rect(0, 0, 760, 50, "#0f6cbd") + text(20, 32, "Outlook · Acme", 16, "#fff", "bold") +
+        text(30, 92, "Re: Q3 vendor contract renewal", 20, weight="bold") +
+        text(30, 120, "From: Procurement team <procurement@acme.example>", 13, "#555") +
+        text(30, 160, "Hi all, legal flagged clause 7 (termination notice) in the renewal.", 14) +
+        text(30, 184, "Please review the redlines and send comments by Friday.", 14) +
+        text(30, 224, "Attachment: Vendor_Agreement_Q3_redline.docx", 13, "#0f6cbd"))
+SHOTS["vendormail"] = svg(760, 260, mail, "#fafafa")
+
+# V. A work chat that fits no chat: planning an office move.
+teams = (rect(0, 0, 760, 46, "#464775") + text(20, 29, "Microsoft Teams · Facilities", 15, "#fff", "bold") +
+         "".join(text(30, 86 + i * 46, who, 13, "#464775", "bold") + text(30, 104 + i * 46, msg, 14)
+                 for i, (who, msg) in enumerate([
+                     ("Marta (Facilities, Acme)", "The office move to floor 3 is on 12 January."),
+                     ("Marta (Facilities, Acme)", "Can each team send its desk plan and a list of monitors?"),
+                     ("Jonas", "We need two extra standing desks for our team."),
+                 ])))
+SHOTS["officemove"] = svg(760, 250, teams, "#f5f5f5")
+
 for name, content in SHOTS.items():
     os.makedirs(OUT, exist_ok=True)
     src = os.path.join(OUT, name + ".svg")
