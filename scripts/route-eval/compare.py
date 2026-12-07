@@ -2,7 +2,7 @@
 """Compares eval variants: one row per results file, by the tune and the held-out half.
 
     python3 -I scripts/route-eval/compare.py CASES.json RESULTS.json... [--rule t3window,port,file,lastPick]
-        [--threshold 0.6] [--suggest]
+        [--threshold 0.6] [--suggest [--limits 0.2,0.25,0.3]]
 
 A results file's variant is the part of its name after the time (`20261207T111455Z-v-app.json` is
 `v-app`). `--rule` puts a hard match before the model: when a listed signal names exactly one chat,
@@ -88,6 +88,7 @@ def main():
     ap.add_argument("--rule", default="")
     ap.add_argument("--threshold", type=float, default=0.6)
     ap.add_argument("--suggest", action="store_true")
+    ap.add_argument("--limits", default="0.3,0.35,0.4,0.45,0.5,0.55", help="suggestion limits for --suggest")
     args = ap.parse_args()
     cases = {c["name"]: c for c in json.load(open(args.cases))["cases"]}
     rule = [x for x in args.rule.split(",") if x]
@@ -139,11 +140,12 @@ def main():
         summary.append((label, rows))
 
     if args.suggest:
+        limits = [float(x) for x in args.limits.split(",")]
         print("\nSuggestion: the top chat is not the last opened one and its p is in [limit, move limit)")
-        print(f"  {'variant':<16}" + "".join(f"{l:>12.2f}" for l in (0.3, 0.35, 0.4, 0.45, 0.5, 0.55)) + "   lowest >= 80%")
+        print(f"  {'variant':<16}" + "".join(f"{l:>12.2f}" for l in limits) + "   lowest >= 80%")
         for label, rows in summary:
             cells, lowest = [], None
-            for lim in (0.3, 0.35, 0.4, 0.45, 0.5, 0.55):
+            for lim in limits:
                 shown = [(n, a) for n, (o, a) in rows.items() if a and a[0] != cases[n]["lastOpened"]
                          and lim <= a[1] < args.threshold]
                 good = sum(1 for n, a in shown if a[0] == cases[n]["expect"])

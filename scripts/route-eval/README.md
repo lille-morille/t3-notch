@@ -36,11 +36,12 @@ Then compare them, by the tune half and the held-out half:
 ```sh
 python3 -I scripts/route-eval/compare.py ~/.local/share/t3-notch/route-eval/cases.json \
   ~/.local/share/t3-notch/route-eval/results/*-a.json ~/.local/share/t3-notch/route-eval/results/*-b.json \
-  [--rule t3window,port] [--suggest]
+  [--rule t3window,port] [--suggest [--limits 0.2,0.25,0.3]]
 ```
 
 `--rule` puts a hard match before the model (a signal that names exactly one chat answers at once);
-`--suggest` prints how often a suggestion chip would point at the right chat, per limit.
+`--suggest` prints how often a suggestion chip would point at the right chat, per limit (`--limits`
+sets them).
 `python3 -I scripts/route-eval/signals.py` prints how often each signal is present and right.
 
 ## Where the files are
