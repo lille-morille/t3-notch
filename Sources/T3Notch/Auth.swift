@@ -32,7 +32,8 @@ enum Auth {
     /// A token is saved, whatever its scopes: the app was used here before.
     static var hasToken: Bool { savedToken() != nil }
 
-    private static func savedToken() -> String? {
+    /// The saved token whatever its scopes, or nil.
+    static func savedToken() -> String? {
         guard let s = try? String(contentsOf: tokenFile, encoding: .utf8) else { return nil }
         let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
         return t.isEmpty ? nil : t

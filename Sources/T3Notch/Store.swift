@@ -405,7 +405,14 @@ final class Store {
         Task {
             do {
                 var token = Auth.storedToken()
-                if token == nil { token = try await Auth.issueToken() }
+                if token == nil {
+                    do { token = try await Auth.issueToken() } catch {
+                        // No CLI to mint a token with a new scope (T3's desktop app is gone,
+                        // as on a server running `t3 serve`): keep the old token, without it.
+                        guard let old = Auth.savedToken() else { throw error }
+                        token = old
+                    }
+                }
                 do {
                     try await rpc.connect(httpBase: runtime.httpBase, token: token!)
                 } catch AppError.auth {
