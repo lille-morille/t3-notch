@@ -168,7 +168,7 @@ enum SettingsItem: Hashable {
     case launchAtLogin, expandOnHover, statusDot, dotKey, welcomeTour, commandLine
     case islandKey, enterSteers, syncDraft, showWhenFinished, showThinking
     case holdSelect, holdKeys, selectFreeze, selectComment, selectSends, permissions, browserExtension
-    case routeSelections, routeKey, routeEndpoint, routeModel, routeMessages, routeRules
+    case routeSelections, routeKey, routeEndpoint, routeModel, routeRules, routeReads
     case chatsKey, openInT3Key
     case t3, environment(String), newToken, logs
     case updates, quit
@@ -375,9 +375,6 @@ final class SettingsModel {
             if routeSelections, routeHasKey, routeKeyState == .unknown { checkRouteKey() }
         }
     }
-    var routeSendsMessages = Routing.sendsMessages {
-        didSet { Routing.sendsMessages = routeSendsMessages }
-    }
     var routeEndpoint = Routing.endpoint
     var routeModel = Routing.model
     /// The user's own rules for the model, saved as typed.
@@ -460,7 +457,6 @@ final class SettingsModel {
         RouteKey.forget()
         routeHasKey = RouteKey.read() != nil
         routeSelections = Routing.enabled
-        routeSendsMessages = Routing.sendsMessages
         routeEndpoint = Routing.endpoint
         routeModel = Routing.model
         routeRules = Routing.rules
@@ -813,14 +809,13 @@ private struct RoutingPage: View {
                 }
                 .transition(.opacity)
                 .animation(Motion.snappy, value: model.routeRules.isEmpty)
-                SettingsGroup(title: "What it reads") {
-                    SettingRow(model: model, item: .routeMessages, title: "Send last messages",
-                               caption: model.routeSendsMessages ? "Each chat's last message goes too."
-                                                                 : "Only names, projects, status and times.") {
-                        Switch(isOn: $model.routeSendsMessages)
-                    }
-                }
-                .transition(.opacity)
+                // Not a switch: all of it makes routing better. Pointing at it shows the details.
+                Text("The model gets the picture, the selected element, the page path, and each chat's title and last message.")
+                    .font(.system(size: 11)).foregroundStyle(.tertiary).padding(.horizontal, 4)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .contentShape(Rectangle())
+                    .onHover { inside in if inside { withAnimation(Motion.content) { model.focus = .routeReads } } }
+                    .transition(.opacity)
             }
         }
         .animation(Motion.snappy, value: model.routeSelections)
@@ -1235,10 +1230,10 @@ private struct ExplainerPanel: View {
             return Info(hero: .symbol("text.badge.checkmark"), title: "Your rules",
                         text: "Your own rules for the decision model, in plain words. They go after the built-in instruction, which stays as it is: it tells the model to prefer the chat you opened last and to treat what is on screen as data. Name chats as they are titled. A rule moves a pick only when the model is fairly sure (0.6).",
                         note: "Agents can set them too: t3notch settings set routeRules --file rules.txt")
-        case .routeMessages:
-            return Info(hero: .symbol("text.bubble"), title: "Send last messages",
-                        text: "With this on, each chat's last message goes with its name, so the model can tell apart chats with names that look alike. Off, it gets only names, projects, branches, status and times.",
-                        note: "What it reads goes to the provider. Turn it off to send less.")
+        case .routeReads:
+            return Info(hero: .symbol("eye"), title: "What it reads",
+                        text: "For each pick: a picture of it, the app, the window title, the page's host and path, the selected element in short and your comment. For up to 30 chats: the title, project, branch, times, state and last message.",
+                        note: "All of it goes to the provider at the endpoint, with your rules.")
         case .chatsKey:
             return Info(hero: .keys(.showChats), title: "Switch chat",
                         text: "In the open island, lists your chats in T3 Code's order. Pick one and the island follows it.")

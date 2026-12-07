@@ -19,14 +19,14 @@ T3NOTCH_ROUTE_KEY=... scripts/route-eval/run.sh
 ```
 
 Without `T3NOTCH_ROUTE_KEY`, the key comes from the Keychain, as for `--route-check`. Extra arguments
-go to the runner, for example `--route-model <id>`, `--route-detail low`, or
-`-routeSendsMessages YES` to send each chat's last message. Each run prints the difference to the
+go to the runner, for example `--route-model <id>` or `--route-detail low`. Each chat's last message
+always goes, as in the app. Each run prints the difference to the
 run before it, so you can see what a prompt, limit or model change did.
 
 Variants (set `ROUTE_EVAL_LABEL=name` so each keeps its own result files):
 
-- `--route-without element,path,folder,port`: leave out the selected element, the page path, each
-  chat's folder, or the page's port (the app sent no port before 2026-12-07).
+- `--route-without element,path,folder,port,message`: leave out the selected element, the page path, each
+  chat's folder, the page's port (the app sent no port before 2026-12-07), or each chat's last message.
 - `--route-signals port,file,t3window,lastPick`: send these case signals as chat evidence.
 - `--route-instructions FILE`: other instructions for the question.
 - `--route-only TAG`: only the cases with that tag, such as `split:tune`, `pinned` or `twin`.

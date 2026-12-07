@@ -20,7 +20,7 @@ enum SettingsCheck {
         .general: [.launchAtLogin, .expandOnHover, .statusDot, .dotKey, .welcomeTour, .commandLine],
         .island: [.islandKey, .showWhenFinished, .enterSteers, .syncDraft, .showThinking],
         .select: [.holdSelect, .holdKeys, .selectFreeze, .selectComment, .selectSends, .permissions, .browserExtension],
-        .routing: [.routeSelections, .routeKey, .routeEndpoint, .routeModel, .routeRules],
+        .routing: [.routeSelections, .routeKey, .routeEndpoint, .routeModel, .routeRules, .routeReads],
         .shortcuts: [.islandKey, .dotKey, .holdKeys, .chatsKey, .openInT3Key],
         .connection: [.t3, .environment(""), .newToken, .logs],
         .about: [.updates, .quit],
@@ -52,7 +52,7 @@ enum SettingsCheck {
                 let frame = window.frame
                 guard let base = render(window) else { failures.append("no picture"); continue }
                 let left = listWidth(window)
-                if sizeName != "large" || tab == .general { save(base, dir.appendingPathComponent("\(tab.rawValue)-\(sizeName).png")) }
+                save(base, dir.appendingPathComponent("\(tab.rawValue)-\(sizeName).png"))
                 for item in rows[tab] ?? [] {
                     model.focus = item
                     await settle()

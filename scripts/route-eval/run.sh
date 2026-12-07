@@ -1,7 +1,7 @@
 #!/bin/sh
 # Runs the routing eval once and scores it against the previous run.
 #
-#   scripts/route-eval/run.sh [--route-model id] [--route-detail low|high] [-routeSendsMessages YES]
+#   scripts/route-eval/run.sh [--route-model id] [--route-detail low|high] [--route-without message]
 #
 # ROUTE_EVAL_LABEL=name adds the name to the result files, so each variant keeps its own.
 # Reads the cases from $T3NOTCH_ROUTE_EVAL_DIR (default ~/.local/share/t3-notch/route-eval), made by

@@ -57,12 +57,6 @@ enum Routing {
     /// The longest rules text that goes to the model.
     static let maxRules = 2000
 
-    /// Each chat's last message goes to the provider too. Off by default: it is chat text.
-    static var sendsMessages: Bool {
-        get { UserDefaults.standard.bool(forKey: "routeSendsMessages") }
-        set { UserDefaults.standard.set(newValue, forKey: "routeSendsMessages") }
-    }
-
     /// What the last call said about the key, for the settings card.
     enum KeyState: String { case unknown, works, refused, failing }
 
@@ -148,7 +142,8 @@ struct RouteChat: Sendable, Codable {
     var openedAt: Date?
     var activityAt: Date?
     var status: String?
-    /// Only with `Routing.sendsMessages`.
+    /// The chat's last message. Always sent: with it the model tells apart chats with names that
+    /// look alike (79 to 102 right of 144 in the eval, scripts/route-eval/README.md).
     var lastMessage: String?
     /// Facts that tie this chat to the selection (`RouteEvidence`).
     var evidence: [String]?
@@ -660,7 +655,7 @@ final class RouteSession {
                 openedAt: t["opens"]["openedAt"].double.map { Date(timeIntervalSince1970: $0 / 1000) },
                 activityAt: Store.activityMs(t).map { Date(timeIntervalSince1970: $0 / 1000) },
                 status: row.status?.0 ?? (t["settledAt"].isNull ? nil : "settled"),
-                lastMessage: Routing.sendsMessages ? t["latestVisibleMessage"]["text"].string : nil)
+                lastMessage: t["latestVisibleMessage"]["text"].string)
         }
     }
 }

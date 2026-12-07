@@ -34,8 +34,10 @@ dev copy (`pkill -f "/T3 Notch Dev.app/Contents/MacOS/"`) and start the release
   explainer has a set width, so what the pointer is on never moves anything.
   `--settings-check <dir>` (`SettingsCheck.swift`) points at every row of every tab at three sizes,
   fails if the window or the list moves, saves pictures to `<dir>` and quits; `--settings-hold S`
-  keeps the window open S seconds after, for an Accessibility check from another process. The Routing tab holds routing's switch, key, endpoint, model and
-  "Send last messages" (`RoutingPage`).
+  keeps the window open S seconds after, for an Accessibility check from another process.
+  The Routing tab holds routing's switch, key, endpoint, model and rules, and a line on what the model
+  reads (`RoutingPage`). Routing has no switch for what only makes it better: each chat's last message
+  always goes (`--route-without message` leaves it out in an eval).
 - `Sources/T3Notch/Permissions.swift` and `PermissionGuide.swift`: Screen Recording and Accessibility. A
   request resets the app's own TCC entry first (a grant made under another signature shows on but never
   matches), then asks again; the guide card sits by System Settings until both are on. Check the card with

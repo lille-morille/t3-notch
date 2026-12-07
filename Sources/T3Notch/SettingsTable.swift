@@ -165,8 +165,6 @@ enum SettingsTable {
                         }
                         Routing.rules = v
                     }),
-        boolSpec("routeSendsMessages", .routing, .routeMessages, "Each chat's last message goes to the decision model too.", false,
-                 { Routing.sendsMessages }, { Routing.sendsMessages = $0 }),
         // Shortcuts in the island
         SettingSpec(key: "showChatsKey", kind: .shortcut, tab: .shortcuts, item: .chatsKey,
                     meaning: "The island's shortcut for the chat list.", defaultValue: KeyBinding.showChats.text,

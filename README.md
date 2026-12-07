@@ -258,8 +258,8 @@ the left, and on the right what the setting under the pointer does. Esc or ⌘W 
   the permissions and the browser extension.
 - **Routing**: **Route picks to their chat** (off by default). When it is on: the **API key** (paste it and
   press ⏎; it goes to the Keychain, and the line under it says if the provider takes it), the **Endpoint** and
-  the **Model** (⏎ saves, empty means the default), and **Send last messages** (off by default), which adds
-  each chat's last message.
+  the **Model** (⏎ saves, empty means the default), and your rules. A line under them says what the model
+  reads; it is not a switch.
 - **Shortcuts**: click a shortcut, then press new keys (⎋ cancels). The dot and Open in T3 can be unbound.
 - **Connection**: T3 Code, linked environments, a new token and the logs. **About**: updates and quit.
 
@@ -337,11 +337,11 @@ the right new chat, and the two new-chat cases in `cases.json` went to theirs to
   example `Card Title Ship weekly digest; components Card < EditView < Board; file /src/board/view.tsx`.
   No other page text and no file contents.
 - For up to 30 chats (always the last opened one): the title, the project, the branch, when you last opened
-  it, its last activity and its state.
+  it, its last activity, its state and its last message (at most 200 characters). The last message tells
+  apart chats with names that look alike: the eval went from 79 to 102 right of 144 cases with it.
 - For a chat with evidence: what ties it to the selection, for example "its messages named port 4366 of
   the selected page in the last 2 days" or "it got the last selection from this page". Never the
   messages themselves.
-- With **Send last messages** on, also each chat's last message (at most 200 characters).
 - Your rules, when you wrote any.
 - The names of the projects your rules name (at most 8), as places for a new chat.
 
