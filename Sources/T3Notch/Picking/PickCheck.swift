@@ -1,31 +1,88 @@
 import AppKit
 
-/// `--pick-check x,y [x,y ...]` runs the picker at each point (global points, top-left origin)
-/// as select mode's pointer would, prints the pick, every level and the windows there, and
-/// quits. It shows no overlay and takes no event, so it changes nothing on the screen. Run it
-/// from a shell that has Accessibility (it uses the shell's grants).
+/// `--pick-check x,y [x,y ...] [--pick-dot x,y] [--pick-shot <file>] [--pick-settle]` runs the picker at each
+/// point (global points, top-left origin) as select mode's pointer would, prints the pick,
+/// every level and the windows there, and quits. Run it from a shell that has Accessibility
+/// and Screen Recording (it uses the shell's grants).
+///
+/// As in select mode, a click-through overlay covers every screen for the run. It is faintly
+/// red, so a picture that shows red has the overlay in it. `--pick-dot x,y` also shows a small
+/// window of T3 Notch at that point, as the status dot is. `--pick-shot` saves the frozen
+/// picture of the main screen, as select mode takes it at the start. `--pick-settle` holds the
+/// pointer still for 0.8 s at each point and prints the pick after that.
 @MainActor
 enum PickCheck {
     static func runIfAsked() {
         let args = CommandLine.arguments
         guard let i = args.firstIndex(of: "--pick-check") else { return }
         let points = args[(i + 1)...].prefix { !$0.hasPrefix("--") }.compactMap(point)
+        _ = NSApplication.shared
+        NSApp.setActivationPolicy(.accessory)
+        // Answers Accessibility requests for its own windows, as the running app does.
+        NSApp.finishLaunching()
         let picker = ScreenPicker()
         picker.screens = ScreenSpace.screens
+        let overlays = NSScreen.screens.map { screen in
+            let w = NSPanel(contentRect: screen.frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+            w.level = .screenSaver
+            w.ignoresMouseEvents = true
+            w.backgroundColor = NSColor.red.withAlphaComponent(0.08)
+            w.isOpaque = false
+            w.orderFrontRegardless()
+            return w
+        }
+        picker.hide(overlays)
+        var dot: NSPanel?
+        if let d = value(after: "--pick-dot").flatMap(point) {
+            let h = NSScreen.screens.first?.frame.maxY ?? 0
+            let w = NSPanel(contentRect: NSRect(x: d.x - 20, y: h - d.y - 10, width: 40, height: 20),
+                            styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+            w.level = .statusBar
+            w.backgroundColor = .systemGreen
+            w.contentView = NSButton(title: "Dot", target: nil, action: nil)
+            w.orderFrontRegardless()
+            dot = w
+        }
+        spin(0.4)
+        let settle = args.contains("--pick-settle")
         for p in points {
             var answered = false
             let start = ContinuousClock.now
             picker.point(at: p, accept: { true }) { _ in answered = true }
-            while !answered, ContinuousClock.now - start < .seconds(3) {
-                RunLoop.main.run(until: Date().addingTimeInterval(0.002))
-            }
+            while !answered, ContinuousClock.now - start < .seconds(3) { spin(0.002) }
             let ms = Int(((ContinuousClock.now - start).seconds * 1000).rounded())
+            // A still pointer: the picker may ask again while an app builds its tree.
+            if settle { spin(0.8) }
             print("@ \(Int(p.x)),\(Int(p.y))  \(answered ? "\(ms) ms" : "no answer in 3 s")")
             if let pick = picker.current { print("  pick: \(line(pick))") } else { print("  pick: none") }
             for (n, level) in picker.levels.enumerated() { print("  \(n): \(line(level))") }
             print("  windows: " + windowsAt(p).joined(separator: " | "))
         }
+        if let file = value(after: "--pick-shot") {
+            var shots: [FrozenScreen]?
+            Task { shots = await ScreenCapture.screens(nil, island: true) }
+            while shots == nil { spin(0.01) }
+            if let image = shots?.first?.image, let data = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]) {
+                try? data.write(to: URL(fileURLWithPath: file))
+                print("shot: \(file)")
+            } else {
+                print("shot: none (Screen Recording?)")
+            }
+        }
+        picker.end()
+        spin(0.4) // the switches this run turned on go off again
+        picker.forget(overlays)
+        overlays.forEach { $0.orderOut(nil) }
+        dot?.orderOut(nil)
         exit(0)
+    }
+
+    private static func spin(_ s: Double) { RunLoop.main.run(until: Date().addingTimeInterval(s)) }
+
+    private static func value(after flag: String) -> String? {
+        let args = CommandLine.arguments
+        guard let i = args.firstIndex(of: flag), args.indices.contains(i + 1) else { return nil }
+        return args[i + 1]
     }
 
     private static func point(_ s: String) -> CGPoint? {
@@ -38,7 +95,7 @@ enum PickCheck {
         return "\(p.source.rawValue) \(Int(f.minX)),\(Int(f.minY)) \(Int(f.width))x\(Int(f.height)) \(p.label ?? "-")"
     }
 
-    /// Every on-screen window that holds `p`, front first: owner, layer and title.
+    /// Every on-screen window that holds `p`, front first: owner, layer and size.
     private static func windowsAt(_ p: CGPoint) -> [String] {
         guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] else { return [] }
         return list.compactMap { w in

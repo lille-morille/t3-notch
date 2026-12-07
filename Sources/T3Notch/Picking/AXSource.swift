@@ -4,11 +4,24 @@ import ApplicationServices
 // The window under a point (window server) and the accessibility chain inside it. Both run
 // on the picker's queue only.
 
-/// The front-most normal window of another app under the point. Windows of background-only
-/// apps are skipped: they are click-through overlays (such as an agent's cursor layer),
-/// never something you work in.
+/// The front-most window under the point, of any app, T3 Notch's own windows too, but never
+/// its overlays (`OwnOverlays`). Normal windows of background-only apps are skipped: they are
+/// click-through layers (such as an agent's cursor layer), never something you work in.
+///
+/// Above the normal windows are the menu bar, the Dock, menu bar items, menus, popovers,
+/// notch apps and T3 Notch's status dot. Such a window can be larger than what it shows (the
+/// Dock's window covers the screen) and can let clicks through, so for these the window
+/// server's own hit test (the system-wide accessibility element) says whose element is there.
 final class WindowSource: ChainSource, @unchecked Sendable {
     private let me = ProcessInfo.processInfo.processIdentifier
+    private let systemWide = AXUIElementCreateSystemWide()
+
+    private struct Window {
+        let pid: pid_t
+        let id: CGWindowID
+        let layer: Int
+        let frame: CGRect
+    }
 
     func refine(_ chain: ElementChain, at p: CGPoint) -> ElementChain {
         guard let (pid, windowID, window) = windowAt(p) else { return ElementChain() }
@@ -20,15 +33,52 @@ final class WindowSource: ChainSource, @unchecked Sendable {
                 as? [[String: Any]] else { return nil }
         // The open island is above every app, and it can be picked as any app can.
         if let island = IslandWindow.current, island.rect.contains(p) { return (me, island.id, island.rect) }
-        for w in list {
-            guard let pid = w[kCGWindowOwnerPID as String] as? pid_t, pid != me,
-                  NSRunningApplication(processIdentifier: pid)?.activationPolicy != .prohibited,
-                  (w[kCGWindowLayer as String] as? Int) == 0,
+        let overlays = OwnOverlays.ids
+        // Front first: every window that holds the point and shows something.
+        let windows: [Window] = list.compactMap { w in
+            guard let pid = w[kCGWindowOwnerPID as String] as? pid_t,
+                  let n = (w[kCGWindowNumber as String] as? NSNumber).map({ CGWindowID($0.uint32Value) }),
+                  !overlays.contains(n),
+                  let layer = w[kCGWindowLayer as String] as? Int, layer >= 0,
+                  (w[kCGWindowAlpha as String] as? Double ?? 1) > 0,
                   let b = w[kCGWindowBounds as String] as? [String: CGFloat],
-                  let r = CGRect(dictionaryRepresentation: b as CFDictionary), r.contains(p) else { continue }
-            return (pid, (w[kCGWindowNumber as String] as? NSNumber).map { CGWindowID($0.uint32Value) }, r)
+                  let r = CGRect(dictionaryRepresentation: b as CFDictionary), r.contains(p) else { return nil }
+            return Window(pid: pid, id: n, layer: layer, frame: r)
+        }
+        var asked = false
+        for w in windows {
+            if w.layer == 0 {
+                if w.pid != me, NSRunningApplication(processIdentifier: w.pid)?.activationPolicy == .prohibited { continue }
+                return (w.pid, w.id, w.frame)
+            }
+            // Ask the window server once; it answers for every window above the normal ones.
+            guard !asked else { continue }
+            asked = true
+            guard let pid = hitOwner(at: p) else { continue }
+            if pid == me {
+                // T3 Notch's own window, or an overlay that takes the pointer (then the window
+                // under it is wanted). Its own windows are in the list; overlays are not.
+                let front = windows.prefix { $0.pid == me || $0.layer != 0 }
+                guard let own = front.first(where: { $0.pid == me }) else { continue }
+                return (me, own.id, own.frame)
+            }
+            // The app's own window here (the Dock, a menu bar item, a menu), else the window
+            // that shows its element (the menu bar shows the front app's menus).
+            let own = windows.first { $0.pid == pid } ?? w
+            return (pid, own.id, own.frame)
         }
         return nil
+    }
+
+    /// The app whose element the window server finds at the point, or nil when it does not
+    /// answer in time.
+    private func hitOwner(at p: CGPoint) -> pid_t? {
+        AXUIElementSetMessagingTimeout(systemWide, 0.1)
+        var hit: AXUIElement?
+        guard AXUIElementCopyElementAtPosition(systemWide, Float(p.x), Float(p.y), &hit) == .success, let hit else { return nil }
+        var pid: pid_t = 0
+        guard AXUIElementGetPid(hit, &pid) == .success, pid != 0 else { return nil }
+        return pid
     }
 }
 
@@ -44,11 +94,9 @@ final class AXSource: ChainSource, @unchecked Sendable {
         guard pid != 0, Permission.accessibility.isGranted else { return result }
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.08)
-        if pid != me, !manualAccessibilityPids.contains(pid) {
-            // Electron apps only build their element tree when asked for it.
-            AXUIElementSetAttributeValue(app, "AXManualAccessibility" as CFString, kCFBooleanTrue)
-            manualAccessibilityPids.insert(pid)
-        }
+        if pid != me { turnOnTree(app, pid: pid) }
+        // The app may still be building its tree (0.1 to 1 s in Spotify).
+        let treeJustOn = treeOnSince[pid].map { Date().timeIntervalSince($0) < 1.2 } ?? false
         var hit: AXUIElement?
         var error = AXUIElementCopyElementAtPosition(app, Float(p.x), Float(p.y), &hit)
         if error == .cannotComplete, slowUntil[pid].map({ $0 < Date() }) ?? true {
@@ -59,10 +107,93 @@ final class AXSource: ChainSource, @unchecked Sendable {
             error = AXUIElementCopyElementAtPosition(app, Float(p.x), Float(p.y), &hit)
             slowUntil[pid] = error == .cannotComplete ? Date().addingTimeInterval(2) : nil
         }
-        guard error == .success, let element = hit else { return result }
+        guard error == .success, let element = hit else {
+            var r = result
+            r.treeBuilding = treeJustOn
+            return r
+        }
         var chain = chain(from: Self.deepest(under: element, at: p), pid: pid, windowID: result.windowID, window: result.window)
         chain.axHit = true
+        chain.treeBuilding = treeJustOn
         return chain
+    }
+
+    // MARK: Chromium's element tree
+
+    /// How an app is asked to build the element tree of its pages.
+    private enum TreeSwitch {
+        /// A native app: its tree is always there.
+        case none
+        /// An Electron app: `AXManualAccessibility`, which it reports as set but never reads back.
+        case electron
+        /// A Chromium browser or an app on the Chromium Embedded Framework (Spotify): the
+        /// switch VoiceOver uses, `AXEnhancedUserInterface`. Such an app rejects the Electron
+        /// switch, and shows only one area for the whole page while its tree is off.
+        case chromium
+    }
+    private var switches: [pid_t: TreeSwitch] = [:]
+    /// Apps whose `AXEnhancedUserInterface` this session turned on, to turn off at the end:
+    /// the switch makes the app keep its tree up to date (more work on busy pages) and can
+    /// slow window animations.
+    private var turnedOn = Set<pid_t>()
+    /// Apps asked about their switch in this session.
+    private var asked = Set<pid_t>()
+    /// When this session turned each app's switch on.
+    private var treeOnSince: [pid_t: Date] = [:]
+
+    /// Asks the app to build its page tree, once per session.
+    private func turnOnTree(_ app: AXUIElement, pid: pid_t) {
+        guard asked.insert(pid).inserted else { return }
+        switch treeSwitch(of: pid) {
+        case .none:
+            return
+        case .electron:
+            guard manualAccessibilityPids.insert(pid).inserted else { return }
+            AXUIElementSetAttributeValue(app, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+        case .chromium:
+            var value: CFTypeRef?
+            let read = AXUIElementCopyAttributeValue(app, "AXEnhancedUserInterface" as CFString, &value)
+            guard read == .success, (value as? Bool) == false else { return }
+            // Chromium answers that the switch is not settable, but it takes it.
+            AXUIElementSetAttributeValue(app, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue)
+            turnedOn.insert(pid)
+            treeOnSince[pid] = Date()
+        }
+    }
+
+    /// Select mode ends: every switch this session turned on goes off again.
+    func restoreTrees() {
+        for pid in turnedOn {
+            let app = AXUIElementCreateApplication(pid)
+            AXUIElementSetMessagingTimeout(app, 0.3)
+            AXUIElementSetAttributeValue(app, "AXEnhancedUserInterface" as CFString, kCFBooleanFalse)
+        }
+        turnedOn = []
+        asked = []
+        treeOnSince = [:]
+    }
+
+    private func treeSwitch(of pid: pid_t) -> TreeSwitch {
+        if let known = switches[pid] { return known }
+        var kind = TreeSwitch.none
+        if let bundle = NSRunningApplication(processIdentifier: pid)?.bundleURL {
+            let frameworks = bundle.appendingPathComponent("Contents/Frameworks")
+            let fm = FileManager.default
+            let names = (try? fm.contentsOfDirectory(atPath: frameworks.path)) ?? []
+            if names.contains("Electron Framework.framework") {
+                kind = .electron
+            } else if names.contains("Chromium Embedded Framework.framework") {
+                kind = .chromium
+            } else if names.contains(where: { name in
+                name.hasSuffix(".framework") && ((try? fm.contentsOfDirectory(
+                    atPath: frameworks.appendingPathComponent(name).appendingPathComponent("Helpers").path)) ?? [])
+                    .contains { $0.hasSuffix("Helper (Renderer).app") }
+            }) {
+                kind = .chromium
+            }
+        }
+        switches[pid] = kind
+        return kind
     }
 
     /// The hit test of an app can stop at a frame that holds another page (a sandboxed frame

@@ -57,24 +57,39 @@ enum ScreenCapture {
         (try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)).map(Content.init)
     }
 
-    /// One frame per screen. `ahead` is content asked for earlier; it must list T3 Notch,
-    /// or it is asked for again. An image is nil when its screen could not be captured.
+    /// One frame per screen, without the overlays (`OwnOverlays`), and without the island
+    /// unless `island`. Every other window of T3 Notch, such as the status dot, is in it.
+    /// `ahead` is content asked for earlier; it must list every overlay, or it is asked for
+    /// again. If an overlay is still missing, all of T3 Notch but the island is left out, so an
+    /// overlay is never in a picture. An image is nil when its screen could not be captured.
     @MainActor
     static func screens(_ ahead: Content?, island: Bool = false) async -> [FrozenScreen] {
         let me = ProcessInfo.processInfo.processIdentifier
+        let overlays = OwnOverlays.ids
+        func listsOverlays(_ c: Content?) -> Bool {
+            guard let c else { return false }
+            return overlays.isSubset(of: Set(c.value.windows.map(\.windowID)))
+        }
         var found = ahead
-        if found?.value.applications.contains(where: { $0.processID == me }) != true { found = await content() }
+        if !listsOverlays(found) { found = await content() }
         guard let content = found?.value else { return [] }
-        let mine = content.applications.filter { $0.processID == me }
-        // The island itself is picked: it is in the picture. The overlays of select mode are not.
-        let kept = island ? IslandWindow.current.map { own in content.windows.filter { $0.windowID == own.id } } ?? [] : []
+        let islandID = IslandWindow.current?.id
+        let filterFor: (SCDisplay) -> SCContentFilter
+        if listsOverlays(found) {
+            let left = content.windows.filter { overlays.contains($0.windowID) || (!island && $0.windowID == islandID) }
+            filterFor = { SCContentFilter(display: $0, excludingWindows: left) }
+        } else {
+            let mine = content.applications.filter { $0.processID == me }
+            let kept = island ? content.windows.filter { $0.windowID == islandID } : []
+            filterFor = { SCContentFilter(display: $0, excludingApplications: mine, exceptingWindows: kept) }
+        }
         var out: [FrozenScreen] = []
         for screen in NSScreen.screens {
             let rect = ScreenSpace.rect(of: screen)
             var image: CGImage?
             if let id = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID,
                let display = content.displays.first(where: { $0.displayID == id }) {
-                let filter = SCContentFilter(display: display, excludingApplications: mine, exceptingWindows: kept)
+                let filter = filterFor(display)
                 let config = SCStreamConfiguration()
                 let scale = CGFloat(filter.pointPixelScale)
                 config.width = Int(rect.width * scale)
@@ -105,6 +120,20 @@ enum IslandWindow {
 
     /// The island's window and its visible rectangle (top-left origin), or nil while it is closed.
     static var current: (id: CGWindowID, rect: CGRect)? {
+        get { lock.lock(); defer { lock.unlock() }; return value }
+        set { lock.lock(); value = newValue; lock.unlock() }
+    }
+}
+
+/// The windows that select and clip mode draw over the screen (their overlays). The picker
+/// never picks them and leaves them out of every picture; every other window of T3 Notch (the
+/// status dot, the settings window) is picked and pictured as any app's. Set on the main
+/// thread, read on the probe's queue.
+enum OwnOverlays {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var value: Set<CGWindowID> = []
+
+    static var ids: Set<CGWindowID> {
         get { lock.lock(); defer { lock.unlock() }; return value }
         set { lock.lock(); value = newValue; lock.unlock() }
     }

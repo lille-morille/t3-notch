@@ -291,13 +291,24 @@ started with `open` has its own permissions; one started from a shell uses the s
   `Clip` and the element record for the send.
 
 The sources are private. Each one is a `ChainSource`: it takes the chain the sources before it found and
-returns a better one. Their order, timeouts, the Electron accessibility switch and the merge live in the
-module. Callers never branch on `Pick.source`, and the overlay and card code make no Accessibility calls,
+returns a better one. Their order, timeouts, the tree switches and the merge live in the module.
+
+- Any window can be picked: other apps', the menu bar, menu bar items, the Dock and T3 Notch's own windows
+  (the status dot, the settings window). Only the overlays are never picked and never in a picture
+  (`hide(_:)`, `forget(_:)`, `OwnOverlays`). Above the normal window layer the window server's hit test
+  says whose element is under the point, because such windows can be larger than what they show.
+- Electron apps build their page tree after `AXManualAccessibility`. Chromium browsers and apps on the
+  Chromium Embedded Framework (Spotify) reject that and take `AXEnhancedUserInterface`. The picker turns
+  that on at the first probe in such an app, asks again while the tree builds (up to about 1 s), and turns
+  it off at `end()` if it was off before. Callers never branch on `Pick.source`, and the overlay and card code make no Accessibility calls,
 no extension calls and no coordinate conversions. A new way of picking is a new `ChainSource` behind
 `ScreenPicker`, never a branch in a caller.
 
 `T3Notch --pick-check x,y [x,y ...]` (from `.build/release/`) prints the pick, every level and the windows
-at each point (global points, top-left origin), and quits. It shows nothing and takes no event.
+at each point (global points, top-left origin), and quits. It takes no event. Like select mode it puts a
+click-through overlay over the screens (faintly red, so a picture with red in it has the overlay).
+`--pick-dot x,y` adds a small T3 Notch window there, `--pick-shot <file>` saves the frozen picture, and
+`--pick-settle` holds the pointer still for 0.8 s at each point.
 
 ## Moving a draft
 

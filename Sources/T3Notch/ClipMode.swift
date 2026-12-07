@@ -200,6 +200,7 @@ final class ClipController {
             panel.orderFrontRegardless()
             windows.append(panel)
         }
+        picker.hide(windows)
         state.screens = ScreenSpace.screens
     }
 
@@ -352,11 +353,12 @@ final class ClipController {
         monitors = []
         if let resignObserver { NotificationCenter.default.removeObserver(resignObserver) }
         resignObserver = nil
-        if select == nil { NSCursor.unhide() } else { leaveSelect() }
+        if select == nil { NSCursor.unhide(); picker.end() } else { leaveSelect() }
         withAnimation(select == nil ? Motion.close : Motion.hold) { state.active = false }
-        Task { [windows] in
+        Task { [windows, picker] in
             try? await Task.sleep(for: .milliseconds(220))
             for w in windows { w.orderOut(nil) }
+            picker.forget(windows)
         }
         let deliver = { [self] in
             guard let select else { onFinish(state.clips, state.depth); return }

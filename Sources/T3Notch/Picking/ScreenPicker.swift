@@ -112,7 +112,8 @@ final class ScreenPicker {
         let canCapture = Permission.screenRecording.isGranted
         if canCapture { shareable = Task { await ScreenCapture.content() } }
         if freeze, canCapture {
-            // The island stays in the picture, so it does not vanish under the frozen screen.
+            // Every window of T3 Notch but the overlays stays in the picture (the island, the
+            // status dot), so none of them vanishes under the frozen screen.
             let windows = ScreenSpace.windowFrames()
             Task { [weak self, shareable] in
                 let frozen = await ScreenCapture.screens(await shareable?.value, island: true)
@@ -139,10 +140,23 @@ final class ScreenPicker {
         frozen = await ScreenCapture.everything()
     }
 
+    /// Windows drawn over the screen while picking (the overlays): never picked, never in a
+    /// picture. Every other window of T3 Notch is picked as any app's.
+    func hide(_ overlays: [NSWindow]) {
+        OwnOverlays.ids.formUnion(overlays.map { CGWindowID($0.windowNumber) })
+    }
+
+    /// The overlays are off the screen.
+    func forget(_ overlays: [NSWindow]) {
+        OwnOverlays.ids.subtract(overlays.map { CGWindowID($0.windowNumber) })
+    }
+
     /// Picking ends.
     func end() {
         shareable?.cancel()
         cancelPending()
+        lastPoint = nil // no more asking again while a tree builds
+        queue.run({ [queue] in queue.ax.restoreTrees() }) { _ in }
     }
 
     /// Drops every result still on its way.
@@ -158,11 +172,20 @@ final class ScreenPicker {
     /// Picks what is under `p`, when `accept` still says yes as the answer comes. `changed`
     /// says whether the pick is another element now.
     func point(at p: CGPoint, accept: @escaping @MainActor () -> Bool, changed: @escaping @MainActor (Bool) -> Void) {
+        lastPoint = p
         queue.probe(at: p) { [weak self] result in
             guard let self, accept() else { return }
             let before = self.selection
             self.setChain(result)
             changed(self.selection.map { now in before.map { !$0.isSame(as: now) } ?? true } ?? false)
+            // The app builds its element tree now (up to about 1 s): a still pointer gets the
+            // finer pick as it comes.
+            if result.treeBuilding {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+                    guard let self, let last = self.lastPoint, accept() else { return }
+                    self.point(at: last, accept: accept, changed: changed)
+                }
+            }
         }
     }
 
@@ -395,6 +418,8 @@ final class ScreenPicker {
     private var frozen: [FrozenScreen] = []
     @ObservationIgnored private var frozenWindows: [CGWindowID: CGRect] = [:]
     @ObservationIgnored private var shareable: Task<ScreenCapture.Content?, Never>?
+    /// The last point the pointer asked about.
+    @ObservationIgnored private var lastPoint: CGPoint?
     /// Text selected in the app in front, and that text while the pointer is on it.
     @ObservationIgnored private var textSelection: ElementChain?
     private var preset: ElementChain?

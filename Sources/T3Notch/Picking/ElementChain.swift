@@ -31,6 +31,9 @@ struct ElementChain: @unchecked Sendable {
     var pageHost: String?
     /// The accessibility hit test found an element (the chain is more than the window).
     var axHit = false
+    /// The app was asked to build its element tree just now (see `AXSource`), so the chain may
+    /// be coarse: ask again in a moment.
+    var treeBuilding = false
 
     /// The page element behind a frame index, if any.
     func dom(at i: Int) -> DOMNode? { dom.indices.contains(i) ? dom[i] : nil }
