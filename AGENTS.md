@@ -101,9 +101,13 @@ dev copy (`pkill -f "/T3 Notch Dev.app/Contents/MacOS/"`) and start the release
   against T3's TypeScript on odd paths and ids, so check it again after a change.
 - `Sources/T3Notch/ComposerMenu.swift`: the mention list. `ComposerMenu` is its state (trigger, items,
   highlight, `replace`), `ComposerCandidates` finds the items for the destination chat in T3's order
-  (chats, machines, models, projects, files; skills; commands), and `ComposerMenuView` draws it with the
-  chat list's rows. `DraftField` shows each reference as a `ReferenceAttachment` chip while the draft keeps
+  (chats, machines, models, projects, files; skills; commands, and skills as `/skill:name` while T3's
+  `showSkillsInSlashMenu` is on), and `ComposerMenuView` draws it with the chat list's rows, in fixed
+  colours (the glass's adaptive text colour went dark in renders without the glass). `DraftField` shows each reference as a `ReferenceAttachment` chip while the draft keeps
   T3's text; `Store.contextRecords` builds T3's context records from that text at send time.
+- `Sources/T3Notch/T3ClientSettings.swift`: the settings of T3's own window
+  (`~/.t3/userdata/client-settings.json`), read again when the file changes. The island follows
+  `showSkillsInSlashMenu` (default on).
 - `Sources/T3Notch/BuildInfo.swift`: the T3 version and commit the client was last fixed against.
 
 ## The T3 protocol in use
@@ -161,10 +165,17 @@ environments in T3), the way T3's own client does (`connectLinkedEnvironment` in
    `subject_token=<credential>`,
    `subject_token_type=urn:t3:params:oauth:token-type:environment-bootstrap`,
    `requested_token_type=urn:ietf:params:oauth:token-type:access_token`,
-   `scope=orchestration:read orchestration:operate`). It returns `access_token`.
+   `scope=orchestration:read orchestration:operate filesystem:read`). It returns `access_token` and the
+   granted `scope`. The linked machine grants the asked scopes that the pairing carries, and the pairing
+   carries the scopes the local token holds (`PeerClientPairing.ts`, `exchangeBootstrapCredentialForAccessToken`
+   in `EnvironmentAuth.ts`), so a scope reaches a linked token only through the local one.
 4. Connect to that address as to the local server, with that token.
 
-Tokens are kept in `~/Library/Application Support/T3Notch/linked-environments.json` (0600). Threads
+Tokens are kept in `~/Library/Application Support/T3Notch/linked-environments.json` (0600), each with
+the scopes it asked for and got. A token that asked for fewer scopes than `LinkedEnvironment.scopes`
+pairs again once, while the local token holds them. The local token's scopes and session are in
+`token-info.json` beside it (`Auth`); a token without a matching record counts as lacking scopes and is
+replaced at connect, and a replaced session is revoked when its id is recorded. Threads
 and projects are keyed `<environmentId>/<id>` (`Store.key`), and each command goes to the socket of
 the chat's own environment.
 
@@ -304,16 +315,20 @@ folder to start clean. Quit the copy after each check. The fake chat has two qui
 
 ## Checking the composer
 
-`T3Notch --composer-menu [at|skill|slash]` (from `.build/release/`) opens the island on a fake store with
-the message field focused and the mention list open on fake chats, projects, skills and commands. It never
-connects to T3 and sends nothing. Add `--composer-pick` to take the highlighted item, `--composer-keys` to
-post a key sequence (↓, ⌃N, ↑, ⎋, Tab, ⌫, ⌘Z) and print the draft after each key, and `--composer-shot
-<png>` to save the island's view (it draws no glass, so use `screencapture` to see the real look).
+`T3Notch --composer-menu [at|skill|slash|mention]` (from `.build/release/`, in the checkout: the file
+rows are its files) opens the island on a fake store with the message field focused and the mention list
+open on fake chats, projects, skills and commands. It never connects to T3 and sends nothing. `slash` also
+prints the list mid-message and with T3's skills option off; `mention` types older `@path` mentions and
+counts the chips. Add `--composer-pick` to take the highlighted item, `--composer-keys` to post a key
+sequence (↓, ⌃N, ↑, ⎋, Tab, ⌫, ⌘Z) and print the draft after each key, and `--composer-shot <png>` to
+save the island once the list is at rest, with `screencapture` (glass and all; without Screen Recording
+it saves the island's own drawing, which has no glass).
 `--composer-payload` prints a draft with every kind of reference, the chips the field finds, and the command
 that a send would dispatch, with its context records; then it exits. Quit the copy after each check.
 
-The island's token lacks `filesystem:read`, so `projects.searchEntries` fails for it. `ComposerCandidates`
-remembers that for each environment and lists a local project's files with `git ls-files` instead.
+`projects.searchEntries` needs `filesystem:read` (`RpcAuthorization.ts` in T3). When a machine refuses
+it, `ComposerCandidates` remembers that for the run and lists a local project's files with
+`git ls-files` instead.
 
 ## Recording the demo
 

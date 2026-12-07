@@ -43,12 +43,13 @@ The keys being pressed show in the bottom-right corner. [Watch the full-quality 
   the answer to a single choice goes on by itself. A long question scrolls inside the card. Answers you have
   not sent stay, also after a restart.
 - **Mention anything, as in T3.** Type `@` for a file, a project, a chat, a machine or a model, `$` for a
-  skill, and `/` (at the start of the message) for the provider's commands. A list opens beside the caret and
+  skill, and `/` for the agent's commands (at the start of the message) and its skills (while T3's "Show
+  skills in the slash menu" is on). A list opens beside the caret and
   filters as you type. ↓ ↑ (or ⌃J ⌃K, ⌃N ⌃P) move, ⏎ or Tab takes the item, ⎋ closes only the list. The item
   becomes a chip that ⌫ deletes as one unit. The message carries T3's own text for each reference, and a chat
   or a machine also goes as T3's context record, so the agent sees what T3 would send. The list shows the
   destination chat's own files, skills and commands, and changes when you pick another chat. Chips stay in
-  the saved draft and in the draft shared with T3.
+  the saved draft and in the draft shared with T3. An older `@path` mention shows as a file chip, as in T3.
 - **Nothing is lost.** Each chat keeps its own draft and selections, also after a restart. A click outside the
   island or a switch to another app closes it and keeps the draft; the pin in the header keeps it open. A
   paperclip beside the dot shows that selections wait in the island. A message that could not be sent comes
@@ -402,8 +403,9 @@ t3notch settings reset showIslandKey
 
 T3 Notch reads `~/.t3/userdata/server-runtime.json` to find the local T3 server. On first run it gets its own
 token with `t3 auth session issue --label notch-overlay` and keeps it in
-`~/Library/Application Support/T3Notch/token` (mode 0600). The token has only the `orchestration:read` and
-`orchestration:operate` scopes; revoke it in T3's sessions at any time.
+`~/Library/Application Support/T3Notch/token` (mode 0600). The token has only the scopes the island needs:
+`orchestration:read` and `orchestration:operate` for the chats, `access:write` to pair with linked machines,
+and `filesystem:read` to search a project's files for `@`. Revoke it in T3's sessions at any time.
 
 It then connects to T3's WebSocket RPC at `/ws`, the protocol T3's own UI uses. That protocol is internal, not
 a public API, so a T3 update can break it. When that happens, the island shows **T3 protocol changed** with a
@@ -430,9 +432,11 @@ A reference is plain text in the draft, in T3's format: `[name](path)` for a fil
 goes to T3 and comes back without loss, and the island shows it as a chip again. A chat or a machine
 reference also needs T3's context record; the island builds it from the text when it sends.
 
-Files come from T3's server when the island's token may search them. Today it may not (the server asks for
-the `filesystem:read` scope), so the island lists the files of a local project with `git ls-files`. A
-project on a linked machine then shows no files.
+Files come from T3's search (`projects.searchEntries`), on the machine the chat runs on. The search needs the
+`filesystem:read` scope. A version from before the `@` list had no such scope, so the island asks T3 for a new
+token once at the next connect, and pairs again once with each linked machine; there is nothing to do by
+hand. When a machine still refuses the search, the island lists a project's files with `git ls-files`, for
+this Mac's own projects only.
 
 ## Troubleshooting
 
