@@ -30,12 +30,13 @@ enum ScreenSpace {
         return CGPoint(x: p.x, y: primaryMaxY - p.y)
     }
 
-    /// Every normal window's frame now, by window number.
+    /// Every window's frame now, by window number: normal windows and the ones above them (the
+    /// menu bar, status items, the Dock, panels), which can be picked too.
     static func windowFrames() -> [CGWindowID: CGRect] {
         guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
                 as? [[String: Any]] else { return [:] }
         var out: [CGWindowID: CGRect] = [:]
-        for w in list where (w[kCGWindowLayer as String] as? Int) == 0 {
+        for w in list where (w[kCGWindowLayer as String] as? Int ?? -1) >= 0 {
             guard let n = w[kCGWindowNumber as String] as? NSNumber,
                   let b = w[kCGWindowBounds as String] as? [String: CGFloat],
                   let r = CGRect(dictionaryRepresentation: b as CFDictionary) else { continue }
