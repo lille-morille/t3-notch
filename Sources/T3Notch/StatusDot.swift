@@ -1,20 +1,22 @@
 import AppKit
 import SwiftUI
 
-/// A small dot just right of the notch showing the target thread's status while the
-/// overlay is hidden. Clicking it opens the overlay.
+/// A small dot that shows the target thread's status while the overlay is hidden. Clicking it
+/// opens the overlay.
 ///
-/// It goes on the main display (the one with the menu bar, as set in System Settings), beside
-/// its real notch or where the drawn notch would be. The island itself still opens on
-/// whichever screen the pointer is on. The panel stays on screen so the dot
-/// can animate in and out; it ignores the mouse while there is no dot.
+/// It goes on the main display (the one with the menu bar, as set in System Settings). On a
+/// screen with a hardware notch, the notch grows a black ear on its right that holds the dot
+/// (`NotchEarView`). Without a hardware notch, the dot stands in the menu bar where the drawn
+/// notch would end. The island itself still opens on whichever screen the pointer is on. The
+/// panel stays on screen so the dot can animate in and out; it ignores the mouse while there is
+/// no dot.
 @MainActor
 final class StatusDotController {
     private let panel: NotchPanel
     private let store: Store
     private let ui: OverlayUIState
-    /// Clickable area: from the notch's edge, the full menu-bar height, 44pt wide.
-    private static let width: CGFloat = 44
+    /// Whether the dot's screen has a hardware notch for the ear to join.
+    private let layout = DotLayout()
 
     init(store: Store, ui: OverlayUIState, onClick: @escaping () -> Void, onRightClick: @escaping () -> Void) {
         self.store = store
@@ -22,7 +24,7 @@ final class StatusDotController {
         panel = NotchPanel()
         panel.allowsKey = false
         panel.level = .statusBar + 1
-        let host = FirstClickHostingView(rootView: StatusDotView(store: store, ui: ui, onClick: onClick))
+        let host = FirstClickHostingView(rootView: StatusDotView(store: store, ui: ui, layout: layout, onClick: onClick))
         host.onRightClick = onRightClick // right-click (or ⌃-click) opens settings
         panel.contentView = host
         place()
@@ -79,7 +81,9 @@ final class StatusDotController {
     private func showTip() {
         let size = CGSize(width: 280, height: 40)
         let dot = panel.frame
-        tip.setFrame(NSRect(x: dot.midX - size.width / 2, y: dot.minY - size.height - 2, width: size.width, height: size.height),
+        // Centred under the dot, not under the panel, which reaches into the notch.
+        let midX = dot.minX + NotchEarView.lead(realNotch: layout.realNotch) + NotchEarView.earWidth / 2
+        tip.setFrame(NSRect(x: midX - size.width / 2, y: dot.minY - size.height - 2, width: size.width, height: size.height),
                      display: false)
         tip.orderFrontRegardless()
         withAnimation(Motion.snappy) { tipModel.shown = true }
@@ -166,10 +170,15 @@ final class StatusDotController {
         NSScreen.screens.first ?? NSScreen.main ?? NSScreen.screens[0]
     }
 
+    /// The clickable area is the ear: the full notch height, from a little inside the notch
+    /// (where the ear covers the notch's round corner) to the ear's outer end.
     private func place() {
-        let notch = NotchGeometry.forScreen(Self.dotScreen).notchRect
-        let width = Self.width + (StatusDotView.marked(ui) ? StatusDotView.markWidth : 0)
-        panel.setFrame(NSRect(x: notch.maxX, y: notch.minY, width: width, height: notch.height), display: true)
+        let g = NotchGeometry.forScreen(Self.dotScreen)
+        if layout.realNotch != g.hasRealNotch { layout.realNotch = g.hasRealNotch }
+        let notch = g.notchRect
+        let width = NotchEarView.panelWidth(marked: StatusDotView.marked(ui), realNotch: g.hasRealNotch)
+        panel.setFrame(NSRect(x: notch.maxX - NotchEarView.lead(realNotch: g.hasRealNotch), y: notch.minY,
+                              width: width, height: notch.height), display: true)
     }
 
     /// Keeps click-through in step with whether a dot is showing.
@@ -200,9 +209,16 @@ final class FirstClickHostingView<Content: View>: NSHostingView<Content> {
     }
 }
 
+@Observable
+@MainActor
+final class DotLayout {
+    var realNotch = true
+}
+
 private struct StatusDotView: View {
     let store: Store
     let ui: OverlayUIState
+    let layout: DotLayout
     let onClick: () -> Void
 
     /// No dot while the island is open: the island's own header shows the status.
@@ -212,46 +228,123 @@ private struct StatusDotView: View {
             ? store.indicator : .hidden
     }
 
-    static let markWidth: CGFloat = 14
-
     /// Selections wait in the island for the next message.
     static func marked(_ ui: OverlayUIState) -> Bool { ui.mode == .hidden && !ui.clips.isEmpty }
 
     @State private var hovering = false
 
     var body: some View {
-        let indicator = Self.effective(store: store, ui: ui)
-        let marked = Self.marked(ui) && indicator != .hidden
+        NotchEarView(indicator: Self.effective(store: store, ui: ui), marked: Self.marked(ui),
+                     realNotch: layout.realNotch, hovering: hovering)
+            .contentShape(Rectangle())
+            .onHover { hovering = $0 }
+            .onTapGesture(perform: onClick)
+    }
+}
+
+/// The closed notch's ear: the black notch grows to the right to hold the status dot, with the
+/// same black and the same round bottom corner, so the dot reads as a part of the notch. The
+/// ear starts `overlap` inside the notch, where it covers the notch's own round corner, so the
+/// two shapes join with no gap. With no dot (`.hidden`) the ear has no width and the notch has
+/// its normal size. On a screen without a hardware notch there is no black: the dot stands alone.
+/// Also used by `--render-dots` and `--render-notch`.
+struct NotchEarView: View {
+    let indicator: Store.Indicator
+    var marked = false
+    var realNotch = true
+    var hovering = false
+    var animate = true
+
+    /// The ear's width right of the notch, without the selections' mark.
+    static let earWidth: CGFloat = 36
+    /// Room for the mark of waiting selections, only while it shows.
+    static let markWidth: CGFloat = 14
+    /// How far the ear reaches into the notch: room for the notch's whole continuous corner.
+    static let overlap: CGFloat = 16
+    /// The concave curve where the ear meets the top of the screen, as the notch has.
+    static let shoulder: CGFloat = 6
+    /// The notch's bottom corner radius (as `OverlayView.notchRadius` draws it).
+    static let radius: CGFloat = 10
+
+    static func lead(realNotch: Bool) -> CGFloat { realNotch ? overlap : 0 }
+
+    static func panelWidth(marked: Bool, realNotch: Bool) -> CGFloat {
+        lead(realNotch: realNotch) + earWidth + (marked ? markWidth : 0) + (realNotch ? shoulder : 0)
+    }
+
+    var body: some View {
+        let shown = indicator != .hidden
+        let mark = marked && shown
+        let width = shown ? Self.earWidth + (mark ? Self.markWidth : 0) : 0
+        let ear = NotchEar(lead: Self.lead(realNotch: realNotch), width: width,
+                           radius: Self.radius, shoulder: realNotch ? Self.shoulder : 0)
         HStack(spacing: 0) {
-            dot(indicator).frame(width: 44)
-            if marked {
+            dot(shown).frame(width: Self.earWidth)
+            if mark {
                 Image(systemName: "paperclip")
                     .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(.white.opacity(0.7))
                     .frame(width: Self.markWidth, alignment: .leading)
-                    .offset(x: -8)
+                    .offset(x: -6)
                     .transition(.blurReplace.combined(with: .scale(0.4)))
             }
         }
-        .animation(Motion.snappy, value: marked)
+        .animation(Motion.snappy, value: mark)
+        .padding(.leading, Self.lead(realNotch: realNotch))
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-        .contentShape(Rectangle())
-        .onHover { hovering = $0 }
-        .onTapGesture(perform: onClick)
+        .background { if realNotch { ear.fill(.black) } }
+        // The dot goes into the notch with the ear, not over the menu bar.
+        .clipShape(ear)
+        // Grows after the island has shrunk into the notch, just before the dot pops in.
+        .animation(shown ? Motion.snappy.delay(0.16) : Motion.snappy, value: width)
     }
 
-    private func dot(_ indicator: Store.Indicator) -> some View {
-        StatusDotGlyph(indicator: indicator)
+    private func dot(_ shown: Bool) -> some View {
+        StatusDotGlyph(indicator: indicator, animate: animate)
             // Wait for the island to shrink into the notch before popping back out.
-            .animation(indicator == .hidden ? Motion.snappy : Motion.open.delay(0.22), value: indicator == .hidden)
+            .animation(shown ? Motion.open.delay(0.22) : Motion.snappy, value: shown)
             .background {
                 // Shows the whole clickable area on hover.
-                Circle().fill(.white.opacity(hovering && indicator != .hidden ? 0.16 : 0))
+                Circle().fill(.white.opacity(hovering && shown ? 0.16 : 0))
                     .frame(width: 26, height: 26)
                     .scaleEffect(hovering ? 1 : 0.6)
             }
             .animation(Motion.snappy, value: hovering)
             .frame(maxHeight: .infinity)
+    }
+}
+
+/// The ear's outline, in a box whose top edge is the top of the screen: a square part inside
+/// the notch (`lead` wide), then `width` beyond the notch's edge, ending in the notch's round
+/// bottom corner (continuous, as `OverlayView` draws the notch) and a concave shoulder at the
+/// top. The shoulder grows with the ear, so at zero width the shape is only the notch's own
+/// corner, inside the notch.
+struct NotchEar: Shape {
+    var lead: CGFloat
+    var width: CGFloat
+    var radius: CGFloat
+    var shoulder: CGFloat
+
+    var animatableData: CGFloat {
+        get { width }
+        set { width = newValue }
+    }
+
+    func path(in rect: CGRect) -> Path {
+        let w = max(width, 0)
+        let edge = rect.minX + lead + w
+        let body = CGRect(x: rect.minX, y: rect.minY, width: lead + w, height: rect.height)
+        var p = UnevenRoundedRectangle(bottomTrailingRadius: radius, style: .continuous).path(in: body)
+        let s = min(shoulder, w / 2)
+        if s > 0 {
+            // One fill with the body, and 1pt into it, so no hairline shows between them.
+            p.move(to: CGPoint(x: edge - 1, y: rect.minY))
+            p.addLine(to: CGPoint(x: edge + s, y: rect.minY))
+            p.addArc(tangent1End: CGPoint(x: edge, y: rect.minY), tangent2End: CGPoint(x: edge, y: rect.maxY), radius: s)
+            p.addLine(to: CGPoint(x: edge - 1, y: rect.minY + s))
+            p.closeSubpath()
+        }
+        return p
     }
 }
 
@@ -289,44 +382,111 @@ struct StatusDotGlyph: View {
     }
 }
 
-/// Draws every dot state beside a notch into one PNG: `T3Notch --render-dots out.png`.
+/// Draws the closed notch with its ear. `T3Notch --render-dots out.png` draws every dot state into
+/// one PNG (the README's picture). `T3Notch --render-notch <dir>` writes the checks of the ear:
+/// the states on a light and a dark menu bar, the hidden state, the selections' mark, the ear's
+/// outline with the notch drawn grey, the ear's growth in steps, and a screen without a notch.
 @MainActor
 enum DotPreview {
-    static func render(to path: String) {
-        let states: [(Store.Indicator, String)] = [
-            (.idle, "Idle, or no chat / T3 off"), (.running, "Running"), (.awaitingInput, "Asks a question"), (.needsYou, "Needs you"),
-            (.failed, "Failed"), (.done, "Reply you haven't seen"), (.hidden, "Hidden (overlay open)"),
-        ]
-        let view = VStack(alignment: .leading, spacing: 14) {
-            ForEach(Array(states.enumerated()), id: \.offset) { _, s in
+    private static let notch = CGSize(width: 190, height: 32)
+    private static let barWidth: CGFloat = 340
+
+    private static let states: [(Store.Indicator, String)] = [
+        (.idle, "Idle, or no chat / T3 off"), (.running, "Running"), (.awaitingInput, "Asks a question"), (.needsYou, "Needs you"),
+        (.failed, "Failed"), (.done, "Reply you haven't seen"), (.hidden, "Hidden (overlay open)"),
+    ]
+
+    /// A menu bar with the hardware notch in its middle and the ear's panel where
+    /// `StatusDotController.place` puts it.
+    private static func bar(_ indicator: Store.Indicator, marked: Bool = false, realNotch: Bool = true,
+                            barColor: Color = Color(white: 0.16), notchColor: Color = .black,
+                            earWidth: CGFloat? = nil) -> some View {
+        let height = realNotch ? notch.height : 24
+        let notchMinX = (barWidth - notch.width) / 2
+        let lead = NotchEarView.lead(realNotch: realNotch)
+        return ZStack(alignment: .topLeading) {
+            Rectangle().fill(barColor)
+            if realNotch {
+                UnevenRoundedRectangle(bottomLeadingRadius: NotchEarView.radius, bottomTrailingRadius: NotchEarView.radius,
+                                       style: .continuous)
+                    .fill(notchColor)
+                    .frame(width: notch.width, height: height)
+                    .offset(x: notchMinX)
+            }
+            Group {
+                if let earWidth {
+                    NotchEar(lead: lead, width: earWidth, radius: NotchEarView.radius, shoulder: NotchEarView.shoulder)
+                        .fill(.black)
+                } else {
+                    NotchEarView(indicator: indicator, marked: marked, realNotch: realNotch, animate: false)
+                }
+            }
+            .frame(width: NotchEarView.panelWidth(marked: marked, realNotch: realNotch), height: height)
+            .offset(x: notchMinX + notch.width - lead)
+        }
+        .frame(width: barWidth, height: height)
+        .clipShape(RoundedRectangle(cornerRadius: 6))
+    }
+
+    private static func sheet(_ rows: [(String, AnyView)]) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
                 HStack(spacing: 18) {
-                    ZStack {
-                        Rectangle().fill(Color(white: 0.16)) // menu bar
-                        HStack(spacing: 6) {
-                            UnevenRoundedRectangle(bottomLeadingRadius: 10, bottomTrailingRadius: 10)
-                                .fill(.black).frame(width: 190, height: 32)
-                            StatusDotGlyph(indicator: s.0, animate: false)
-                        }
-                        .offset(x: 15)
-                    }
-                    .frame(width: 300, height: 32)
-                    .clipShape(RoundedRectangle(cornerRadius: 6))
-                    Text(s.1).font(.system(size: 13)).foregroundStyle(.white)
+                    row.1
+                    Text(row.0).font(.system(size: 13)).foregroundStyle(.white)
                 }
             }
         }
         .padding(20)
         .background(Color(white: 0.08))
         .environment(\.colorScheme, .dark)
+    }
 
+    @discardableResult
+    private static func write(_ view: some View, to path: String) -> Bool {
         let renderer = ImageRenderer(content: view)
         renderer.scale = 2
         guard let image = renderer.nsImage, let tiff = image.tiffRepresentation,
-              let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) else {
-            print("render failed"); return
+              let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]),
+              (try? png.write(to: URL(fileURLWithPath: path))) != nil else {
+            print("render failed: \(path)"); return false
         }
-        try? png.write(to: URL(fileURLWithPath: path))
         print("wrote \(path)")
+        return true
+    }
+
+    static func render(to path: String) {
+        write(sheet(states.map { ($0.1, AnyView(bar($0.0))) }), to: path)
+    }
+
+    static func renderNotch(to dir: String) {
+        try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        func file(_ name: String) -> String { (dir as NSString).appendingPathComponent(name) }
+        let light = Color(white: 0.86)
+        write(sheet(states.map { ($0.1, AnyView(bar($0.0))) }), to: file("notch-states-dark.png"))
+        write(sheet(states.map { ($0.1, AnyView(bar($0.0, barColor: light))) }), to: file("notch-states-light.png"))
+        write(sheet([
+            ("No status: the notch keeps its size", AnyView(bar(.hidden, barColor: light))),
+            ("No status, notch drawn grey", AnyView(bar(.hidden, barColor: light, notchColor: Color(white: 0.4)))),
+        ]), to: file("notch-hidden.png"))
+        write(sheet([
+            ("Running, selections waiting", AnyView(bar(.running, marked: true, barColor: light))),
+            ("Reply, selections waiting", AnyView(bar(.done, marked: true))),
+        ]), to: file("notch-marked.png"))
+        // The notch grey, so the ear's own outline and its join with the notch show.
+        write(sheet([
+            ("Ear outline", AnyView(bar(.running, barColor: light, notchColor: Color(white: 0.4)))),
+            ("Ear outline, with mark", AnyView(bar(.done, marked: true, barColor: light, notchColor: Color(white: 0.4)))),
+        ]), to: file("notch-shape.png"))
+        let steps: [CGFloat] = [0, 0.25, 0.5, 0.75, 1]
+        write(sheet(steps.map { f in
+            ("Ear at \(Int(f * 100))%", AnyView(bar(.running, barColor: light, earWidth: NotchEarView.earWidth * f)))
+        }), to: file("notch-growth.png"))
+        write(sheet([
+            ("No hardware notch: running", AnyView(bar(.running, realNotch: false, barColor: light))),
+            ("No hardware notch: reply", AnyView(bar(.done, realNotch: false))),
+            ("No hardware notch: hidden", AnyView(bar(.hidden, realNotch: false))),
+        ]), to: file("notch-no-notch.png"))
     }
 }
 

@@ -282,6 +282,11 @@ if let i = CommandLine.arguments.firstIndex(of: "--render-dots"), CommandLine.ar
     MainActor.assumeIsolated { DotPreview.render(to: CommandLine.arguments[i + 1]) }
     exit(0)
 }
+// `--render-notch <dir>` draws the closed notch's ear (the status dot) in each state and quits.
+if let i = CommandLine.arguments.firstIndex(of: "--render-notch"), CommandLine.arguments.count > i + 1 {
+    MainActor.assumeIsolated { DotPreview.renderNotch(to: CommandLine.arguments[i + 1]) }
+    exit(0)
+}
 
 // `--render-card <dir>` draws the comment card's routing states and quits (see CardCheck.swift).
 MainActor.assumeIsolated { SelectRouteCheck.renderIfAsked() }

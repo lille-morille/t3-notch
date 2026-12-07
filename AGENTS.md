@@ -22,6 +22,11 @@ dev copy (`pkill -f "/T3 Notch Dev.app/Contents/MacOS/"`) and start the release
   to, sending, approvals, and protocol-break handling.
 - `Sources/T3Notch/NotchPanel.swift`: the panel, notch geometry, and keyboard shortcuts.
 - `Sources/T3Notch/OverlayView.swift`: the SwiftUI view.
+- `Sources/T3Notch/StatusDot.swift`: the status dot of the closed notch, in its own panel on the main
+  display. On a hardware notch the notch grows a black ear that holds the dot (`NotchEarView`, `NotchEar`);
+  the ear reaches 16pt into the notch to cover its round corner, so there is no seam. Without a hardware notch
+  the dot stands alone. `--render-notch <dir>` draws the ear's states to PNG files and quits;
+  `--render-dots <file>` draws the README's picture.
 - `Sources/T3Notch/SettingsWindow.swift`: the settings window: tabs on top, settings on the left, and on the
   right what the setting under the pointer does (`ExplainerPanel`). Check it with `--open-settings`
   (`-settingsTab routing` opens a tab). The Routing tab holds routing's switch, key, endpoint, model and

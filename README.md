@@ -56,8 +56,8 @@ The keys being pressed show in the bottom-right corner. [Watch the full-quality 
   paperclip beside the dot shows that selections wait in the island. A message that could not be sent comes
   back with Retry.
 - **Hand off to T3.** ⌘O opens the chat in T3 and carries your draft text and clips into T3's chat box.
-- **Status dot.** While the island is hidden, a dot right of the notch shows the chat's state. It hides while
-  an app is fullscreen.
+- **Status dot.** While the island is hidden, the notch grows a small black ear on its right that holds a dot
+  with the chat's state. It hides while an app is fullscreen.
 
 <table>
   <tr>
