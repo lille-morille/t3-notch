@@ -67,8 +67,8 @@ enum SelectRouteCheck {
         let route = CardRoute(stay: stay, model: model, toModel: kind == .routed)
         shown = nil
         let capture = select.onCapture
-        select.onCapture = { image, app, window, host in
-            capture(image, app, window, host)
+        select.onCapture = { image, app, window, host, path, element in
+            capture(image, app, window, host, path, element)
             DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
                 guard shown == nil else { return }
                 shown = route

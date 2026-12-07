@@ -260,6 +260,12 @@ model which chat a selection belongs to. The default is OpenRouter's Decisions e
   A pick sent to the chat now (⌘⏎) goes to the chat routing names, too.
 - The last opened chat wins, unless the model gives another chat at least 0.6. With the switch off, without a
   key, on an error or after the 1.5 s, the selection goes where it went before.
+- Before the first call, the app looks for evidence that ties a chat to the selection (at most 300 ms):
+  a chat whose messages of the last 2 days named the page's port (a dev server it started, as in
+  `fry:4366`) or the selected element's source file, found with T3's own message search; the chat that a
+  T3 Code window shows, when you select in that window; and the chat that got your last selection from
+  the same page or window. The model gets these as evidence on the chat's line. A selection in a T3 Code
+  window goes to the chat it shows at once, with no call.
 - No call when the island's draft already holds a selection (the next one goes with it), or when you pick a
   chat in the comment card (⇥ or its list).
 - The comment card shows the answer as it comes. The name on the left is where the selection goes; a chip
@@ -289,14 +295,24 @@ the clear crew task still went to its own chat.
 **What goes to the provider**, for each call:
 
 - A JPEG of the selection, at most 768 px on its longest side.
-- Your comment (only in the second call), the app's name, the window's title and the page's host (for example
-  `localhost:3000`), never the full address.
+- Your comment (only in the second call), the app's name, the window's title and the page's host with its
+  port (for example `localhost:3000`).
+- The page's path, without its query or fragment (at most 80 characters, for example `/settings`).
+- The selected page element in short (at most 200 characters): its kind and its own words when they are
+  at most 40 characters, its nearest three React components and its source file without line numbers, for
+  example `Card Title Ship weekly digest; components Card < EditView < Board; file /src/board/view.tsx`.
+  No other page text and no file contents.
 - For up to 30 chats (always the last opened one): the title, the project, the branch, when you last opened
   it, its last activity and its state.
+- For a chat with evidence: what ties it to the selection, for example "its messages named port 4366 of
+  the selected page in the last 2 days" or "it got the last selection from this page". Never the
+  messages themselves.
 - With **Send last messages** on, also each chat's last message (at most 200 characters).
 - Your rules, when you wrote any.
 
-The key is in the login Keychain (`<bundle id>.route-key`), never in a file, the settings or a log.
+The key is in the login Keychain (`<bundle id>.route-key`), never in a file, the settings or a log. The
+map of where your last selection from each page or window went (at most 200 places) is in the app's
+settings on this Mac, never sent but as the evidence line above.
 
 Measured on fry with 12 fake chats and 22 fake cases (`scripts/route-check`), each run twice: 42 right, 0
 wrong, 2 left alone (the chat stayed where it was although another was right). Cost: about $0.00018 per

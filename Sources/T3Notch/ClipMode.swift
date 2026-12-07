@@ -136,7 +136,8 @@ final class ClipController {
         var onPick: (NSImage, CGRect, String, _ now: Bool) -> Void = { _, _, _, _ in }
         /// The picture of the selection was taken (after the click, a drag or a new pick), with
         /// the app, the window title and the page host when known. Routing asks its model then.
-        var onCapture: (CGImage, _ app: String?, _ window: String?, _ host: String?) -> Void = { _, _, _, _ in }
+        var onCapture: (CGImage, _ app: String?, _ window: String?, _ host: String?, _ path: String?, _ element: String?) -> Void
+            = { _, _, _, _, _, _ in }
         /// ⇥ or a click on the card's chip chose one of routing's two chats (by id): the
         /// selection goes there, as a chat picked by hand does.
         var chooseRoute: (String) -> Void = { _ in }
@@ -958,24 +959,32 @@ final class ClipController {
         }
         if quick {
             note(nil)
-            select?.onCapture(image, app, window, nil)
+            select?.onCapture(image, app, window, nil, nil, nil)
             return
         }
         let picture = SendableImage(image)
+        // For routing: the page element's label, nearest components and source file (no page text).
+        let node = inWindow ? state.dom(for: rect) : nil
+        let label = inWindow ? state.label(for: rect) : nil
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let reading = ContinuousClock.now
-            let host = pageHost ?? web.flatMap { ref -> String? in
+            let url = web.flatMap { ref -> URL? in
                 AXUIElementSetMessagingTimeout(ref.element, 0.2)
-                guard let raw = PickReader.urlValue(ref.element, kAXURLAttribute), let url = URL(string: raw),
-                      let host = url.host else { return nil }
-                return url.port.map { "\(host):\($0)" } ?? host
+                return PickReader.urlValue(ref.element, kAXURLAttribute).flatMap(URL.init(string:))
             }
+            let page = node.flatMap { BrowserBridge.shared.describe($0) }
+            let pageURL = url ?? (page?["url"] as? String).flatMap(URL.init(string:))
+            let host = pageHost ?? pageURL.flatMap { u in u.host.map { h in u.port.map { "\(h):\($0)" } ?? h } }
             let read = ContinuousClock.now - reading
+            let path = RouteSignals.path(of: pageURL)
+            let element = RouteSignals.excerpt(label: RouteSignals.pageLabel(page) ?? label,
+                                               components: page?["components"] as? [String] ?? [],
+                                               source: page?["source"] as? String)
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
                     guard let self, !self.finished else { return }
                     note(read)
-                    self.select?.onCapture(picture.image, app, window, host)
+                    self.select?.onCapture(picture.image, app, window, host, path, element)
                 }
             }
         }
@@ -1236,6 +1245,12 @@ final class ClipState {
     func element(for rect: CGRect) -> AXUIElement? {
         guard let i = chain.firstIndex(where: { $0.isSame(as: rect) }) else { return nil }
         return chainElements[i]
+    }
+
+    /// The "role · name" label of a highlighted frame.
+    func label(for rect: CGRect) -> String? {
+        guard let i = chain.firstIndex(where: { $0.isSame(as: rect) }) else { return nil }
+        return chainLabels[i]
     }
 
     /// The page element behind a highlighted frame, if the browser extension found it.
