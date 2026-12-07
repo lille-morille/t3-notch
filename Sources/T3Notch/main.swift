@@ -316,6 +316,9 @@ if let i = CommandLine.arguments.firstIndex(of: "--render-notch"), CommandLine.a
 // `--render-card <dir>` draws the comment card's routing states and quits (see CardCheck.swift).
 MainActor.assumeIsolated { SelectRouteCheck.renderIfAsked() }
 
+// `--pick-check x,y ...` prints what the picker finds at each point and quits (see PickCheck.swift).
+MainActor.assumeIsolated { PickCheck.runIfAsked() }
+
 // `--new-chat-payload` and `--picker-check` print what a new chat would get and quit (see NewChatCheck.swift).
 MainActor.assumeIsolated { NewChatCheck.runIfAsked() }
 MainActor.assumeIsolated { RouteCorrectCheck.runIfAsked() }
