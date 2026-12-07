@@ -70,6 +70,7 @@ enum RouteLearning {
         c["host"] = t.selection.host
         c["path"] = t.selection.path
         c["element"] = t.selection.element
+        c["pickedBy"] = t.selection.pickedBy
         let minutes = { (d: Date?) in d.map { ($0.distance(to: t.at) / 6).rounded() / 10 } }
         c["chats"] = t.chats.filter { !$0.isNew }.map { ch -> [String: Any] in
             var o: [String: Any] = ["key": ch.key, "title": ch.title]
@@ -241,7 +242,8 @@ enum RouteLearning {
         guard let c = record(of: send)?["case"] as? [String: Any] else { return nil }
         return RouteSelection(jpeg: nil, comment: c["comment"] as? String ?? "", appName: c["app"] as? String,
                               windowTitle: c["window"] as? String, host: c["host"] as? String,
-                              path: c["path"] as? String, element: c["element"] as? String)
+                              path: c["path"] as? String, element: c["element"] as? String,
+                              pickedBy: c["pickedBy"] as? String)
     }
 
     // MARK: Failures

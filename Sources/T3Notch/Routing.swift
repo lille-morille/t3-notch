@@ -168,6 +168,8 @@ struct RouteSelection: Sendable {
     var path: String?
     /// The selected element in short: its label, nearest components and source file.
     var element: String?
+    /// How the selection was picked: `ax`, `dom`, `vision` or `region` (`PickSource`).
+    var pickedBy: String?
 }
 
 struct RouteAnswer: Sendable {
@@ -579,7 +581,8 @@ final class RouteSession {
 
     /// The picture of a new selection: ask now, so the answer is there before the comment is
     /// done. A later selection replaces it.
-    func capture(_ image: CGImage, app: String?, window: String?, host: String?, path: String? = nil, element: String? = nil) {
+    func capture(_ image: CGImage, app: String?, window: String?, host: String?, path: String? = nil, element: String? = nil,
+                 pickedBy: String? = nil) {
         generation += 1
         let mine = generation
         early?.cancel()
@@ -588,7 +591,8 @@ final class RouteSession {
         trace = nil
         let picture = SendableImage(image)
         let (client, chats, last, store) = (self.client, self.chats, lastOpened, self.store)
-        let hint = RouteSelection(jpeg: nil, appName: app, windowTitle: window, host: host, path: path, element: element)
+        let hint = RouteSelection(jpeg: nil, appName: app, windowTitle: window, host: host, path: path, element: element,
+                                  pickedBy: pickedBy)
         // What needs no search shows on the card at once. The answer after the searches (or the
         // model's) confirms or replaces it in place.
         let quick = RouteSignals.quick(hint, chats: chats, store: store)

@@ -303,7 +303,8 @@ returns a better one. Their order, timeouts, the tree switches and the merge liv
   it off at `end()` if it was off before.
 - Where the tree stops at something coarse (no element, one of 150x100 pt or more, an image), `ImageSource`
   adds parts of the picture taken at the start: the edges near the point joined at six distances, and the
-  flat area of one color. They are `vision` picks, and the sent record says `picked_by`. Scored on 322
+  flat area of one color. They are `vision` picks. The sent record says `picked_by` (`ax`, `dom`, `vision` or `region`), and
+  routing keeps it as `pickedBy` in its eval cases (`PickFacts` → `RouteSelection`). Scored on 322
   Accessibility boxes in seven apps: 51% at the first level picked, 72% within the levels, 1.3 ms a pick.
   Vision's subject, saliency and rectangle requests found 0 to 12%. SAM 2.1 tiny (Core ML, Apache-2.0)
   found 52% with its top mask and 64% within its three, at 10.8 ms a pick after a 204 ms encode, but it is
@@ -315,7 +316,8 @@ no extension calls and no coordinate conversions. A new way of picking is a new 
 at each point (global points, top-left origin), and quits. It takes no event. Like select mode it puts a
 click-through overlay over the screens (faintly red, so a picture with red in it has the overlay).
 `--pick-dot x,y` adds a small T3 Notch window there, `--pick-shot <file>` saves the frozen picture, and
-`--pick-settle` holds the pointer still for 0.8 s at each point.
+`--pick-settle` holds the pointer still for 0.8 s at each point. `--pick-context` prints the record a comment
+on the last pick would send and the eval case routing would keep.
 
 ## Moving a draft
 

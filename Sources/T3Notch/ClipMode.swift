@@ -128,9 +128,11 @@ final class ClipController {
         /// end of select mode brings the clip a moment later.
         var onPick: (NSImage, CGRect, String, _ now: Bool) -> Void = { _, _, _, _ in }
         /// The picture of the selection was taken (after the click, a drag or a new pick), with
-        /// the app, the window title and the page host when known. Routing asks its model then.
-        var onCapture: (CGImage, _ app: String?, _ window: String?, _ host: String?, _ path: String?, _ element: String?) -> Void
-            = { _, _, _, _, _, _ in }
+        /// the app, the window title, the page host and how it was picked, when known. Routing asks
+        /// its model then.
+        var onCapture: (CGImage, _ app: String?, _ window: String?, _ host: String?, _ path: String?, _ element: String?,
+                         _ pickedBy: String?) -> Void
+            = { _, _, _, _, _, _, _ in }
         /// ⇥ or a click on the card's chip chose one of routing's two chats (by id): the
         /// selection goes there, as a chat picked by hand does.
         var chooseRoute: (String) -> Void = { _ in }
@@ -850,7 +852,7 @@ final class ClipController {
                 let read = facts.read.map { ", page host \(ms($0)) ms" } ?? ""
                 Routing.log.notice("picture \(ms(.now - picked), privacy: .public) ms after the pick\(read, privacy: .public)")
             }
-            self.select?.onCapture(image, facts.app, facts.window, facts.host, facts.path, facts.element)
+            self.select?.onCapture(image, facts.app, facts.window, facts.host, facts.path, facts.element, facts.pickedBy)
         }
     }
 

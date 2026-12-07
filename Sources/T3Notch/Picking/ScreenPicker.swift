@@ -36,6 +36,8 @@ struct PickFacts: Sendable {
     var host: String?
     var path: String?
     var element: String?
+    /// How the pick was made (`PickSource`'s raw value).
+    var pickedBy: String?
     /// How long the page address took to read; nil when it was not read.
     var read: Duration?
 }
@@ -370,8 +372,7 @@ final class ScreenPicker {
         // screens is cut to this one).
         let shot = frozen.max(by: { area($0.rect.intersection(rect)) < area($1.rect.intersection(rect)) })
         let shotImage = shot.flatMap { $0.image.map(SendableImage.init) }, shotRect = shot?.rect ?? .null
-        let pickedBy = current.flatMap { $0.frame.isSame(as: rect) ? $0.source : nil }
-            ?? index(of: rect).map(source(at:)) ?? .region
+        let pickedBy = pickedBy(rect)
         queue.run({
             var ctx = PickReader.read(pid: p.pid, windowID: p.windowID, windowFrame: p.window, clipFrame: rect,
                                       element: element?.element, subtree: node == nil,
@@ -383,6 +384,11 @@ final class ScreenPicker {
         return true
     }
 
+    /// How the part at `rect` was picked: the current pick's source, a level's, or a region.
+    private func pickedBy(_ rect: CGRect) -> PickSource {
+        current.flatMap { $0.frame.isSame(as: rect) ? $0.source : nil } ?? index(of: rect).map(source(at:)) ?? .region
+    }
+
     /// The pick's picture and what routing may know of it. The page's address is read off the
     /// main thread: the app may not answer. `quick` answers at once, without the address.
     /// Nothing comes when there is no pick or no picture.
@@ -391,7 +397,8 @@ final class ScreenPicker {
         let p = probe
         let inWindow = p.pid != 0 && !p.window.isNull && p.window.contains(CGPoint(x: rect.midX, y: rect.midY))
         let base = PickFacts(app: inWindow ? NSRunningApplication(processIdentifier: p.pid)?.localizedName : nil,
-                             window: inWindow ? PickReader.windowTitle(p.windowID) : nil)
+                             window: inWindow ? PickReader.windowTitle(p.windowID) : nil,
+                             pickedBy: pickedBy(rect).rawValue)
         if quick {
             done(image, base)
             return

@@ -1740,8 +1740,8 @@ final class PanelController {
             onEnd: { [weak self] end in self?.selectEnded(end, islandHadKeys: islandHadKeys, inTour: inTour) })
         if inTour { select.onScroll = { [weak self] in self?.onboardingSelectScrolled() } }
         select.onPick = { [weak self] image, rect, comment, now in self?.picked(image, rect, comment, now: now) }
-        select.onCapture = { [weak self] image, app, window, host, path, element in
-            self?.route?.capture(image, app: app, window: window, host: host, path: path, element: element)
+        select.onCapture = { [weak self] image, app, window, host, path, element, pickedBy in
+            self?.route?.capture(image, app: app, window: window, host: host, path: path, element: element, pickedBy: pickedBy)
         }
         // A swap on the card's chip is the user's choice: as a chat picked by hand.
         select.chooseRoute = { [weak self] id in

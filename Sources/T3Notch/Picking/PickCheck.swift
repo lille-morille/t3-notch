@@ -11,7 +11,7 @@ import AppKit
 /// window of T3 Notch at that point, as the status dot is. `--pick-shot` saves the frozen
 /// picture of the main screen, as select mode takes it at the start. `--pick-settle` holds the
 /// pointer still for 0.8 s at each point and prints the pick after that. `--pick-context` prints
-/// what a comment on the last pick would send about it.
+/// what a comment on the last pick would send about it, and the eval case routing would keep.
 @MainActor
 enum PickCheck {
     static func runIfAsked() {
@@ -74,6 +74,21 @@ enum PickCheck {
             }
             let text = entry.flatMap { try? JSONEncoder().encode($0) }.flatMap { String(data: $0, encoding: .utf8) }
             print("context: \(text ?? "none")")
+            // What routing gets and keeps as an eval case, by the path select mode uses.
+            var facts: PickFacts?
+            picker.facts(quick: false) { _, f in facts = f }
+            let start = ContinuousClock.now
+            while facts == nil, ContinuousClock.now - start < .seconds(3) { spin(0.01) }
+            if let f = facts {
+                let selection = RouteSelection(appName: f.app, windowTitle: f.window, host: f.host, path: f.path,
+                                               element: f.element, pickedBy: f.pickedBy)
+                let trace = RouteTrace(selection: selection, chats: [], signals: RouteCaseSignals(), lastOpened: "")
+                let c = RouteLearning.caseObject(trace, name: "check", expect: "", tags: [], image: nil)
+                let keys = ["app", "window", "host", "path", "element", "pickedBy"].filter { c[$0] != nil }
+                print("case: " + keys.map { "\($0)=\(c[$0]!)" }.joined(separator: " "))
+            } else {
+                print("case: none")
+            }
         }
         if let file = value(after: "--pick-shot") {
             var shots: [FrozenScreen]?
