@@ -385,8 +385,9 @@ final class ClipController {
     // MARK: Select mode
 
     /// ⌃⌥ is held in some app. Shows the element under the pointer on the live screen. The app
-    /// keeps the focus and the pointer: the overlays let clicks through, and an event tap takes
-    /// the scroll (levels) and the left button (the comment). Nil when the tap is not allowed
+    /// keeps the focus: the overlays let clicks through, and an event tap takes the scroll
+    /// (levels), the left button (the comment) and the pointer's moves (so hover effects in the
+    /// app do not change what is under the pointer). Nil when the tap is not allowed
     /// (no Accessibility).
     static func startSelecting(_ select: Select) -> ClipController? {
         let controller = ClipController(select: select, onFinish: { _, _ in })
@@ -510,8 +511,11 @@ final class ClipController {
             if !SelectTrigger.isHeld(event.flags) { release() }
             return false
         case .mouseMoved:
+            // The pointer still moves, but the app does not see it: its hover state stays as it
+            // was when the keys went down. Else pointing at an element that hides on hover (a
+            // chat row's status in T3 Code) hides it before it can be picked.
             hover(p)
-            return false
+            return true
         case .leftMouseDown:
             pressAt = p
             return true
