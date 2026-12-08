@@ -1,6 +1,6 @@
 import AppKit
 
-/// `T3Notch --composer-live at [query] [--chat <thread id>] [--machine <name>]`: the `@` list
+/// `T3Notch --composer-live at [query] [--chat <thread id>] [--machine <name>]`: the `@` list. (`--composer-live projects`: what ⌘N lists, see `newChatProjects`.)
 /// against the real servers, with the saved tokens, and quits. It runs the app's own store and
 /// search code read-only (`Store.readOnly`): no token is minted, no pairing asked for, nothing
 /// is written in T3 or on disk, and the running app is left alone.
@@ -21,11 +21,12 @@ enum ComposerLive {
         }
         var rest = Array(args[(i + 1)...].prefix { !$0.hasPrefix("--") })
         if rest.first == "at" { rest.removeFirst() }
+        let projects = rest.first == "projects"
         let query = rest.first ?? ""
         Store.readOnly = true
         ComposerCandidates.echo = true
         Task { @MainActor in
-            await run(query: query, chat: value("--chat"), machine: value("--machine"))
+            if projects { await newChatProjects() } else { await run(query: query, chat: value("--chat"), machine: value("--machine")) }
             exit(0)
         }
         Task { @MainActor in
@@ -49,6 +50,58 @@ enum ComposerLive {
             try? await Task.sleep(for: .milliseconds(200))
         }
         return ok()
+    }
+
+    /// `--composer-live projects`: what ⌘N would list on the real servers, by machine, from the
+    /// first moment after the start until the links have loaded. Counts only, no names.
+    private static func newChatProjects() async {
+        say("read-only; bundle \(Bundle.main.bundleIdentifier ?? "none (bare binary: no island settings)")")
+        guard T3Runtime.current() != nil else { say("T3 is not running here"); return }
+        let store = Store()
+        let start = Date()
+        store.start()
+        var last = ""
+        func sample() {
+            var parts = ["this Mac \(store.connection)"]
+            func n(_ env: String) -> (all: Int, listed: Int) {
+                (store.projects.keys.filter { $0.hasPrefix(env + "/") }.count,
+                 store.newChatProjects.filter { ($0["key"].string ?? "").hasPrefix(env + "/") }.count)
+            }
+            if let env = store.environmentId { let c = n(env); parts.append("\(c.listed) of \(c.all) projects") }
+            for env in store.linked.values.sorted(by: { $0.label < $1.label }) {
+                let c = n(env.id)
+                parts.append("\(env.label) \(env.state): \(c.listed) of \(c.all)")
+            }
+            let listed = store.newChatProjects.count
+            let line = "⌘N lists \(listed)" + (listed == 0 ? " and says \"\(store.newChatEmptyReason(query: ""))\"" : "")
+                + "; " + parts.joined(separator: ", ")
+            if line != last { say(String(format: "%5.1f s  ", Date().timeIntervalSince(start)) + line); last = line }
+        }
+        let end = Date().addingTimeInterval(30)
+        while Date() < end {
+            sample()
+            if store.connection == .connected, !store.linked.isEmpty,
+               store.linked.values.allSatisfy({ $0.state != .connecting }), Date().timeIntervalSince(start) > 8 { break }
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        sample()
+        // Why a project is left out, by reason.
+        let all = store.projects.values
+        say("left out: \(all.filter { ($0["workspaceRoot"].string ?? "").hasSuffix("/.t3/scratch") }.count) scratch, "
+            + "\(all.filter { !$0["deletedAt"].isNull }.count) deleted, \(all.filter { $0["key"].string == nil }.count) with no key")
+        // The ranking on the real projects, with no draft (so no model call) and no selection.
+        let picker = PickerState()
+        picker.showProjects(fromList: false)
+        let routing = NewChatRouting()
+        routing.onOffer = { why, r in
+            let rows = store.newChatPickerRows(query: "", ranking: r)
+            let top = rows.first
+            say("ranking (\(why)): \(rows.count) rows; top row: \(top?["current"].bool == true ? "current" : "not current")"
+                + (top?["sure"].bool == true ? ", sure" : "") + (top?["environmentLabel"].string != nil ? ", on a linked machine" : ", on this Mac")
+                + "; \(Set(r.probabilities.values.map { ($0 * 100).rounded() }).count) distinct scores; local \(routing.localMicros) µs")
+        }
+        routing.start(store: store, picker: picker, draft: "", clips: [], frontApp: NSWorkspace.shared.frontmostApplication)
+        try? await Task.sleep(for: .seconds(1.5))
     }
 
     private static func run(query: String, chat wantedChat: String?, machine: String?) async {

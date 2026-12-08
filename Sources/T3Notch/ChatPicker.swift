@@ -110,6 +110,13 @@ struct ChatPicker: View {
                     ZStack(alignment: .topLeading) {
                         PickerHighlight(ui: ui, proxy: proxy)
                         PickerRows(rows: rows, projects: store.projects, ui: ui, onPick: onPick, onMove: onMove)
+                        // ⌘N with no project to show: one line that says why, never a bare beep.
+                        if ui.projects && rows.isEmpty {
+                            Text(store.newChatEmptyReason(query: ui.query))
+                                .font(.system(size: 12)).foregroundStyle(.secondary)
+                                .padding(.horizontal, 10).padding(.vertical, 7)
+                                .transition(.opacity)
+                        }
                     }
                     .coordinateSpace(.named("pickerRows"))
                 }

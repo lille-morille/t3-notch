@@ -367,7 +367,14 @@ result waits until the search changes. The top row has a quiet mark only when ro
 `Routing.sureAt`. A pick is not a routing correction: the corrections store maps a selection's place to a
 chat, and a ⌘N pick has no selection. ⏎ makes its new-chat key the
 focused place. ⎋ goes back to the chats when it came from them, ⌫ in an empty search always (as T3).
-With one project, ⌘N goes to its new chat at once, as T3 does. Nothing is made in T3 before the send:
+Unlike T3, the list opens also with one project or none: with none it says why in one line
+(`Store.newChatEmptyReason`: T3 not running, connecting, still loading, or no projects) and fills in as the
+projects load, so ⌘N never fails without a word. In peek the island takes no keys, so ⌘N stays the app's in
+front. Each named shortcut that reaches the island (⎋, ⌘ with a key, ⌃J/K/N/P) writes one line in the `keys`
+log category (`KeyLog`): handled, passed on, or refused, and why (the window is not key, the tour, the card or
+the composer's list has the keys, an input method is composing). Typed text is never logged. Read it with
+`log show --last 10m --predicate 'category == "keys"'`. `T3Notch --composer-live projects` prints, read-only,
+what ⌘N lists on the real servers per machine from the first moment after the start, and the ranking. Nothing is made in T3 before the send:
 `Store.send` to a new-chat key calls `launchChat`, which stores the pictures with a new thread id (as T3's
 composer does), builds the message with `messageParts` (the same as a send to a chat) and calls
 `orchestration.launchThread` on the project's own server (so a linked environment works too, with its
@@ -486,7 +493,7 @@ whose worktree is gone (`workspace_root_not_found`) searches its project's folde
 back to `git ls-files`. A bare `@` also lists projects and machines, so the list never stays shut.
 
 `T3Notch --composer-live at [query] [--chat <thread id>] [--machine <name>]` runs that `@` path against
-the real servers with the saved tokens, read-only (`Store.readOnly`: no new token, no pairing, no writes),
+the real servers with the saved tokens (`projects` in place of `at`: what ⌘N lists, see New chats), read-only (`Store.readOnly`: no new token, no pairing, no writes),
 and quits. It prints the scopes each server grants, the chat's machine and folder, the `composer` log
 lines, and the rows by kind: a count and the first title. Run it from inside the installed app
 (`Contents/MacOS/T3Notch`) to use the island's chat; it does not touch the running copy. The app logs the

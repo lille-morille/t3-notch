@@ -272,9 +272,10 @@ final class ComposerCheck {
     private func projectSteps() {
         let ui = panel.ui
         let folder = Self.shot
-        // A copy started from a shell may not get a key window, and then the key monitor hears
-        // nothing: each key goes to the island's key handler, then to the focused field, as
-        // the monitor and AppKit would pass it.
+        // The keys go through the app's event queue (`NSApp.postEvent`), so through AppKit and the
+        // island's key monitor, as a real press does. A locked screen gives no window the
+        // keyboard: then the monitor refuses them (the `keys` log says so) and each key goes to
+        // the island's key handler, then to the focused field, as the monitor and AppKit would.
         func post(_ code: UInt16, _ characters: String, _ flags: NSEvent.ModifierFlags = []) {
             guard !panel.panel.isKeyWindow else { self.post(code, characters, flags); return }
             guard let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags,
@@ -283,7 +284,8 @@ final class ComposerCheck {
                                                charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code) else { return }
             if !panel.keyForCheck(event) { panel.panel.firstResponder?.keyDown(with: event) }
         }
-        Self.log("island window key: \(panel.panel.isKeyWindow)")
+        Self.log("island window key: \(panel.panel.isKeyWindow), key path: "
+                 + (panel.panel.isKeyWindow ? "NSApp.postEvent (real queue and key monitor)" : "the island's key handler (no key window here)"))
         // The routing signals are fakes: no Accessibility read, none of the user's rules, no call.
         let routing = panel.newChatRouting
         routing.frontWindowForCheck = ("Finder", "")
@@ -311,7 +313,10 @@ final class ComposerCheck {
             { for c in text { post([Character("s"): 1, "t": 17, "o": 31][c] ?? 0, String(c)) } }
         }
         let steps: [(String, () -> Void, String?)] = [
-            ("⌘K", { post(40, "k", .command) }, "1-palette"),
+            // One ⌘N through the app's event queue, whatever the window: with no key window the
+            // key monitor must refuse it and say so in the `keys` log.
+            ("⌘N through the event queue", { self.post(45, "n", .command) }, nil),
+            ("⌘K", { self.panel.setPicker(false); post(40, "k", .command) }, "1-palette"),
             ("⌘N", { post(45, "n", .command) }, "2-picker"),
             ("Esc", { post(53, "\u{1B}") }, nil),
             ("Esc", { post(53, "\u{1B}") }, nil),

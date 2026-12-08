@@ -224,8 +224,17 @@ final class PanelController {
             return event
         }
         localKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            guard let self, self.panel.isKeyWindow else { return event }
-            return MainActor.assumeIsolated { self.handleKey(event) } ? nil : event
+            guard let self else { return event }
+            return MainActor.assumeIsolated {
+                guard self.panel.isKeyWindow else {
+                    // Another window of the app has the keyboard while the island shows.
+                    if self.ui.mode != .hidden, let name = KeyLog.shortcut(event) {
+                        KeyLog.note(name, "refused: the island window is not key")
+                    }
+                    return false
+                }
+                return self.loggedKey(event)
+            } ? nil : event
         }
         ui.onAdvanceQuestion = { [weak self] in self?.advanceQuestion() }
         ui.onPreviousQuestion = { [weak self] in self?.previousQuestion() }
@@ -1448,12 +1457,24 @@ final class PanelController {
     }
 
     /// Overlay shortcuts. Returns true when the key was handled.
+    /// `handleKey`, with a `keys` log line for a named shortcut (`KeyLog`).
+    private func loggedKey(_ event: NSEvent) -> Bool {
+        keyNote = nil
+        let used = handleKey(event)
+        if let name = KeyLog.shortcut(event) {
+            KeyLog.note(name, (used ? "handled" : "passed on") + (keyNote.map { ": " + $0 } ?? ""))
+        }
+        return used
+    }
+
     private func handleKey(_ event: NSEvent) -> Bool {
-        if handleOnboardingKey(event) { return true }
+        if handleOnboardingKey(event) { keyNote = "the tour has the keys"; return true }
         // An input method is composing: every key is its own until the text is in.
-        if (panel.firstResponder as? NSTextView)?.hasMarkedText() == true { return false }
-        if ui.composer.isOpen, panel.firstResponder is DraftTextView, let used = handleComposerKey(event) { return used }
-        if let used = handleCardKey(event) { return used }
+        if (panel.firstResponder as? NSTextView)?.hasMarkedText() == true { keyNote = "an input method is composing"; return false }
+        if ui.composer.isOpen, panel.firstResponder is DraftTextView, let used = handleComposerKey(event) {
+            keyNote = "the composer's list has the keys"; return used
+        }
+        if let used = handleCardKey(event) { keyNote = "the question card has the keys"; return used }
         // ⌃N, ⌃P and ⌃K are text keys while there is text to move in.
         if let step = Self.vimStep(event), ui.pickerOpen || (ui.draft.isEmpty && ui.editingClip == nil) {
             if ui.pickerOpen { movePicker(by: step) } else { scrollReply(by: step) }
@@ -1802,11 +1823,13 @@ final class PanelController {
     private(set) var lastSend: RouteLearning.Send?
     /// The wrong-route shortcut opened the chat list: a pick sends the note there.
     private var wrongRoutePending: (send: RouteLearning.Send, failure: URL?)?
+    /// What the `keys` log adds to the shortcut that is being handled (`loggedKey`).
+    private var keyNote: String?
     private let wrongControl = WrongRouteControl()
     var wrongControlForCheck: WrongRouteControl { wrongControl }
     var pickerOpenForCheck: Bool { ui.pickerOpen }
     /// A key as the island's key monitor gets it, for a check whose window cannot become key.
-    func keyForCheck(_ event: NSEvent) -> Bool { handleKey(event) }
+    func keyForCheck(_ event: NSEvent) -> Bool { loggedKey(event) }
     var notchRectForCheck: NSRect { geometry.notchRect }
     /// ⏎ was pressed and routing decides where the selection lands; the landing waits for it.
     private var landingRoute: Task<Void, Never>?
@@ -2211,21 +2234,13 @@ final class PanelController {
     }
 
     /// ⌘N, as T3's `chat.new`: the list shows the projects, likeliest first and highlighted
-    /// (`NewChatRouting`), so ⏎ starts the new chat where it most likely belongs. With one project,
-    /// its new chat at once, as T3 does.
+    /// (`NewChatRouting`), so ⏎ starts the new chat where it most likely belongs. The list always
+    /// opens, also with one project or none: with none it says why in one line
+    /// (`Store.newChatEmptyReason`) and fills in as the projects load.
     func showNewChatPicker() {
-        let projects = store.newChatProjects
-        guard !projects.isEmpty else { NSSound.beep(); return }
-        if projects.count == 1, let key = projects[0]["key"].string {
-            withAnimation(Motion.content) {
-                store.focusedThreadId = Store.newChatKey(project: key)
-                ui.pickerOpen = false
-                ui.picker.query = ""
-            }
-            focusTextField()
-            return
-        }
-        if ui.pickerOpen && ui.picker.projects { return }
+        let count = store.newChatProjects.count
+        keyNote = count == 0 ? "no projects: " + store.newChatEmptyReason(query: "") : "\(count) projects"
+        if ui.pickerOpen && ui.picker.projects { keyNote = "the projects already show"; return }
         let fromList = ui.pickerOpen
         ui.composer.close()
         withAnimation(Motion.content) {
