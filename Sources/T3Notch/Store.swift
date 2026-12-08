@@ -459,7 +459,9 @@ final class Store {
     var pullRequestRecords: [String: JSON] = [:]
     /// A run started from the overlay finished and the overlay hasn't been opened since.
     private(set) var unseenReply = false
-    func markReplySeen() { unseenReply = false; doneElsewhere = [] }
+    /// The chat whose run ended unseen: the focus can move on before you look.
+    private(set) var unseenReplyKey: String?
+    func markReplySeen() { unseenReply = false; unseenReplyKey = nil; doneElsewhere = [] }
 
     /// The status shown by the dot next to the notch while the overlay is hidden. `needsYou`:
     /// a chat waits for your approval, or other chats wait for you. `broken`: T3 sent what this
@@ -506,7 +508,7 @@ final class Store {
         if let request = pendingRequest { return request.kind == "user_input" ? .awaitingInput : .needsYou }
         if isTargetActive { return .running }
         if targetStatus == "failed" { return .failed }
-        if unseenReply { return .done }
+        if unseenReply, unseenReplyKey == nil || unseenReplyKey == targetThreadId { return .done }
         return .idle
     }
 
@@ -543,7 +545,7 @@ if waitingCount >= 2 { return DotCause(words: "\(waitingCount) chats wait for yo
         case .failed:
             return DotCause(words: "Failed: \(title(target))", key: target)
         case .done:
-            if unseenReply { return DotCause(words: "Done: \(title(target))", key: target) }
+            if unseenReply { return DotCause(words: "Done: \(title(unseenReplyKey ?? target))", key: unseenReplyKey ?? target) }
 if doneElsewhere.count >= 2 { return DotCause(words: "\(doneElsewhere.count) chats are done") }
             let key = doneElsewhere.first
             return DotCause(words: "Done: \(title(key))", key: key)
@@ -1532,6 +1534,7 @@ if doneElsewhere.count >= 2 { return DotCause(words: "\(doneElsewhere.count) cha
         if active.contains(oldStatus), !active.contains(newStatus) {
             awaitingThreadId = nil
             unseenReply = true
+            unseenReplyKey = id
             if Settings.showWhenChatFinishes { onAttentionNeeded?(.finished) }
         }
     }
