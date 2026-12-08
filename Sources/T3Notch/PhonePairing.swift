@@ -22,7 +22,7 @@ enum PhonePairing {
         let kind: Kind
     }
 
-    /// A one-time pairing code ready to render as a QR code or copy as a `t3notch://pair` link.
+    /// One machine's issued pairing credential.
     struct IssuedCode: Equatable, Sendable {
         let targetId: String
         let targetLabel: String
@@ -33,9 +33,26 @@ enum PhonePairing {
         var hostLabel: String {
             URL(string: origin)?.host() ?? origin
         }
+    }
 
-        func url(openRouterKey: String? = nil) -> String {
-            PhonePairing.pairingURL(origin: origin, code: credential, openRouterKey: openRouterKey)
+    /// A single QR bundle covering all reachable machines (plus the routing key when set).
+    struct IssuedBundle: Equatable, Sendable {
+        let codes: [IssuedCode]
+        let skipped: [String]
+        let includesRoutingKey: Bool
+        let payloadURL: String
+
+        var expiresAt: Date {
+            codes.map(\.expiresAt).min() ?? Date()
+        }
+
+        var title: String {
+            codes.map(\.targetLabel).joined(separator: " · ")
+        }
+
+        var subtitle: String {
+            let countLabel = codes.count == 1 ? (codes[0].hostLabel) : "\(codes.count) machines"
+            return includesRoutingKey ? "\(countLabel) · Auto-routing ready" : countLabel
         }
     }
 
@@ -47,27 +64,39 @@ enum PhonePairing {
     /// Scopes requested for the iPhone companion app, matching `LinkedEnvironment.scopes`.
     static let scopes = ["orchestration:read", "orchestration:operate", "filesystem:read"]
 
-    /// Builds the `t3notch://pair` URL parsed by `PairingPayload` on iOS and opened by Camera.
-    static func pairingURL(origin: String, code: String, openRouterKey: String? = nil) -> String {
+    /// Builds a single `t3notch://pair` URL covering one or more machines plus an optional routing key.
+    static func pairingURL(codes: [IssuedCode], openRouterKey: String? = nil) -> String {
+        guard let first = codes.first else { return "t3notch://pair" }
         var comps = URLComponents()
         comps.scheme = "t3notch"
         comps.host = "pair"
         var items: [URLQueryItem] = [
-            URLQueryItem(name: "server", value: origin),
-            URLQueryItem(name: "code", value: code),
+            URLQueryItem(name: "server", value: first.origin),
+            URLQueryItem(name: "code", value: first.credential),
         ]
+        if !first.targetLabel.isEmpty {
+            items.append(URLQueryItem(name: "name", value: first.targetLabel))
+        }
+        for (offset, extra) in codes.dropFirst().enumerated() {
+            let n = offset + 2
+            items.append(URLQueryItem(name: "server\(n)", value: extra.origin))
+            items.append(URLQueryItem(name: "code\(n)", value: extra.credential))
+            if !extra.targetLabel.isEmpty {
+                items.append(URLQueryItem(name: "name\(n)", value: extra.targetLabel))
+            }
+        }
         if let key = openRouterKey?.trimmingCharacters(in: .whitespacesAndNewlines), !key.isEmpty {
             items.append(URLQueryItem(name: "openrouter", value: key))
         }
         comps.queryItems = items
-        return comps.string ?? "t3notch://pair?server=\(origin)&code=\(code)"
+        return comps.string ?? "t3notch://pair?server=\(first.origin)&code=\(first.credential)"
     }
 
     /// Renders a crisp monochrome QR code `CGImage` for `payload`, or nil if CoreImage fails.
     static func qrImage(for payload: String) -> CGImage? {
         let filter = CIFilter.qrCodeGenerator()
         filter.message = Data(payload.utf8)
-        filter.correctionLevel = "M"
+        filter.correctionLevel = payload.utf8.count > 220 ? "L" : "M"
         guard let output = filter.outputImage else { return nil }
         return CIContext().createCGImage(output, from: output.extent)
     }
@@ -90,6 +119,42 @@ enum PhonePairing {
                                kind: .linked(environmentId: env.id, cachedBase: env.httpBase)))
         }
         return list
+    }
+
+    /// Issues one-time pairing codes for all `targets` in parallel and packs them into one bundle.
+    @MainActor
+    static func issueAll(targets: [Target], store: Store, openRouterKey: String?) async throws -> IssuedBundle {
+        guard !targets.isEmpty else {
+            throw PairingError(message: "No reachable T3 Code machines found.")
+        }
+        let tasks: [Task<Result<IssuedCode, Error>, Never>] = targets.map { target in
+            Task { @MainActor in
+                do {
+                    return .success(try await issue(for: target, store: store))
+                } catch {
+                    return .failure(error)
+                }
+            }
+        }
+        var codes: [IssuedCode] = []
+        var skipped: [String] = []
+        var firstError: Error?
+        for (idx, task) in tasks.enumerated() {
+            switch await task.value {
+            case .success(let code):
+                codes.append(code)
+            case .failure(let err):
+                skipped.append(targets[idx].label)
+                if firstError == nil { firstError = err }
+            }
+        }
+        guard !codes.isEmpty else {
+            throw firstError ?? PairingError(message: "Could not issue a pairing code.")
+        }
+        let trimmedKey = openRouterKey?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let keyToInclude = (trimmedKey?.isEmpty == false) ? trimmedKey : nil
+        let url = pairingURL(codes: codes, openRouterKey: keyToInclude)
+        return IssuedBundle(codes: codes, skipped: skipped, includesRoutingKey: keyToInclude != nil, payloadURL: url)
     }
 
     /// Issues a one-time pairing code for `target`.
