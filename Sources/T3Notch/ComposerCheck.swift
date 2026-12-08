@@ -316,6 +316,32 @@ final class ComposerCheck {
             // One ⌘N through the app's event queue, whatever the window: with no key window the
             // key monitor must refuse it and say so in the `keys` log.
             ("⌘N through the event queue", { self.post(45, "n", .command) }, nil),
+            // One ⌘N into the session, as the keyboard sends it: the island's key tap must take
+            // it (the `keys` log says "tap saw it") and keep it from every app.
+            ("⌘N through the session", {
+                Self.log("key tap \(self.panel.keyTap.isRunning ? "on" : "off")")
+                let down = CGEvent(keyboardEventSource: nil, virtualKey: 45, keyDown: true)
+                let up = CGEvent(keyboardEventSource: nil, virtualKey: 45, keyDown: false)
+                down?.flags = .maskCommand
+                up?.flags = .maskCommand
+                down?.post(tap: .cghidEventTap)
+                up?.post(tap: .cghidEventTap)
+            }, nil),
+            // A locked screen gives the tap no keys: the same events go to its callback directly.
+            ("⌘N into the key tap's callback", {
+                func key(_ code: CGKeyCode, _ flags: CGEventFlags) -> CGEvent? {
+                    let e = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: true)
+                    e?.flags = flags
+                    return e
+                }
+                guard let plain = key(0, []), let copy = key(8, .maskCommand), let n = key(45, .maskCommand) else { return }
+                let start = ContinuousClock.now
+                var kept = 0
+                for _ in 0..<10_000 where self.panel.keyTap.feedForCheck(plain) { kept += 1 }
+                let each = (ContinuousClock.now - start).seconds / 10_000 * 1e9
+                Self.log("key tap: plain \"a\" kept \(kept) of 10000, \(Int(each)) ns each; "
+                         + "⌘C kept \(self.panel.keyTap.feedForCheck(copy)); ⌘N kept \(self.panel.keyTap.feedForCheck(n))")
+            }, "7-tap-n"),
             ("⌘K", { self.panel.setPicker(false); post(40, "k", .command) }, "1-palette"),
             ("⌘N", { post(45, "n", .command) }, "2-picker"),
             ("Esc", { post(53, "\u{1B}") }, nil),
