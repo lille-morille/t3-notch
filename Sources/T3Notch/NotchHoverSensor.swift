@@ -46,8 +46,9 @@ final class NotchHoverSensor {
         guard rects != windows.map(\.frame) else { return }
         windows.forEach { $0.orderOut(nil) }
         windows = rects.map(makeWindow)
-        // A pointer that is on a notch already gets no mouse-entered event.
-        if !rects.isEmpty, rects.contains(where: { NSMouseInRect(NSEvent.mouseLocation, $0, false) }) { onPointer?() }
+        // A pointer that is on a notch already gets no mouse-entered event, and one that was on
+        // a window that went gets no mouse-exited event: say where it is now.
+        onPointer?()
     }
 
     private func makeWindow(_ rect: NSRect) -> NSPanel {

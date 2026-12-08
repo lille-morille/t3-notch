@@ -384,7 +384,7 @@ struct OverlayView: View {
         [store.connection.hashValue, store.protocolBreak?.reason, store.pendingRequest?.id,
          store.pendingRequest?.item != nil, store.pendingRequest.flatMap { ui.questionStep[$0.id] }, ui.pickerOpen, ui.picker.query, store.lastSendError,
          store.latestReply?.text.count, store.latestReply?.images.count, store.latestReply?.thinking, store.nowLine != nil, store.destination, ui.clips.count, ui.missingPermissions.count, ui.editingClip, ui.hoveredClip,
-         ui.onboarding, ui.onboardingKeysLit, ui.onboardingTried]
+         ui.onboarding, ui.onboardingKeysLit, ui.onboardingTried, store.waitingElsewhere.count]
     }
 
     private var content: some View {
@@ -398,6 +398,11 @@ struct OverlayView: View {
                 }
                 if let b = store.protocolBreak {
                     protocolBanner(b).transition(.blurReplace.combined(with: .move(edge: .top)))
+                }
+                // Another chat waits for you: first under the title, so the cause of the dot's
+                // "!" is the first thing in the island, also when the focused chat is calm.
+                if onChat, store.connection == .connected, ui.onboarding == nil, !ui.pickerOpen, let other = store.elsewhereCause() {
+                    elsewhereRow(other).transition(.blurReplace)
                 }
                 if let step = ui.onboarding, !(step == .chats && ui.pickerOpen && store.connection == .connected) {
                     OnboardingView(store: store, ui: ui, step: step) { ui.onOnboardingStep?($0) }
@@ -531,7 +536,8 @@ struct OverlayView: View {
                             .foregroundStyle(Color.accentColor)
                             .transition(.blurReplace)
                     } else {
-                        StatusDotGlyph(indicator: store.indicator == .hidden ? .idle : store.indicator)
+                        // This chat's own state: a "!" here is this chat's request, not another's.
+                        StatusDotGlyph(indicator: store.targetIndicator)
                             .transition(.blurReplace)
                     }
                     Text(title).font(.callout.weight(.semibold)).lineLimit(1)
@@ -622,6 +628,34 @@ struct OverlayView: View {
             }
             row.providerGlyph
         }
+    }
+
+    /// Other chats that wait for you, in the dot's words: "Approve: <chat>", or how many. A click
+    /// opens the one chat, or the list of chats for more.
+    private func elsewhereRow(_ cause: Store.DotCause) -> some View {
+        let many = store.waitingElsewhere.count >= 2
+        let kind: Store.Indicator = !many && cause.key.map(store.asks) == "Question" ? .awaitingInput : .needsYou
+        let colon = cause.words.range(of: ": ")
+        let lead = colon.map { String(cause.words[..<$0.upperBound]) } ?? ""
+        let rest = colon.map { String(cause.words[$0.upperBound...]) } ?? cause.words
+        return Button {
+            if many { ui.onTitleTap?() } else if let key = cause.key { store.focusForAttention(key) }
+        } label: {
+            HStack(spacing: 7) {
+                StatusDotGlyph(indicator: kind)
+                (Text(lead).foregroundColor(StatusDotGlyph.color(kind)) + Text(rest).foregroundColor(.primary))
+                    .font(.callout.weight(.medium)).lineLimit(1).truncationMode(.tail)
+                Spacer(minLength: 8)
+                Text(many ? "Show" : "Open").font(.caption).foregroundStyle(.secondary)
+                Image(systemName: "chevron.right").font(.system(size: 9, weight: .bold)).foregroundStyle(.secondary)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        // A click here is the row's: it must not also count as a click on the peek.
+        .onHover { ui.overHeaderButton = $0 }
+        .help(many ? "Show the chats" : "Open this chat")
+        .accessibilityLabel(cause.words)
     }
 
     /// The small peek's one line: the step while the agent works, else how its reply starts.

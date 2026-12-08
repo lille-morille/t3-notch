@@ -34,6 +34,9 @@ struct EarInput: Equatable {
     var count = 0
     var marked = false
     var notice: String?
+    /// What the dot means, in words, while the pointer is on the ear or the notch. A finished
+    /// chat's notice comes first: it says what it is about and a click opens it.
+    var hint: String?
     var realNotch = true
 }
 
@@ -60,6 +63,9 @@ struct EarSpec: Equatable {
     var mark = false
     var markX: CGFloat = 0
     var notice: String?
+    /// The notice is a finished chat's title, after a check. Else it is the dot's words
+    /// (`EarInput.hint`): no check, and the part before ": " in the dot's colour.
+    var noticeCheck = true
     /// The title's room: x from the notch's middle, y from the top.
     var noticeRect: CGRect = .zero
     var realNotch = true
@@ -106,9 +112,9 @@ struct EarSpec: Equatable {
         ceil((text as NSString).size(withAttributes: [.font: font]).width)
     }
 
-    /// The width a title needs with its check and air, before any cut.
-    static func noticeNeed(_ title: String) -> CGFloat {
-        noticeLead + checkWidth + checkGap + textWidth(title, noticeFont) + noticeTrail
+    /// The width a title needs with its check (if any) and air, before any cut.
+    static func noticeNeed(_ title: String, check: Bool = true) -> CGFloat {
+        noticeLead + (check ? checkWidth + checkGap : 0) + textWidth(title, noticeFont) + noticeTrail
     }
 
     /// The window that holds the ear: room for the largest shape of every variant, centred on
@@ -139,6 +145,7 @@ struct EarSpec: Equatable {
         // where the drawn notch ends, with its count, as in A.
         let variant = input.realNotch ? variant : .a
         let notice = input.realNotch ? input.notice : nil
+        let hint = input.realNotch && notice == nil ? input.hint : nil
         s.count = countText
         s.mark = input.marked
 
@@ -167,17 +174,30 @@ struct EarSpec: Equatable {
             if input.marked { s.markX = x - 2 }
             return need
         }
-        /// A title in the ear right of the notch (A, B).
-        func noticeRight(_ title: String) {
-            s.right = min(maxNotice, noticeNeed(title))
+        /// A title in the ear right of the notch (A, B), or the dot's words (B).
+        func noticeRight(_ title: String, check: Bool = true) {
+            s.right = min(maxNotice, noticeNeed(title, check: check))
             s.noticeRect = CGRect(x: half + noticeLead, y: 0, width: s.right - noticeLead - noticeTrail, height: notch.height)
             s.notice = title
+            s.noticeCheck = check
             s.count = nil
             s.mark = false
         }
-        /// A title under the notch, `maxWidth` wide at most (C, D).
-        func noticeBelow(_ title: String, maxWidth: CGFloat) {
-            s.chinWidth = min(maxWidth, max(notch.width, noticeNeed(title) + 2))
+        /// The dot's words after the dot, in its ear (A): the dot stays, as the words are about it.
+        func hintBesideDot(_ words: String) {
+            let lead = dotLobe - 4
+            let room = min(maxNotice - noticeTrail, textWidth(words, noticeFont) + 2)
+            s.right = lead + room + noticeTrail
+            s.noticeRect = CGRect(x: half + lead, y: 0, width: room, height: notch.height)
+            s.notice = words
+            s.noticeCheck = false
+            s.count = nil
+            s.mark = false
+        }
+        /// A title, or the dot's words, under the notch, `maxWidth` wide at most (C, D).
+        func noticeBelow(_ title: String, maxWidth: CGFloat, check: Bool = true) {
+            s.noticeCheck = check
+            s.chinWidth = min(maxWidth, max(notch.width, noticeNeed(title, check: check) + 2))
             s.chinDepth = chinDepth
             let inner = s.chinWidth - 2 * 12
             s.noticeRect = CGRect(x: -inner / 2, y: notch.height, width: inner, height: chinDepth - 4)
@@ -191,24 +211,26 @@ struct EarSpec: Equatable {
                 noticeRight(notice)
                 // The title takes the dot's place; the dot comes back after it.
                 s.dotShown = false
+            } else if let hint {
+                hintBesideDot(hint)
             } else {
                 s.right = besideDot()
             }
         case .b:
             s.left = dotLobe
             s.dotX = -(half + dotLobe / 2)
-            if let notice { noticeRight(notice) } else { s.right = ownEar() }
+            if let notice { noticeRight(notice) } else if let hint { noticeRight(hint, check: false) } else { s.right = ownEar() }
         case .c:
             s.dotX = half + dotLobe / 2
             s.right = besideDot()
-            if let notice { noticeBelow(notice, maxWidth: notch.width) }
+            if let notice { noticeBelow(notice, maxWidth: notch.width) } else if let hint { noticeBelow(hint, maxWidth: notch.width, check: false) }
         case .d:
             let w = max(dotLobe, ownEar())
             _ = ownEar(width: w)
             s.left = w
             s.right = w
             s.dotX = -(half + w / 2)
-            if let notice { noticeBelow(notice, maxWidth: notch.width + 2 * w) }
+            if let notice { noticeBelow(notice, maxWidth: notch.width + 2 * w) } else if let hint { noticeBelow(hint, maxWidth: notch.width + 2 * w, check: false) }
         }
         return s
     }
@@ -454,17 +476,19 @@ struct EarFace: View {
             if let notice = spec.notice {
                 let r = spec.noticeRect
                 HStack(spacing: EarSpec.checkGap) {
-                    Image(systemName: "checkmark")
-                        .font(.system(size: 10, weight: .bold))
-                        .foregroundStyle(.white.opacity(0.6))
-                        .frame(width: EarSpec.checkWidth)
-                    Text(notice)
+                    if spec.noticeCheck {
+                        Image(systemName: "checkmark")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(.white.opacity(0.6))
+                            .frame(width: EarSpec.checkWidth)
+                    }
+                    noticeText(notice)
                         .font(Font(EarSpec.noticeFont))
-                        .foregroundStyle(.white.opacity(0.9))
                         .lineLimit(1)
                         .truncationMode(.tail)
                 }
-                .fixedSize(horizontal: r.width >= EarSpec.noticeNeed(notice) - EarSpec.noticeLead - EarSpec.noticeTrail, vertical: true)
+                .fixedSize(horizontal: r.width >= EarSpec.noticeNeed(notice, check: spec.noticeCheck) - EarSpec.noticeLead - EarSpec.noticeTrail,
+                           vertical: true)
                 .frame(width: r.width, height: r.height, alignment: spec.chinDepth > 0 ? .center : .leading)
                 .position(x: mid + r.midX, y: r.midY)
                 .transition(.opacity)
@@ -472,5 +496,14 @@ struct EarFace: View {
         }
         .frame(width: canvas.width, height: canvas.height)
         .animation(Motion.snappy, value: hovering)
+    }
+
+    /// A title in white; the dot's words with the part before ": " in the dot's colour.
+    private func noticeText(_ text: String) -> Text {
+        guard !spec.noticeCheck, let colon = text.range(of: ": ") else {
+            return Text(text).foregroundColor(.white.opacity(0.9))
+        }
+        return Text(text[..<colon.upperBound]).foregroundColor(StatusDotGlyph.color(spec.indicator))
+            + Text(text[colon.upperBound...]).foregroundColor(.white.opacity(0.9))
     }
 }

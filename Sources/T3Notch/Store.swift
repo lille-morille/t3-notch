@@ -461,8 +461,10 @@ final class Store {
     private(set) var unseenReply = false
     func markReplySeen() { unseenReply = false; doneElsewhere = [] }
 
-    /// The status shown by the dot next to the notch while the overlay is hidden.
-    enum Indicator: Equatable { case hidden, idle, running, awaitingInput, needsYou, failed, done }
+    /// The status shown by the dot next to the notch while the overlay is hidden. `needsYou`:
+    /// a chat waits for your approval, or other chats wait for you. `broken`: T3 sent what this
+    /// app cannot read (`protocolBreak`), a fault of the app, not a request.
+    enum Indicator: Equatable { case hidden, idle, running, awaitingInput, needsYou, broken, failed, done }
 
     /// Kept, not computed on each read: views of it then redraw only when it changes, and not
     /// on every change to any chat (`trackIndicator`).
@@ -486,15 +488,91 @@ final class Store {
 
     private func computeIndicator() -> Indicator {
         // Always at least a grey dot, so the overlay can be opened with the mouse.
-        guard connection == .connected, targetThread != nil else { return protocolBreak != nil ? .needsYou : .idle }
+        guard connection == .connected, targetThread != nil else { return protocolBreak != nil ? .broken : .idle }
         if let request = pendingRequest { return request.kind == "user_input" ? .awaitingInput : .needsYou }
-        if protocolBreak != nil { return .needsYou }
+        if protocolBreak != nil { return .broken }
         // Another chat waits for you: that weighs more than this chat's run.
         if !waitingElsewhere.isEmpty { return .needsYou }
         if isTargetActive { return .running }
         if targetStatus == "failed" { return .failed }
         if unseenReply || !doneElsewhere.isEmpty { return .done }
         return .idle
+    }
+
+    /// The focused chat's own state, for the island's header: no other chat's wait and no
+    /// protocol break, which the island shows on rows of their own.
+    var targetIndicator: Indicator {
+        guard connection == .connected, targetThread != nil else { return .idle }
+        if let request = pendingRequest { return request.kind == "user_input" ? .awaitingInput : .needsYou }
+        if isTargetActive { return .running }
+        if targetStatus == "failed" { return .failed }
+        if unseenReply { return .done }
+        return .idle
+    }
+
+    /// What the dot says, in words, and the chat it is about.
+    struct DotCause: Equatable {
+        let words: String
+        /// The chat the words name, if one.
+        var key: String?
+    }
+
+    /// The dot's state in words: one cause, the one that makes the dot what it is. Read only
+    /// while the pointer is on the ear or the island shows it, so it may read every chat.
+    func dotCause() -> DotCause {
+        let target = targetThreadId
+        switch indicator {
+        case .hidden, .idle:
+            switch connection {
+            case .t3NotRunning: return DotCause(words: "T3 is not running")
+            case .connecting: return DotCause(words: "Connecting to T3")
+            case .failed: return DotCause(words: "Can't reach T3")
+            case .connected: return target == nil ? DotCause(words: "No chat chosen") : DotCause(words: "Idle: \(title(target))", key: target)
+            }
+        case .broken:
+            return DotCause(words: "T3 protocol changed")
+        case .awaitingInput, .needsYou:
+            // The count beside the dot is this number: the words say what it counts.
+if waitingCount >= 2 { return DotCause(words: "\(waitingCount) chats wait for you") }
+            if let request = pendingRequest, let target {
+                return DotCause(words: "\(request.kind == "user_input" ? "Question" : "Approve"): \(title(target))", key: target)
+            }
+            return elsewhereCause() ?? DotCause(words: "A chat waits for you")
+        case .running:
+            return DotCause(words: "Working: \(title(target))", key: target)
+        case .failed:
+            return DotCause(words: "Failed: \(title(target))", key: target)
+        case .done:
+            if unseenReply { return DotCause(words: "Done: \(title(target))", key: target) }
+if doneElsewhere.count >= 2 { return DotCause(words: "\(doneElsewhere.count) chats are done") }
+            let key = doneElsewhere.first
+            return DotCause(words: "Done: \(title(key))", key: key)
+        }
+    }
+
+    /// The other chats that wait for you, in words, for the island's marked row: the one chat
+    /// ("Approve: …"), or how many there are. Nil for none.
+    func elsewhereCause() -> DotCause? {
+        let others = waitingElsewhere
+        guard let key = Self.newest(others, in: threads) else { return nil }
+        if others.count >= 2 { return DotCause(words: "\(others.count) other chats wait for you") }
+        return DotCause(words: "\(asks(key)): \(title(key))", key: key)
+    }
+
+    /// A chat's title for the dot's words.
+    private func title(_ key: String?) -> String {
+        let t = key.flatMap { threads[$0]?["title"].string }?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return t.isEmpty ? "Untitled chat" : t
+    }
+
+    /// What a waiting chat asks of you: an answer or an approval.
+    func asks(_ key: String) -> String {
+        threads[key]?["pendingRuntimeRequest"]["kind"].string == "user_input" ? "Question" : "Approve"
+    }
+
+    /// The chat of `keys` that changed last.
+    static func newest(_ keys: [String], in rows: [String: JSON]) -> String? {
+        keys.max { (rows[$0]?["updatedAt"].string ?? "", $0) < (rows[$1]?["updatedAt"].string ?? "", $1) }
     }
 
     /// Other chats that wait for an approval or an answer, in no set order.
@@ -1820,6 +1898,12 @@ final class Store {
     }
 
     func dismissProtocolBreak() { protocolBreak = nil }
+
+    /// A protocol break with no log, for `--ear-check` and `--render-notch` on the fake store.
+    func demoProtocolBreak(_ on: Bool) {
+        guard Store.demo else { return }
+        protocolBreak = on ? ProtocolBreak(reason: "check", logFile: URL(fileURLWithPath: "/dev/null"), serverVersion: "check") : nil
+    }
 
     /// Opens a T3 draft (never sent) in this app's repo with everything an agent needs to fix the client.
     func openFixDraft() {

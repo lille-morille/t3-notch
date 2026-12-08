@@ -28,7 +28,12 @@ dev copy (`pkill -f "/T3 Notch Dev.app/Contents/MacOS/"`) and start the release
   seconds, a finished chat's title (`DotLayout.notice`). The ear's window is a fixed transparent canvas
   centred on the notch that never takes the mouse: the ear moves inside it with one spring (`Motion.ear`),
   with no window change. Small clear windows over the ear's black (`EarHitArea`) take its clicks and hover,
-  never over the notch. `--render-notch <dir>` draws the ear's states and every variant to PNG files and
+  never over the notch. While the pointer is on the ear, or on the dot's notch through the hover sensor
+  (`DotLayout.onNotch`), the ear says in words what the dot means (`Store.dotCause`: "Approve: <chat>",
+  "2 chats wait for you", "Done: <chat>", "T3 protocol changed") in its notice's place, at once, with no
+  timer; the peek's morph takes the words away. The same words name the hit windows for VoiceOver. There
+  is no tooltip. A protocol break has its own glyph (`Indicator.broken`, a yellow triangle), apart from
+  the orange "!" of an approval. `--render-notch <dir>` draws the ear's states and every variant to PNG files and
   quits; `--render-dots <file>` draws the README's picture.
 - `Sources/T3Notch/EarShape.swift`: the ear's geometry. `EarSpec.make` lays out the shape and the content for
   one state and `EarVariant`; `NotchShape` draws the notch, its ears, a part under the notch and the open
@@ -57,7 +62,10 @@ animate `NotchShape.progress` only. The body starts as the whole closed bar (the
 3 % apart as shares of their travel, when an edge of the body is more than 0.5 pt inside the closed bar's
   edge (or the open island's where that is nearer), when a body row is narrower than the bar's row in the
   picture, or when an edge or the bottom turns back(the open's spring may overshoot once by 1.5 % of the travel). It clicks and hovers each hit window of the ear through its
-  window and tracking area, and checks that the island opens. Then it draws the open and the close at 1/6
+  window and tracking area, and checks that the island opens and that the ear's hover words are the dot's
+  (`Store.dotCause`), also on the notch hover and gone in its peek. It hovers the ear in each state of the
+  dot and writes a still of each to `<dir>/<variant>/words/`, with the peek and the open island where
+  another chat waits. Then it draws the open and the close at 1/6
 speed (`Motion.pace`) from an ear with the dot, with the count and with a title, so every frame is a real
   one, and writes 12-frame strips with real times, the first frame of each open, and `slow.mov`. It writes no user defaults. It writes stills, frame
   strips, `cycle.mov` and the numbers per variant into `<dir>/<variant>/`. It needs no screen picture, so it runs on a locked screen; keep the

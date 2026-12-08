@@ -129,6 +129,8 @@ enum EarCheck {
             let out = dir.appendingPathComponent(variant.rawValue)
             failures += await cycle(variant, film: film, dir: out, filming: false)
             failures += await inputs(variant)
+            failures += await words(variant, film: film, dir: out.appendingPathComponent("words"))
+
             if !CommandLine.arguments.contains("--ear-no-film") {
                 failures += await cycle(variant, film: film, dir: out, filming: true)
                 failures += await slow(variant, film: film, dir: out)
@@ -438,7 +440,11 @@ let strip = !filming ? nil : motion.name == "notice on" ? "strip-notice-appears.
             set()
             try? await Task.sleep(for: .seconds(0.9))
             let count = dot.hitWindowsForCheck.count
-            var opened = 0, hovered = 0
+            var opened = 0, hovered = 0, worded = 0, stayed = 0
+            var wrong: String?
+            // The words the ear must show while the pointer is on it: none over a finished
+            // chat's title, which says what it is itself.
+            let want = name == "title" ? nil : store.dotCause().words
             for i in 0..<count {
                 let windows = dot.hitWindowsForCheck
                 guard windows.indices.contains(i), let view = windows[i].contentView else { continue }
@@ -451,6 +457,7 @@ let strip = !filming ? nil : motion.name == "notice on" ? "strip-notice-appears.
                                                      windowNumber: w.windowNumber, context: nil, eventNumber: 0, trackingNumber: 0, userData: nil) {
                     for area in view.trackingAreas { (area.owner as? NSResponder)?.mouseEntered(with: enter) }
                     if dot.hoveringForCheck { hovered += 1 }
+                    if dot.hoverWordsForCheck == want { worded += 1 } else { wrong = dot.hoverWordsForCheck ?? "no words" }
                     for area in view.trackingAreas { (area.owner as? NSResponder)?.mouseExited(with: exit) }
                 }
                 for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
@@ -463,16 +470,25 @@ let strip = !filming ? nil : motion.name == "notice on" ? "strip-notice-appears.
                 if panel.ui.mode != .hidden { opened += 1 }
                 panel.hide(cause: "check")
                 try? await Task.sleep(for: .seconds(0.8))
+                if dot.hoverWordsForCheck != nil { stayed += 1 }
                 // A click on a title opens its chat and ends the title: bring it back for the next window.
                 if name == "title" { dot.showNoticeForCheck(short); try? await Task.sleep(for: .seconds(0.7)) }
             }
-            line.append("\(name): \(count) windows, \(opened) open on click, \(hovered) hover")
+            line.append("\(name): \(count) windows, \(opened) open on click, \(hovered) hover, \(worded) say \"\(want ?? "no words")\"")
+            if worded < count { failures.append("\(variant.rawValue) \(name): the ear said \"\(wrong ?? "")\" on hover, not \"\(want ?? "no words")\"") }
+            if stayed > 0 { failures.append("\(variant.rawValue) \(name): the words stayed after the pointer left \(stayed) times") }
             if count == 0 { failures.append("\(variant.rawValue) \(name): the ear has no hit windows") }
             if opened < count { failures.append("\(variant.rawValue) \(name): \(count - opened) of \(count) hit windows did not open the island") }
             if hovered < count { failures.append("\(variant.rawValue) \(name): \(count - hovered) of \(count) hit windows did not take the hover") }
         }
+        // The notch's words, with no finished chat's title over them.
+        dot.endNoticeForCheck()
+        try? await Task.sleep(for: .seconds(0.6))
         switch await hoverPeek() {
-        case true?: line.append("rest on the notch: peeks")
+        case true?:
+            line.append("rest on the notch: words \"\(notchWords ?? "none")\" at once, peeks, then \(wordsAfterPeek.map { "\"\($0)\"" } ?? "no words")")
+            if notchWords != store.dotCause().words { failures.append("\(variant.rawValue): the notch hover said \"\(notchWords ?? "nothing")\"") }
+            if wordsAfterPeek != nil { failures.append("\(variant.rawValue): the words stay in the peek") }
         case false?: line.append("rest on the notch: no peek"); failures.append("\(variant.rawValue): a rest on the notch did not peek")
         case nil: line.append("rest on the notch: no hover sensor")
         }
@@ -486,6 +502,77 @@ let strip = !filming ? nil : motion.name == "notice on" ? "strip-notice-appears.
     /// rests there (moved, not clicked), and the sensor's tracking area gets the enter and the
     /// move the window server would send it. It sends none while the screen is locked, so the
     /// check hands them over itself. Puts the pointer back. Nil when no sensor is up.
+    /// The ear's words on hover in each state of the dot, most urgent last, with a still of each
+    /// in `words/`, and of the peek and the open island where another chat waits.
+    private static func words(_ variant: EarVariant, film: Film, dir: URL) async -> [String] {
+        guard let store, let panel, let dot else { return ["no store"] }
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        panel.hide(cause: "check")
+        panel.ui.dotHiddenByUser = false
+        dot.endNoticeForCheck()
+        setWaiting(store, false)
+        func put(_ i: Int, _ status: String = "idle", _ request: String? = nil) {
+            store.demoApply(["kind": "thread.updated", "location": "active", "thread": row(i, status: status, request: request)])
+        }
+        func focus(_ i: Int) { store.focusedThreadId = Store.key("demo", "t\(i)") }
+        func pointer(_ on: Bool) {
+            guard let w = dot.hitWindowsForCheck.first, let view = w.contentView else { return }
+            let p = NSPoint(x: w.frame.width / 2, y: w.frame.height / 2)
+            guard let e = NSEvent.enterExitEvent(with: on ? .mouseEntered : .mouseExited, location: p, modifierFlags: [],
+                                                 timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: w.windowNumber,
+                                                 context: nil, eventNumber: 0, trackingNumber: 0, userData: nil) else { return }
+            for area in view.trackingAreas { on ? (area.owner as? NSResponder)?.mouseEntered(with: e) : (area.owner as? NSResponder)?.mouseExited(with: e) }
+        }
+        let states: [(String, String, Bool, @MainActor () -> Void)] = [
+            ("1-idle", "Idle: Chat number 1", false, { focus(1) }),
+            ("2-working", "Working: Make the notch calm", false, { focus(0) }),
+("3-done", "Done: Make the notch calm", false, { put(0, "idle") }),
+            ("4-failed", "Failed: Chat number 2", false, { put(0, "running"); put(2, "failed"); focus(2) }),
+            ("5-approve-other", "Approve: Chat number 5", true, { put(2); focus(1); put(5, "idle", "approval") }),
+            ("6-two-wait", "2 chats wait for you", true, { put(7, "idle", "approval") }),
+            ("7-approve", "Approve: Chat number 5", false, { put(7); focus(5) }),
+            ("8-question", "Question: Chat number 5", false, { put(5, "idle", "user_input") }),
+            ("9-broken", "T3 protocol changed", false, { put(5); focus(0); store.demoProtocolBreak(true) }),
+        ]
+        var failures: [String] = []
+        var line: [String] = []
+        for (name, want, island, set) in states {
+            set()
+            try? await Task.sleep(for: .seconds(0.9))
+            // A chat that finishes shows its title first, and the title wins over the words.
+            dot.endNoticeForCheck()
+            try? await Task.sleep(for: .seconds(0.4))
+            pointer(true)
+            try? await Task.sleep(for: .seconds(0.6))
+            let got = dot.hoverWordsForCheck
+            line.append("\(name.dropFirst(2)) \"\(got ?? "none")\"")
+            if got != want { failures.append("\(variant.rawValue) words \(name): \"\(got ?? "none")\", not \"\(want)\"") }
+            film.still(dir.appendingPathComponent("\(name).png"))
+            pointer(false)
+            try? await Task.sleep(for: .seconds(0.5))
+            if island {
+                // The island says the cause first: a marked row for the chat that waits.
+                panel.peek(autoHide: false, compact: true, cause: "check")
+                try? await Task.sleep(for: .seconds(1))
+                film.still(dir.appendingPathComponent("\(name)-peek.png"))
+                panel.expand(cause: "check")
+                try? await Task.sleep(for: .seconds(1))
+                film.still(dir.appendingPathComponent("\(name)-open.png"))
+                panel.hide(cause: "check")
+                try? await Task.sleep(for: .seconds(0.8))
+            }
+        }
+        print("  words: " + line.joined(separator: "; "))
+        store.demoProtocolBreak(false)
+        focus(0)
+        setWaiting(store, false)
+        try? await Task.sleep(for: .seconds(0.6))
+        return failures
+    }
+
+    /// What the ear said 60 ms into the notch hover, and in the peek it opened.
+    private static var notchWords: String?, wordsAfterPeek: String?
+
     private static func hoverPeek() async -> Bool? {
         guard let panel, let primary = NSScreen.screens.first, let back = CGEvent(source: nil)?.location,
               let w = panel.hoverSensor.windowsForCheck.first(where: \.isVisible), let view = w.contentView else { return nil }
@@ -507,8 +594,12 @@ let strip = !filming ? nil : motion.name == "notice on" ? "strip-notice-appears.
                                           context: nil, eventNumber: 0, clickCount: 0, pressure: 0) {
             owners.forEach { $0.mouseMoved(with: moved) }
         }
-        try? await Task.sleep(for: .milliseconds(Int(PanelController.hoverRestMs) + 400))
+        // The words come at once; the peek after the rest takes them.
+        try? await Task.sleep(for: .milliseconds(60))
+        notchWords = dot?.hoverWordsForCheck
+        try? await Task.sleep(for: .milliseconds(Int(PanelController.hoverRestMs) + 340))
         let peeked = panel.ui.mode == .peek
+        wordsAfterPeek = dot?.hoverWordsForCheck
         move(back)
         if let exit = NSEvent.enterExitEvent(with: .mouseExited, location: p, modifierFlags: [], timestamp: now, windowNumber: w.windowNumber,
                                              context: nil, eventNumber: 0, trackingNumber: 0, userData: nil) {
@@ -589,16 +680,21 @@ let strip = !filming ? nil : motion.name == "notice on" ? "strip-notice-appears.
 
     /// A chat row as T3's shell stream sends it. The focused chat (0) runs.
     private static func thread(_ i: Int, waits: Bool) -> JSON {
+        row(i, status: i == 0 ? "running" : "idle", request: waits ? "approval" : nil)
+    }
+
+    /// A chat row with this run status and, if any, a request of this kind.
+    private static func row(_ i: Int, status: String, request: String?) -> JSON {
         let stamp = stamps.string(from: Date().addingTimeInterval(Double(-i * 600)))
         return .object([
             "id": .string("t\(i)"), "title": .string(i == 0 ? "Make the notch calm" : "Chat number \(i)"), "projectId": .string("p\(i % 3)"),
             "providerInstanceId": "claudeAgent", "lineage": ["parentThreadId": .null],
             "createdAt": .string(stamp), "updatedAt": .string(stamp), "latestUserMessageAt": .string(stamp),
             "latestRunStartedAt": .string(stamp), "latestRunCompletedAt": .null,
-            "status": i == 0 ? "running" : "idle", "activityRunStatus": i == 0 ? "running" : "idle",
+"status": .string(status), "activityRunStatus": .string(status),
             "deletedAt": .null, "archivedAt": .null, "settledAt": .null, "pinnedAt": .null,
             "branch": .null, "opens": ["openedAt": .number(Date().timeIntervalSince1970 * 1000)],
-            "pendingRuntimeRequest": waits ? ["id": .string("r\(i)"), "kind": "approval", "blocking": true] : .null,
+"pendingRuntimeRequest": request.map { ["id": .string("r\(i)\($0)"), "kind": .string($0), "blocking": true] } ?? .null,
         ])
     }
 }
@@ -706,6 +802,9 @@ final class Film: NSObject {
         lastChange = start
         recording = true
         sample(at: start) // the frame before the motion
+        // An island off screen last drew with no ear (`liveEar`): its geometry is not the
+        // open's first frame, so it must not count until the island draws again.
+        if ShapeProbe.on, bodyProbe?() == nil { ShapeProbe.island = nil; ShapeProbe.islandGeometry = nil }
         begin()
         await withCheckedContinuation { settled = $0 }
         recording = false

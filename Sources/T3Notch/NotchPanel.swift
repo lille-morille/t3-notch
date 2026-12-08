@@ -1321,8 +1321,14 @@ final class PanelController {
     /// pointer that rests on the notch (`NotchHoverSensor`).
     private func watchMouseMonitors() {
         hoverSensor.onPointer = { [weak self] in
-            guard let self, self.ui.mode == .hidden else { return }
-            self.checkNotchHover(NSEvent.mouseLocation)
+            guard let self else { return }
+            // On the dot's notch, the ear says what the dot means, at once (`EarView.spec`).
+            let p = NSEvent.mouseLocation
+            let onNotch = self.hoverSensor.active && NotchHoverSensor.rect(for: StatusDotController.dotScreen)
+                .map { NSMouseInRect(p, $0, false) } == true
+            if self.ui.ear.onNotch != onNotch { self.ui.ear.onNotch = onNotch }
+            guard self.ui.mode == .hidden else { return }
+            self.checkNotchHover(p)
         }
         hoverSensor.onClick = { [weak self] in
             guard let self, self.ui.mode == .hidden else { return }
@@ -1347,6 +1353,7 @@ final class PanelController {
         let hover = !open && Settings.expandOnHover && store.targetThreadId != nil && !ui.notchScreenFullscreen
         let mask: NSEvent.EventTypeMask = open ? [.mouseMoved, .leftMouseDragged] : []
         hoverSensor.setActive(hover)
+        if !hover, ui.ear.onNotch { ui.ear.onNotch = false }
         if mask != globalMouseMask {
             if let m = globalMouseMonitor { NSEvent.removeMonitor(m) }
             globalMouseMonitor = mask.isEmpty ? nil : NSEvent.addGlobalMonitorForEvents(matching: mask) { [weak self] _ in
@@ -1364,7 +1371,8 @@ final class PanelController {
             NSEvent.removeMonitor(m)
             outsideClickMonitor = nil
         }
-        if !open { hoverDwell?.cancel(); hoverDwell = nil }
+        // Not on every change while closed: the ear's hover words change state here too.
+        if !hover { hoverDwell?.cancel(); hoverDwell = nil }
         // "Open on hover" is not observable: its window and `t3notch` both say when it changes.
         if watchingSettings == nil {
             watchingSettings = SettingsSync.observe { [weak self] _ in self?.updateMouseMonitors() }

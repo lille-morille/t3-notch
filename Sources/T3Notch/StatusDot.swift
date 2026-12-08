@@ -48,20 +48,25 @@ final class StatusDotController {
         hits.onClick = { [weak self] in self?.clicked() }
         hits.onRightClick = onRightClick // right-click (or ⌃-click) opens settings
         hits.onHover = { [weak self] over in self?.pointerMoved(over: over) }
+        hits.accessibilityWords = { [weak self] in self?.accessibilityWords() ?? "" }
         observe()
         watchFullscreen()
-        watchHover()
         store.onChatFinished = { [weak self] key in
             // After the island had its turn: the focused chat's finish can open it.
             DispatchQueue.main.async { self?.chatFinished(key) }
         }
     }
 
-    /// A click on a finished chat's title opens that chat; else the island as it is.
+    /// A click on a finished chat's title opens that chat. A click while the ear names another
+    /// chat that waits for you or is done ("Approve: …") opens that chat, unless the island
+    /// holds work for the focused one. Else the island opens as it is.
     private func clicked() {
         if let notice = layout.notice {
             endNotice()
             store.focusedThreadId = notice.key
+        } else if layout.pointerOn, let key = store.dotCause().key, key != store.targetThreadId,
+                  [.needsYou, .awaitingInput, .done].contains(store.indicator), store.holdsTarget?() != true {
+            store.focusForAttention(key)
         }
         onClick()
     }
@@ -99,63 +104,29 @@ final class StatusDotController {
         return T3Visibility.isInView(pid: pid)
     }
 
-    // MARK: Tooltip
+    // MARK: Hover
 
-    private let tip = NotchPanel()
-    private let tipModel = TooltipModel()
-    private var hoverTask: Task<Void, Never>?
-
-    /// After half a second over the ear, a small glass label fades in below the dot. Drawn by
-    /// the app because system tooltips rarely show for an app that is not in front.
-    private func watchHover() {
-        tip.allowsKey = false
-        tip.ignoresMouseEvents = true
-        tip.level = .statusBar + 2
-        tip.contentView = NSHostingView(rootView: TooltipView(model: tipModel, text: "Click to show · Right-click for settings"))
-        // The ear's own hover (the hit windows' tracking areas) says when the pointer comes and
-        // goes: a global monitor of the pointer would wake the app for every move in every app.
-        NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] e in
-            MainActor.assumeIsolated { self?.hideTip() } // a click dismisses it
-            return e
-        }
-    }
-
+    /// The ear's own hover (the hit windows' tracking areas) says when the pointer comes and
+    /// goes: a global monitor of the pointer would wake the app for every move in every app.
+    /// While the pointer is on the ear, the ear says in words what the dot means
+    /// (`EarView.spec`), at once, in its notice's place.
     private func pointerMoved(over: Bool) {
-        guard over != layout.hovering else { return }
-        layout.hovering = over
-        hoverTask?.cancel()
         if over {
-            hoverTask = Task { [weak self] in
-                try? await Task.sleep(for: .milliseconds(550))
-                guard let self, !Task.isCancelled, self.layout.hovering else { return }
-                self.showTip()
-            }
-        } else {
-            hideTip()
+            if !layout.hovering { layout.hovering = true }
+            return
+        }
+        // From one of the ear's windows into the next, the pointer leaves one before it enters
+        // the other: wait one turn of the main loop, so the words do not go and come back.
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.layout.hovering, !self.hits.pointerInside else { return }
+            self.layout.hovering = false
         }
     }
 
-    private func showTip() {
-        let size = CGSize(width: 280, height: 40)
-        let notch = NotchGeometry.forScreen(Self.dotScreen).notchRect
-        let spec = EarView.spec(store: store, ui: ui)
-        // Centred under the dot, below the ear's lowest black.
-        let midX = notch.midX + spec.dotX
-        tip.setFrame(NSRect(x: midX - size.width / 2, y: notch.minY - spec.chinDepth - size.height - 2,
-                            width: size.width, height: size.height), display: false)
-        tip.orderFrontRegardless()
-        withAnimation(Motion.snappy) { tipModel.shown = true }
-    }
-
-    private func hideTip() {
-        hoverTask?.cancel()
-        guard tipModel.shown else { return }
-        withAnimation(.easeOut(duration: 0.15)) { tipModel.shown = false }
-        Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(200))
-            guard let self, !self.tipModel.shown else { return }
-            self.tip.orderOut(nil)
-        }
+    /// The words the ear's hit windows give VoiceOver and the Select tool, worked out when asked.
+    private func accessibilityWords() -> String {
+        if let notice = layout.notice { return "Done: \(notice.title)" }
+        return store.dotCause().words
     }
 
     // MARK: Fullscreen
@@ -296,6 +267,11 @@ final class StatusDotController {
     /// the ear, for `--ear-check`.
     var hitWindowsForCheck: [NSWindow] { hits.visibleWindows }
     var hoveringForCheck: Bool { layout.hovering }
+    /// The words the ear shows for the dot now, nil for none (a finished chat's title is not them).
+    var hoverWordsForCheck: String? {
+        let spec = EarView.spec(store: store, ui: ui)
+        return spec.noticeCheck ? nil : spec.notice
+    }
 
     /// The dot shows now (for `--idle-check`).
     var visibleForCheck: Bool { panel.isVisible && EarView.spec(store: store, ui: ui).shown && hits.showing }
@@ -337,9 +313,13 @@ final class EarHitArea {
     var onClick: () -> Void = {}
     var onRightClick: () -> Void = {}
     var onHover: (Bool) -> Void = { _ in }
+    /// What the ear means in words, read only when the accessibility system asks.
+    var accessibilityWords: () -> String = { "" }
 
     private var windows: [NotchPanel] = []
     private var inside = Set<ObjectIdentifier>()
+    var pointerInside: Bool { !inside.isEmpty }
+
 
     var showing: Bool { windows.contains(where: \.isVisible) }
     var visibleWindows: [NSWindow] { windows.filter(\.isVisible) }
@@ -374,6 +354,7 @@ final class EarHitArea {
         view.onClick = { [weak self] in self?.onClick() }
         view.onRightClick = { [weak self] in self?.onRightClick() }
         view.onHover = { [weak self, weak w] on in if let w { self?.hover(w, on) } }
+        view.words = { [weak self] in self?.accessibilityWords() ?? "" }
         w.contentView = view
         return w
     }
@@ -383,6 +364,16 @@ private final class EarHitView: NSView {
     var onClick: (() -> Void)?
     var onRightClick: (() -> Void)?
     var onHover: ((Bool) -> Void)?
+    var words: (() -> String)?
+
+    // A button to VoiceOver and the Select tool, named with the same words the ear shows on
+    // hover. No `toolTip`: the ear shows the words itself, at once.
+    override func isAccessibilityElement() -> Bool { true }
+    override func accessibilityRole() -> NSAccessibility.Role? { .button }
+    override func accessibilityLabel() -> String? { words?() }
+    override func accessibilityHelp() -> String? { "Click to show · Right-click for settings" }
+    override func accessibilityPerformPress() -> Bool { onClick?(); return true }
+
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
@@ -410,6 +401,10 @@ final class DotLayout {
     var notch = CGSize(width: 190, height: 32)
     /// The pointer is on the ear.
     var hovering = false
+    /// The pointer is on the notch of the dot's screen (its hover sensor).
+    var onNotch = false
+    /// The pointer is on the ear or the notch: the ear says what the dot means.
+    var pointerOn: Bool { hovering || onNotch }
     var variant = EarVariant.current
 
     /// A chat that finished, shown in the ear for a few seconds.
@@ -439,9 +434,17 @@ struct EarView: View {
     /// What the ear shows now, laid out for the current variant. A finished chat's title ends
     /// when the island opens: it leaves the ear and the island in the open's own update, so the
     /// island takes the ear in on one spring.
+    ///
+    /// While the pointer is on the ear or the notch and the island is closed, the ear says what
+    /// the dot means (`Store.dotCause`) in the notice's place. Only then does it read the
+    /// chats for it, so nothing runs for it while the pointer is away. The open drops the words
+    /// as it drops a title: the island grows from the ear with them and fades them.
     static func spec(store: Store, ui: OverlayUIState) -> EarSpec {
-        let input = EarInput(indicator: effective(store: store, ui: ui), count: store.waitingCount, marked: !ui.clips.isEmpty,
-                             notice: ui.mode == .hidden ? ui.ear.notice?.title : nil, realNotch: ui.ear.realNotch)
+        let indicator = effective(store: store, ui: ui)
+        let closed = ui.mode == .hidden
+        let hint = closed && ui.ear.pointerOn && indicator != .hidden && ui.ear.notice == nil ? store.dotCause().words : nil
+        let input = EarInput(indicator: indicator, count: store.waitingCount, marked: !ui.clips.isEmpty,
+                             notice: closed ? ui.ear.notice?.title : nil, hint: hint, realNotch: ui.ear.realNotch)
         return EarSpec.make(input, variant: ui.ear.variant, notch: ui.ear.notch)
     }
 
@@ -451,6 +454,9 @@ struct EarView: View {
         EarCanvas(spec: spec, hovering: ui.ear.hovering && ui.mode == .hidden, probe: .ear)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             .animation(Motion.ear, value: spec)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(spec.notice ?? "")
+            .help(spec.notice ?? "")
     }
 }
 
@@ -498,6 +504,8 @@ struct StatusDotGlyph: View {
         case .running: return ("circle.fill", Color(red: 0.12, green: 0.55, blue: 0.24), 0.6) // dark green, steady
         case .awaitingInput: return ("questionmark.circle.fill", ThreadRow.indigo, 1) // T3's "Awaiting Input"
         case .needsYou: return ("exclamationmark.circle.fill", .orange, 1)
+        // Not a request: the app could not read T3. A warning, apart from the approval's "!".
+        case .broken: return ("exclamationmark.triangle.fill", .yellow, 1)
         case .failed: return ("xmark.circle.fill", .red, 1)
         case .done: return ("checkmark.circle.fill", .blue, 1)
         }
@@ -531,7 +539,7 @@ enum DotPreview {
     private static let wide: CGFloat = 600
 
     private static let states: [(Store.Indicator, String)] = [
-        (.idle, "Idle, or no chat / T3 off"), (.running, "Running"), (.awaitingInput, "Asks a question"), (.needsYou, "Needs you"),
+        (.idle, "Idle, or no chat / T3 off"), (.running, "Running"), (.awaitingInput, "Asks a question"),(.needsYou, "Needs you"), (.broken, "T3 protocol changed"),
         (.failed, "Failed"), (.done, "Reply you haven't seen"), (.hidden, "Hidden (overlay open)"),
     ]
 
@@ -710,29 +718,5 @@ enum Spaces {
         guard let number = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber,
               let uuid = CGDisplayCreateUUIDFromDisplayID(number.uint32Value)?.takeRetainedValue() else { return nil }
         return CFUUIDCreateString(nil, uuid) as String
-    }
-}
-
-@Observable
-@MainActor
-final class TooltipModel {
-    var shown = false
-}
-
-private struct TooltipView: View {
-    let model: TooltipModel
-    let text: String
-
-    var body: some View {
-        Text(text)
-            .font(.system(size: 12, weight: .medium))
-            .foregroundStyle(.white)
-            .padding(.horizontal, 12).padding(.vertical, 6)
-            .glassEffect(.regular.tint(.black.opacity(0.55)), in: .capsule)
-            .opacity(model.shown ? 1 : 0)
-            .scaleEffect(model.shown ? 1 : 0.85, anchor: .top)
-            .offset(y: model.shown ? 0 : -4)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-            .environment(\.colorScheme, .dark)
     }
 }
