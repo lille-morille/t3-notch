@@ -1,0 +1,403 @@
+import AppKit
+import SwiftUI
+
+/// Where the ear puts the dot and the text around the notch. A hidden dev switch: the defaults
+/// key `earLayout` (`defaults write <bundle id> earLayout c`, or the launch argument
+/// `-earLayout c`), read at launch. There is no setting for it in the app.
+enum EarVariant: String, CaseIterable {
+    /// Dot and text right of the notch, as before.
+    case a
+    /// The dot in a left ear, the count and a finished chat's title in a right ear.
+    case b
+    /// The dot and the count right of the notch, a finished chat's title under the notch.
+    case c
+    /// Even ears on both sides (dot left, count right), a finished chat's title under the notch.
+    case d
+
+    @MainActor static var current = EarVariant(rawValue: UserDefaults.standard.string(forKey: "earLayout") ?? "") ?? .a
+
+    var summary: String {
+        switch self {
+        case .a: return "dot and text right of the notch"
+        case .b: return "dot in a left ear, text in a right ear"
+        case .c: return "dot right, a finished chat's title under the notch"
+        case .d: return "even ears both sides, a finished chat's title under the notch"
+        }
+    }
+}
+
+/// What the closed notch shows around itself: the status, the count of chats that wait, the
+/// mark of waiting selections and a finished chat's title.
+struct EarInput: Equatable {
+    /// `.hidden`: no ear.
+    var indicator: Store.Indicator
+    var count = 0
+    var marked = false
+    var notice: String?
+    var realNotch = true
+}
+
+/// The closed notch's black shape and where its content goes, for one `EarInput` and
+/// `EarVariant`. The ear's window and the island both draw from it, so the island grows out of
+/// the very shape the ear had, and shrinks back into it. All x values are from the notch's
+/// middle; y goes down from the top of the screen.
+struct EarSpec: Equatable {
+    var notch: CGSize
+    /// The black's reach beyond the notch's left and right edge on the menu bar's row.
+    var left: CGFloat = 0
+    var right: CGFloat = 0
+    /// A part below the notch, centred on it: its width, and how far it reaches below the row.
+    var chinWidth: CGFloat
+    var chinDepth: CGFloat = 0
+
+    var indicator: Store.Indicator = .hidden
+    var dotX: CGFloat = 0
+    var dotShown = false
+    /// The count's text and its leading edge.
+    var count: String?
+    var countX: CGFloat = 0
+    var countColor: Store.Indicator = .idle
+    var mark = false
+    var markX: CGFloat = 0
+    var notice: String?
+    /// The title's room: x from the notch's middle, y from the top.
+    var noticeRect: CGRect = .zero
+    var realNotch = true
+
+    var shown: Bool { indicator != .hidden }
+
+    // MARK: Sizes
+
+    /// The ear's room for the dot beside the notch.
+    static let dotLobe: CGFloat = 36
+    /// The widest a title makes an ear beside the notch. A longer title ends in "…".
+    static let maxNotice: CGFloat = 180
+    /// The concave curve where the black meets the top of the screen, as the notch has.
+    static let shoulder: CGFloat = 6
+    /// The notch's bottom corner radius.
+    static let radius: CGFloat = 10
+    /// How far the part under the notch reaches below it, for a title.
+    static let chinDepth: CGFloat = 24
+
+    // The count: small, in tabular digits, in the dot's colour.
+    nonisolated(unsafe) static let countFont = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .semibold)
+    /// Beside the dot (A, C): how far it reaches back into the dot's room, and the air after it.
+    static let countTuck: CGFloat = 6
+    static let countTrail: CGFloat = 6
+    /// In an ear of its own (B, D): the air on each side.
+    static let lobePad: CGFloat = 10
+    static let markWidth: CGFloat = 14
+
+    // The notice: a check and the title.
+    nonisolated(unsafe) static let noticeFont = NSFont.systemFont(ofSize: 12, weight: .medium)
+    static let noticeLead: CGFloat = 10
+    static let checkWidth: CGFloat = 11
+    static let checkGap: CGFloat = 5
+    static let noticeTrail: CGFloat = 12
+
+    /// The count shows for two or more chats that wait, while the dot says that one does.
+    static func showsCount(_ indicator: Store.Indicator, _ count: Int) -> Bool {
+        count >= 2 && (indicator == .needsYou || indicator == .awaitingInput)
+    }
+
+    static func countText(_ count: Int) -> String { count > 99 ? "99+" : "\(count)" }
+
+    static func textWidth(_ text: String, _ font: NSFont) -> CGFloat {
+        ceil((text as NSString).size(withAttributes: [.font: font]).width)
+    }
+
+    /// The width a title needs with its check and air, before any cut.
+    static func noticeNeed(_ title: String) -> CGFloat {
+        noticeLead + checkWidth + checkGap + textWidth(title, noticeFont) + noticeTrail
+    }
+
+    /// The window that holds the ear: room for the largest shape of every variant, centred on
+    /// the notch, so the window never changes size while the ear moves.
+    static func canvas(notch: CGSize) -> CGSize {
+        CGSize(width: notch.width + 2 * (maxNotice + shoulder + 4), height: notch.height + chinDepth + 4)
+    }
+
+    // MARK: Layout
+
+    init(notch: CGSize) {
+        self.notch = notch
+        chinWidth = notch.width
+    }
+
+    static func make(_ input: EarInput, variant: EarVariant, notch: CGSize) -> EarSpec {
+        var s = EarSpec(notch: notch)
+        s.realNotch = input.realNotch
+        guard input.indicator != .hidden else { return s }
+        s.indicator = input.indicator
+        s.countColor = input.indicator
+        s.dotShown = true
+        let half = notch.width / 2
+        let counted = showsCount(input.indicator, input.count)
+        let countText = counted ? Self.countText(input.count) : nil
+        let countW = countText.map { textWidth($0, countFont) } ?? 0
+        // Without a hardware notch there is no black to hold a title or to grow: the dot stands
+        // where the drawn notch ends, with its count, as in A.
+        let variant = input.realNotch ? variant : .a
+        let notice = input.realNotch ? input.notice : nil
+        s.count = countText
+        s.mark = input.marked
+
+        /// The count and the mark after the dot in its ear (A, C): returns the ear's width.
+        func besideDot() -> CGFloat {
+            var x = half + dotLobe
+            if counted {
+                s.countX = x - countTuck
+                x += countW - countTuck + countTrail
+            }
+            if input.marked {
+                // Close to the dot, which has air on its right; the count has less.
+                s.markX = x + (counted ? -1 : -6)
+                x += markWidth
+            }
+            return x - half
+        }
+        /// The count and the mark in an ear of their own right of the notch (B, D), centred in
+        /// `width` when that is wider: returns the width they need.
+        func ownEar(width: CGFloat? = nil) -> CGFloat {
+            guard counted || input.marked else { return 0 }
+            let content = countW + (counted && input.marked ? 2 : 0) + (input.marked ? markWidth - 2 : 0)
+            let need = max(30, content + 2 * lobePad)
+            var x = half + ((width ?? need) - content) / 2
+            if counted { s.countX = x; x += countW + 2 }
+            if input.marked { s.markX = x - 2 }
+            return need
+        }
+        /// A title in the ear right of the notch (A, B).
+        func noticeRight(_ title: String) {
+            s.right = min(maxNotice, noticeNeed(title))
+            s.noticeRect = CGRect(x: half + noticeLead, y: 0, width: s.right - noticeLead - noticeTrail, height: notch.height)
+            s.notice = title
+            s.count = nil
+            s.mark = false
+        }
+        /// A title under the notch, `maxWidth` wide at most (C, D).
+        func noticeBelow(_ title: String, maxWidth: CGFloat) {
+            s.chinWidth = min(maxWidth, max(notch.width, noticeNeed(title) + 2))
+            s.chinDepth = chinDepth
+            let inner = s.chinWidth - 2 * 12
+            s.noticeRect = CGRect(x: -inner / 2, y: notch.height, width: inner, height: chinDepth - 4)
+            s.notice = title
+        }
+
+        switch variant {
+        case .a:
+            s.dotX = half + dotLobe / 2
+            if let notice {
+                noticeRight(notice)
+                // The title takes the dot's place; the dot comes back after it.
+                s.dotShown = false
+            } else {
+                s.right = besideDot()
+            }
+        case .b:
+            s.left = dotLobe
+            s.dotX = -(half + dotLobe / 2)
+            if let notice { noticeRight(notice) } else { s.right = ownEar() }
+        case .c:
+            s.dotX = half + dotLobe / 2
+            s.right = besideDot()
+            if let notice { noticeBelow(notice, maxWidth: notch.width) }
+        case .d:
+            let w = max(dotLobe, ownEar())
+            _ = ownEar(width: w)
+            s.left = w
+            s.right = w
+            s.dotX = -(half + w / 2)
+            if let notice { noticeBelow(notice, maxWidth: notch.width + 2 * w) }
+        }
+        return s
+    }
+
+    /// The black's parts in screen points (bottom-left origin), for the ear's hit windows: the
+    /// ears beside the notch and the part below it, never the notch itself.
+    func hitRects(notchRect n: NSRect) -> [NSRect] {
+        guard shown else { return [] }
+        guard realNotch else {
+            return [NSRect(x: n.midX + dotX - Self.dotLobe / 2, y: n.minY, width: Self.dotLobe, height: n.height)]
+        }
+        var rects: [NSRect] = []
+        if left > 0 { rects.append(NSRect(x: n.minX - left, y: n.minY, width: left, height: n.height)) }
+        if right > 0 { rects.append(NSRect(x: n.maxX, y: n.minY, width: right, height: n.height)) }
+        if chinDepth > 0 { rects.append(NSRect(x: n.midX - chinWidth / 2, y: n.minY - chinDepth, width: chinWidth, height: chinDepth)) }
+        return rects
+    }
+
+    /// The black shape for this spec.
+    func shape(probe: ShapeProbe.Target? = nil) -> NotchShape {
+        NotchShape(notch: notch.width, band: notch.height, left: left, right: right, chin: chinWidth,
+                   radius: Self.radius, shoulder: realNotch ? Self.shoulder : 0, probe: probe)
+    }
+}
+
+/// The notch, its ears and the island as one black shape: a band on the menu bar's row (the
+/// notch plus `left` and `right` beyond its edges, its outer bottom corners round) joined with
+/// a part `chin` wide and as tall as the rect, centred on the notch (the notch itself, a part
+/// under it for a title, or the whole open island). Concave curves join the parts: a shoulder
+/// where the band meets the top of the screen, and a fillet where the part below meets the
+/// band. The rect's middle is the notch's middle and its top is the top of the screen.
+///
+/// Every measure animates, so the ear and the island morph as one shape with one spring.
+struct NotchShape: Shape {
+    var notch: CGFloat
+    var band: CGFloat
+    var left: CGFloat
+    var right: CGFloat
+    var chin: CGFloat
+    var radius: CGFloat
+    var shoulder: CGFloat
+    var bandRadius: CGFloat = EarSpec.radius
+    var probe: ShapeProbe.Target?
+
+    /// The largest concave fillet where the part below the notch meets the band.
+    static let fillet: CGFloat = 6
+
+    var animatableData: AnimatablePair<AnimatablePair<CGFloat, CGFloat>, AnimatablePair<CGFloat, AnimatablePair<CGFloat, CGFloat>>> {
+        get { AnimatablePair(AnimatablePair(left, right), AnimatablePair(chin, AnimatablePair(radius, shoulder))) }
+        set {
+            left = newValue.first.first
+            right = newValue.first.second
+            chin = newValue.second.first
+            radius = newValue.second.second.first
+            shoulder = newValue.second.second.second
+        }
+    }
+
+    func path(in rect: CGRect) -> Path {
+        let mid = rect.midX, top = rect.minY
+        let h = min(band, rect.height)
+        let l = max(left, 0), r = max(right, 0)
+        let bandRect = CGRect(x: mid - notch / 2 - l, y: top, width: notch + l + r, height: h)
+        let cw = max(chin, 0)
+        let chinRect = CGRect(x: mid - cw / 2, y: top, width: cw, height: rect.height)
+        let rb = min(bandRadius, h / 2, bandRect.width / 2)
+        let rc = min(max(radius, 0), rect.height / 2, cw / 2)
+        var shape = UnevenRoundedRectangle(bottomLeadingRadius: rb, bottomTrailingRadius: rb, style: .continuous).path(in: bandRect)
+        // One path, filled with the nonzero rule: the parts overlap with the same winding, and
+        // the curves only touch them, so the fill is their union with no seam and no costly
+        // boolean operation on each frame.
+        if cw > 0 {
+            shape.addPath(UnevenRoundedRectangle(bottomLeadingRadius: rc, bottomTrailingRadius: rc, style: .continuous).path(in: chinRect))
+        }
+        var extra = Path()
+        // Shoulders: the top's outer ends curve into the top of the screen, as large as the
+        // reach beyond the notch allows, so a shape no wider than the notch has none.
+        let leftEdge = min(bandRect.minX, chinRect.minX), rightEdge = max(bandRect.maxX, chinRect.maxX)
+        let sl = min(max(shoulder, 0), max(0, mid - notch / 2 - leftEdge) / 2)
+        let sr = min(max(shoulder, 0), max(0, rightEdge - (mid + notch / 2)) / 2)
+        if sr > 0.01 {
+            extra.move(to: CGPoint(x: rightEdge, y: top))
+            extra.addLine(to: CGPoint(x: rightEdge + sr, y: top))
+            extra.addArc(tangent1End: CGPoint(x: rightEdge, y: top), tangent2End: CGPoint(x: rightEdge, y: top + h), radius: sr)
+            extra.closeSubpath()
+        }
+        if sl > 0.01 {
+            extra.move(to: CGPoint(x: leftEdge, y: top))
+            extra.addLine(to: CGPoint(x: leftEdge - sl, y: top))
+            extra.addArc(tangent1End: CGPoint(x: leftEdge, y: top), tangent2End: CGPoint(x: leftEdge, y: top + h), radius: sl)
+            extra.closeSubpath()
+        }
+        // Fillets where the part below meets the band's bottom, as large as the depth below the
+        // band and the band's room beyond the part allow.
+        let depth = rect.height - h - rc
+        if depth > 0.01, cw > 0 {
+            let fr = min(Self.fillet, depth, max(0, bandRect.maxX - rb - chinRect.maxX))
+            if fr > 0.01 {
+                let x = chinRect.maxX, y = top + h
+                extra.move(to: CGPoint(x: x, y: y))
+                extra.addLine(to: CGPoint(x: x + fr, y: y))
+                extra.addArc(tangent1End: CGPoint(x: x, y: y), tangent2End: CGPoint(x: x, y: y + fr), radius: fr)
+                extra.closeSubpath()
+            }
+            let fl = min(Self.fillet, depth, max(0, chinRect.minX - (bandRect.minX + rb)))
+            if fl > 0.01 {
+                let x = chinRect.minX, y = top + h
+                extra.move(to: CGPoint(x: x, y: y))
+                extra.addLine(to: CGPoint(x: x - fl, y: y))
+                extra.addArc(tangent1End: CGPoint(x: x, y: y), tangent2End: CGPoint(x: x, y: y + fl), radius: fl)
+                extra.closeSubpath()
+            }
+        }
+        if !extra.isEmpty { shape.addPath(extra) }
+        if ShapeProbe.on, let probe {
+            let b = shape.boundingRect
+            switch probe {
+            case .ear: ShapeProbe.ear = b
+            case .island: ShapeProbe.island = CGRect(x: b.minX - mid, y: b.minY - top, width: b.width, height: b.height)
+            }
+        }
+        return shape
+    }
+}
+
+/// The ear's content (the dot, the count, the mark, a finished chat's title) at fixed places in
+/// a canvas centred on the notch (`EarSpec.canvas`). Nothing in it reflows: each part keeps its
+/// place and size and fades in or out, and the black shape over it shows it as it grows.
+struct EarFace: View {
+    let spec: EarSpec
+    let canvas: CGSize
+    var hovering = false
+    var animate = true
+
+    var body: some View {
+        let mid = canvas.width / 2
+        let row = spec.notch.height / 2
+        ZStack(alignment: .topLeading) {
+            Color.clear
+            if spec.dotShown {
+                StatusDotGlyph(indicator: spec.indicator, animate: animate)
+                    .background {
+                        // Shows the clickable ear on hover.
+                        Circle().fill(.white.opacity(hovering ? 0.16 : 0))
+                            .frame(width: 26, height: 26)
+                            .scaleEffect(hovering ? 1 : 0.6)
+                    }
+                    .position(x: mid + spec.dotX, y: row)
+                    .transition(.opacity.combined(with: .scale(0.5)))
+            }
+            if let count = spec.count {
+                let w = EarSpec.textWidth(count, EarSpec.countFont) + 2
+                Text(count)
+                    .font(Font(EarSpec.countFont))
+                    .foregroundStyle(StatusDotGlyph.color(spec.countColor))
+                    .contentTransition(.numericText())
+                    .fixedSize()
+                    .frame(width: w, alignment: .leading)
+                    .position(x: mid + spec.countX + w / 2, y: row)
+                    .transition(.opacity)
+            }
+            if spec.mark {
+                Image(systemName: "paperclip")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.7))
+                    .frame(width: EarSpec.markWidth, alignment: .leading)
+                    .position(x: mid + spec.markX + EarSpec.markWidth / 2, y: row)
+                    .transition(.opacity)
+            }
+            if let notice = spec.notice {
+                let r = spec.noticeRect
+                HStack(spacing: EarSpec.checkGap) {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(.white.opacity(0.6))
+                        .frame(width: EarSpec.checkWidth)
+                    Text(notice)
+                        .font(Font(EarSpec.noticeFont))
+                        .foregroundStyle(.white.opacity(0.9))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+                .fixedSize(horizontal: r.width >= EarSpec.noticeNeed(notice) - EarSpec.noticeLead - EarSpec.noticeTrail, vertical: true)
+                .frame(width: r.width, height: r.height, alignment: spec.chinDepth > 0 ? .center : .leading)
+                .position(x: mid + r.midX, y: r.midY)
+                .transition(.opacity)
+            }
+        }
+        .frame(width: canvas.width, height: canvas.height)
+        .animation(Motion.snappy, value: hovering)
+    }
+}

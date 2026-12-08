@@ -20,11 +20,15 @@ import SwiftUI
 ///   eight frames for "notice appears" and "closed -> open", and `cycle.mov`. Frames with the
 ///   island come about 25 times a second, because drawing it takes that long; their times are real.
 ///
-/// It prints, for each motion, the largest step from one frame to the next, the first and the
-/// last step, whether a side turns back and whether the shape comes apart (a gap of menu bar
-/// between black parts on its top row). It fails (status 1) on a step over `maxStep` points, a
-/// side that turns back by more than `turnTolerance` (only the open's bouncy spring may
-/// overshoot its end), or a gap. `motion.csv` and `motion-film.csv` hold every frame's numbers.
+/// It prints, for each motion, the largest step from one frame to the next, the largest step per
+/// display frame (two frames' mean, set against the time they took), late frames, jumps (a step
+/// much larger than the steps around it, also at the start or the end), the first and the last
+/// step, whether a side turns back and whether the shape comes
+/// apart (a gap of menu bar between black parts on its top row). The steps next to a late frame
+/// catch up with the spring, so the step per frame and the jumps leave them out. It fails (status 1) on a mean
+/// step over `maxStep` points, a jump, a side that turns back by more than `turnTolerance` (only
+/// the open's bouncy spring may overshoot its end and swing back `swingTolerance`), or a gap.
+/// `motion.csv` and `motion-film.csv` hold every frame's numbers.
 @MainActor
 enum EarCheck {
     static var dir: URL? {
@@ -34,11 +38,17 @@ enum EarCheck {
     }
 
     /// The largest step in points from one frame of the display to the next that counts as
-    /// smooth. At 120 frames a second the open's spring moves the bottom edge about 30 points a
-    /// frame at its fastest, over a 400 point growth.
+    /// smooth, as a mean over two frames (the views draw on their own clock, so one frame can
+    /// carry a little of the next). At 120 frames a second the open's spring moves the bottom
+    /// edge about 30 points a frame at its fastest, over a 400 point growth.
     static let maxStep: CGFloat = 36
+    /// A jump: a two-frame step this many times the mean of the two on each side, and over `jumpMin`.
+    static let jumpRatio: CGFloat = 2.5
+    static let jumpMin: CGFloat = 8
     /// A side that turns back by more than this counts.
     static let turnTolerance: CGFloat = 1
+    /// How far a bouncy spring may swing back past its end after it overshoots.
+    static let swingTolerance: CGFloat = 3
 
     static func startIfAsked() -> Bool {
         guard let dir else { return false }
@@ -57,7 +67,7 @@ enum EarCheck {
             print("FAIL: the pointer is on a notch, so the island peeks; move it off and run again")
             exit(1)
         }
-        let savedHidden = UserDefaults.standard.object(forKey: "statusDotHidden")
+        OverlayUIState.remembersDot = false
         let store = Store()
         let panel = PanelController(store: store)
         panel.ui.dotHiddenByUser = true
@@ -96,9 +106,6 @@ enum EarCheck {
             let out = dir.appendingPathComponent(variant.rawValue)
             failures += await cycle(variant, film: film, dir: out, filming: false)
             if !CommandLine.arguments.contains("--ear-no-film") { failures += await cycle(variant, film: film, dir: out, filming: true) }
-        }
-        if let savedHidden { UserDefaults.standard.set(savedHidden, forKey: "statusDotHidden") } else {
-            UserDefaults.standard.removeObject(forKey: "statusDotHidden")
         }
         if failures.isEmpty {
             print("ear check passed")
@@ -183,9 +190,10 @@ enum EarCheck {
             let strip = !filming ? nil : motion.name == "notice on" ? "strip-notice-appears.png" : motion.name == "open" ? "strip-closed-to-open.png" : nil
             let frames = await film.record(pixels: filming || !motion.island, keepFrames: strip != nil, start: motion.start)
             let r = analyse(frames, ways: motion.ways, bouncy: motion.bouncy)
-            print(String(format: "  %@ %3d frames %4.0f ms %3.0f fps | max step L %5.1f R %5.1f D %5.1f | first %5.1f last %4.1f | gaps %d%@",
+            print(String(format: "  %@ %3d frames %4.0f ms %3.0f fps | max step L %5.1f R %5.1f D %5.1f | per frame %5.1f | jumps %d | late %d | first %5.1f last %4.1f | gaps %d%@",
                          motion.name.padding(toLength: 17, withPad: " ", startingAt: 0), r.frames, r.ms, r.fps,
-                         r.maxStep.0, r.maxStep.1, r.maxStep.2, r.first, r.last, r.gaps, r.notes.isEmpty ? "" : " | \(r.notes)"))
+                         r.maxStep.0, r.maxStep.1, r.maxStep.2, r.smoothStep, r.jumps, r.late, r.first, r.last, r.gaps,
+                         r.notes.isEmpty ? "" : " | \(r.notes)"))
             for (i, f) in frames.enumerated() {
                 csv += String(format: "%@,%d,%.1f,%.1f,%.1f,%.1f,%d\n", motion.name, i, f.t * 1000, f.left, f.right, f.down, f.gaps)
             }
@@ -193,8 +201,8 @@ enum EarCheck {
             // The film's frames with the island come as fast as the app can draw itself: only
             // its gaps are judged.
             let judged = !filming || !motion.island
-            let worst = max(r.maxStep.0, r.maxStep.1, r.maxStep.2)
-            if judged, worst > maxStep { failures.append(String(format: "%@: a step of %.1f pt from one frame to the next", name, worst)) }
+            if judged, r.smoothStep > maxStep { failures.append(String(format: "%@: steps of %.1f pt a frame", name, r.smoothStep)) }
+            if judged, r.jumps > 0 { failures.append(String(format: "%@: %d jumps, the largest %.1f pt", name, r.jumps, r.jump)) }
             if judged, r.turns > 0 { failures.append("\(name): \(r.notes)") }
             if r.gaps > 0 { failures.append("\(name): the shape comes apart on \(r.gaps) frames") }
             if let strip { film.saveStrip(frames, to: dir.appendingPathComponent(strip), title: "\(variant.rawValue.uppercased()): \(motion.name)") }
@@ -208,6 +216,11 @@ enum EarCheck {
         var frames = 0, ms = 0.0, fps = 0.0
         var maxStep: (CGFloat, CGFloat, CGFloat) = (0, 0, 0)
         var first: CGFloat = 0, last: CGFloat = 0
+        /// The largest mean of two steps in a row.
+        var smoothStep: CGFloat = 0
+        var jumps = 0, jump: CGFloat = 0
+        /// Frames that came more than 1.5 display frames after the one before.
+        var late = 0
         var turns = 0, gaps = 0
         var notes = ""
     }
@@ -224,15 +237,45 @@ enum EarCheck {
         r.frames = span.count
         r.ms = (span.last!.t - span.first!.t) * 1000
         r.fps = r.ms > 0 ? Double(span.count - 1) / (r.ms / 1000) : 0
-        var steps: [CGFloat] = []
+        // Steps in points per display frame (1/120 s): a frame that comes late carries more of
+        // the motion, and the views draw on their own clock, so each step is set against the
+        // time it took. Late frames are counted on their own.
+        let frame = 1.0 / 120
+        var steps: [CGFloat] = [], times: [Double] = []
         for i in 1..<span.count {
             let (p, q) = (span[i - 1], span[i])
             let d = (abs(q.left - p.left), abs(q.right - p.right), abs(q.down - p.down))
             r.maxStep = (max(r.maxStep.0, d.0), max(r.maxStep.1, d.1), max(r.maxStep.2, d.2))
-            steps.append(max(d.0, d.1, d.2))
+            let dt = max(q.t - p.t, frame)
+            if q.t - p.t > frame * 1.5 { r.late += 1 }
+            steps.append(max(d.0, d.1, d.2) * CGFloat(frame / dt))
+            times.append(dt)
         }
         r.first = steps.first ?? 0
         r.last = steps.last ?? 0
+        // Two frames' mean, set against the time they took: the probe and the views tick on
+        // different clocks, so one sample can hold a little of the next frame.
+        let pairs: [CGFloat] = steps.count < 2 ? steps : (1..<steps.count).map { i in
+            (steps[i - 1] * CGFloat(times[i - 1]) + steps[i] * CGFloat(times[i])) / CGFloat(times[i - 1] + times[i])
+        }
+        let lateAt = times.map { $0 > frame * 1.5 }
+        // A frame that comes late, and the one after it, catch up with the spring: the Mac was
+        // busy, which is counted as late frames, not as the shape's speed or a jump.
+        let nearLate = pairs.indices.map { i in
+            steps.count >= 2 && (max(0, i - 1)...min(lateAt.count - 1, i + 2)).contains(where: { lateAt[$0] })
+        }
+        let onTime = pairs.indices.filter { !nearLate[$0] }.map { pairs[$0] }
+        r.smoothStep = (onTime.isEmpty ? pairs : onTime).max() ?? 0
+        for i in pairs.indices {
+            if nearLate[i] { continue }
+            // Out of the motion, the shape stood still: a first or last step counts against that.
+            let around = (i - 2...i + 2).filter { $0 != i }.map { pairs.indices.contains($0) ? pairs[$0] : 0 }
+            let mean = around.reduce(0, +) / CGFloat(around.count)
+            if pairs[i] > jumpMin, pairs[i] > jumpRatio * mean {
+                r.jumps += 1
+                r.jump = max(r.jump, pairs[i])
+            }
+        }
         var notes: [String] = []
         let sides: [(String, Way, KeyPath<Film.Frame, CGFloat>)] = [("left", ways.0, \.left), ("right", ways.1, \.right), ("down", ways.2, \.down)]
         for (name, way, key) in sides where way != .any {
@@ -244,9 +287,9 @@ enum EarCheck {
                 if way == .grows { extreme = max(extreme, v); back = max(back, extreme - v) } else { extreme = min(extreme, v); back = max(back, v - extreme) }
             }
             let end = span.last![keyPath: key]
-            // A bouncy spring may pass its end once and come back to it.
+            // A bouncy spring may pass its end once, come back to it and swing a little past.
             let overshoot = bouncy ? (way == .grows ? max(0, extreme - end) : max(0, end - extreme)) : 0
-            let turn = back - overshoot
+            let turn = back - overshoot - (bouncy ? swingTolerance : 0)
             if turn > turnTolerance {
                 r.turns += 1
                 notes.append(String(format: "%@ turns back %.1f pt", name, turn))
@@ -289,21 +332,9 @@ enum ShapeProbe {
     nonisolated(unsafe) static var ear: CGRect?
     /// The island's black: x from the middle of its window, y down from its top.
     nonisolated(unsafe) static var island: CGRect?
-}
 
-/// The island's shape, which tells `ShapeProbe` what it drew on each frame.
-struct ProbedShape<Base: Shape>: Shape {
-    var base: Base
-
-    var animatableData: Base.AnimatableData {
-        get { base.animatableData }
-        set { base.animatableData = newValue }
-    }
-
-    func path(in rect: CGRect) -> Path {
-        if ShapeProbe.on { ShapeProbe.island = CGRect(x: -rect.width / 2, y: 0, width: rect.width, height: rect.height) }
-        return base.path(in: rect)
-    }
+    /// Which window a `NotchShape` is drawn in.
+    enum Target { case ear, island }
 }
 
 /// Draws the app's windows over a drawn menu bar and notch on each frame of the display, measures

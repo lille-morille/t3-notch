@@ -22,13 +22,31 @@ dev copy (`pkill -f "/T3 Notch Dev.app/Contents/MacOS/"`) and start the release
   to, sending, approvals, and protocol-break handling.
 - `Sources/T3Notch/NotchPanel.swift`: the panel, notch geometry, and keyboard shortcuts.
 - `Sources/T3Notch/OverlayView.swift`: the SwiftUI view.
-- `Sources/T3Notch/StatusDot.swift`: the status dot of the closed notch, in its own panel on the main
-  display. On a hardware notch the notch grows a black ear that holds the dot (`NotchEarView`, `NotchEar`);
-  the ear reaches 16pt into the notch to cover its round corner, so there is no seam. Without a hardware notch
-  the dot stands alone. The ear also holds the count of waiting chats (from two on) and, for a few seconds,
-  a finished chat's title (`DotLayout.notice`, cut at `NotchEarView.maxWidth`); the dot's window widens
-  first and shrinks after the ear's animation. `--render-notch <dir>` draws the ear's states to PNG files and quits;
-  `--render-dots <file>` draws the README's picture.
+- `Sources/T3Notch/StatusDot.swift`: the status dot of the closed notch, on the main display. On a hardware
+  notch the notch grows black ears that hold the dot (`EarView`); without one the dot stands alone. The ear
+  also holds the count of waiting chats (from two on), the paperclip of waiting selections and, for a few
+  seconds, a finished chat's title (`DotLayout.notice`). The ear's window is a fixed transparent canvas
+  centred on the notch that never takes the mouse: the ear moves inside it with one spring (`Motion.ear`),
+  with no window change. Small clear windows over the ear's black (`EarHitArea`) take its clicks and hover,
+  never over the notch. `--render-notch <dir>` draws the ear's states and every variant to PNG files and
+  quits; `--render-dots <file>` draws the README's picture.
+- `Sources/T3Notch/EarShape.swift`: the ear's geometry. `EarSpec.make` lays out the shape and the content for
+  one state and `EarVariant`; `NotchShape` draws the notch, its ears, a part under the notch and the open
+  island as one black shape whose measures all animate; `EarFace` puts the content at fixed places and fades
+  it. The island draws the same spec when it is on the dot's screen (`OverlayUIState.ear`,
+  `islandOnDotScreen`), so it opens out of the ear's exact shape and closes into it, and the ear stays under
+  it. Keep the island and the ear on the same spec, or the handoff shows a seam. The variant is a hidden dev
+  switch, read at launch: the defaults key `earLayout` (`a` dot and text right, the default; `b` dot left,
+  text right; `c` dot right, title under the notch; `d` even ears, title under the notch), or the launch
+  argument `-earLayout c`. It has no setting in the app.
+- `Sources/T3Notch/EarCheck.swift`: `--ear-check <dir> [--ear-variant a|b|c|d|all] [--ear-no-film]` puts the
+  ear and the island through every motion that involves the ear (dot, count, notice, open, close, peek) on a
+  fake store, measures the black shape's reach on each frame of the display (120 a second; from pixels for
+  the ear alone, from the shapes' geometry with the island), and fails on a step over 36 pt a frame, a jump, a side that
+  turns back, or a gap in the shape. Steps next to a late frame do not count; late frames are
+  counted on their own. It writes no user defaults. It writes stills, two frame strips, `cycle.mov` and the numbers per
+  variant into `<dir>/<variant>/`. It needs no screen picture, so it runs on a locked screen; keep the
+  pointer off the notch.
 - `Sources/T3Notch/IdleCheck.swift`: `--idle-check [--idle-seconds S] [--idle-hover]` runs the closed island
   and the dot on 3,000 fake chats (no T3, beside the installed copy; the focused chat asks a question, so the
   island keeps its answers): quiet, other chats changing four times a second, the focused chat changing as its

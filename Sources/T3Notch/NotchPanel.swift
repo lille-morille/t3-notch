@@ -81,6 +81,8 @@ enum Motion {
     static let content = Animation.smooth(duration: 0.32)
     /// Small elements: dot, selection, buttons.
     static let snappy = Animation.snappy(duration: 0.28)
+    /// The closed notch's ear: its black and its content, in and out with the same spring.
+    static let ear = Animation.smooth(duration: 0.3)
     /// One reply replacing another.
     static let message = Animation.smooth(duration: 0.45)
     /// List selection: fast and nearly critically damped, so it feels instant.
@@ -172,7 +174,11 @@ final class PanelController {
         ui.onOnboardingPickerClosed = { [weak self] in self?.onboardingPickerClosed() }
         panel.onScreenChange = { [weak self] on in
             guard let self, self.ui.canvasOnScreen != on else { return }
-            self.ui.canvasOnScreen = on
+            // No animation: the island takes its closed shape (with the ear it grows out of)
+            // and its content at once, unseen, so the open starts from them.
+            var quiet = Transaction()
+            quiet.disablesAnimations = true
+            withTransaction(quiet) { self.ui.canvasOnScreen = on }
         }
         let host = FirstClickHostingView(rootView: OverlayView(store: store, ui: ui))
         host.sizingOptions = []
@@ -1238,6 +1244,8 @@ final class PanelController {
         geometry = NotchGeometry.forScreen(screen)
         ui.notchSize = geometry.notchSize
         ui.hasRealNotch = geometry.hasRealNotch
+        let onDotScreen = screen.frame == StatusDotController.dotScreen.frame
+        if ui.islandOnDotScreen != onDotScreen { ui.islandOnDotScreen = onDotScreen }
         ui.maxReplyHeight = screen.frame.height * 0.4
         // Room for the widest island, its shadow, and the tallest content.
         let w: CGFloat = 760

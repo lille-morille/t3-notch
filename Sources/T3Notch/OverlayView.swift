@@ -94,10 +94,18 @@ final class OverlayUIState {
     /// changes do not make it draw. The window comes on screen a run loop turn before the
     /// island opens, so the content is in place, unseen, when the open animation starts.
     var canvasOnScreen = false
+    /// The closed notch's ear on the dot's screen (`StatusDotController`), which the island
+    /// grows out of when it opens on that screen.
+    let ear = DotLayout()
+    /// The island is on the dot's screen.
+    var islandOnDotScreen = false
     /// Hidden with ⌥⇧Space (or the menu); remembered across launches.
     var dotHiddenByUser = UserDefaults.standard.bool(forKey: "statusDotHidden") {
-        didSet { UserDefaults.standard.set(dotHiddenByUser, forKey: "statusDotHidden") }
+        didSet { if Self.remembersDot { UserDefaults.standard.set(dotHiddenByUser, forKey: "statusDotHidden") } }
     }
+    /// False in `--ear-check`, which hides and shows the dot: a check that stops part way must
+    /// not leave the dot hidden for the next launch.
+    @ObservationIgnored static var remembersDot = true
     /// Where the reply's scroll view must go next. The position itself is view state (see
     /// `ReplyScroller`): SwiftUI redraws from inside the write of an observed position, reads
     /// the old value, and asks for the same scroll again, without end.
@@ -284,8 +292,35 @@ struct OverlayView: View {
 
     // MARK: Island
 
+    /// The ear's shape and content while the island is on screen on the dot's screen, so the
+    /// island opens out of the ear and closes into it. Off screen it reads nothing, so the
+    /// ear's changes do not make the island draw.
+    private var ear: EarSpec? {
+        guard ui.canvasOnScreen, ui.islandOnDotScreen, ui.ear.realNotch else { return nil }
+        return EarView.spec(store: store, ui: ui)
+    }
+
+    /// The black shape: the open island, or the closed notch with the ear it has (and the
+    /// room a sent selection's notice takes).
+    private func shape(_ ear: EarSpec?) -> NotchShape {
+        let n = ui.notchSize
+        if shown {
+            let reach = (openWidth - n.width) / 2
+            return NotchShape(notch: n.width, band: n.height, left: reach, right: reach, chin: openWidth, radius: 26, shoulder: 0,
+                              bandRadius: notchRadius, probe: .island)
+        }
+        let wing = noticing ? SentNoticeView.wing : 0
+        return NotchShape(notch: n.width, band: n.height, left: max(ear?.left ?? 0, wing), right: max(ear?.right ?? 0, wing),
+                          chin: ear?.chinWidth ?? n.width, radius: notchRadius, shoulder: ui.hasRealNotch ? EarSpec.shoulder : 0,
+                          bandRadius: notchRadius, probe: .island)
+    }
+
     private var island: some View {
-        Group { if ui.canvasOnScreen { content } }
+        let ear = self.ear
+        let shape = shape(ear)
+        // Closed, the frame holds the whole shape, centred on the notch.
+        let closedWidth = ui.notchSize.width + 2 * (max(shape.left, shape.right) + shape.shoulder)
+        return Group { if ui.canvasOnScreen { content } }
             .frame(width: openWidth, alignment: .leading)
             .fixedSize(horizontal: false, vertical: true)
             // Content arrives after the shape opens and leaves before it closes.
@@ -293,10 +328,10 @@ struct OverlayView: View {
             .blur(radius: shown ? 0 : (calm ? 6 : 12))
             .scaleEffect(shown ? 1 : (calm ? 0.98 : 0.9), anchor: .top)
             .animation(shown ? (calm ? Motion.hover : Motion.open.delay(0.06)) : .smooth(duration: 0.16), value: shown)
-            // The shape: notch-sized when hidden, content-sized when shown, and a little wider
-            // than the notch while it shows where a selection went.
-            .frame(width: shown ? openWidth : ui.notchSize.width + (noticing ? 2 * SentNoticeView.wing : 0),
-                   height: shown ? nil : ui.notchSize.height, alignment: .top)
+            // The shape: the notch with its ear when hidden, content-sized when shown, and a
+            // little wider than the notch while it shows where a selection went.
+            .frame(width: shown ? openWidth : max(closedWidth, shape.chin),
+                   height: shown ? nil : ui.notchSize.height + (ear?.chinDepth ?? 0), alignment: .top)
             .overlay(alignment: .top) {
                 if noticing, let notice = ui.sentNotice {
                     SentNoticeView(notice: notice, notchWidth: ui.notchSize.width, height: ui.notchSize.height)
@@ -304,10 +339,19 @@ struct OverlayView: View {
                 }
             }
             .animation(Motion.snappy, value: ui.sentNotice)
-            .background(.black)
-            .clipShape(ProbedShape(base: UnevenRoundedRectangle(bottomLeadingRadius: shown ? 26 : notchRadius,
-                                                                bottomTrailingRadius: shown ? 26 : notchRadius,
-                                                                style: .continuous)))
+            .overlay(alignment: .top) {
+                // The ear's content, over the ear's own (which the island covers): it fades as
+                // the island opens and comes back as it closes into the ear.
+                if let ear {
+                    EarFace(spec: ear, canvas: EarSpec.canvas(notch: ear.notch))
+                        .animation(Motion.ear, value: ear)
+                        .opacity(shown ? 0 : 1)
+                        .animation(shown ? .easeOut(duration: 0.1) : .easeOut(duration: 0.18).delay(0.14), value: shown)
+                        .allowsHitTesting(false)
+                }
+            }
+            .background { shape.fill(.black) }
+            .clipShape(shape)
             .shadow(color: .black.opacity(shown ? 0.45 : 0), radius: shown ? 24 : 0, y: shown ? 10 : 0)
             // The tour's successes stretch the island a little and let it spring back.
             .modifier(IslandBreath(trigger: ui.onboardingSuccess, big: ui.onboarding == .done))
