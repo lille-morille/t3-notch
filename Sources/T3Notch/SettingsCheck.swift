@@ -22,7 +22,7 @@ enum SettingsCheck {
         .select: [.holdSelect, .holdKeys, .selectFreeze, .selectComment, .selectSends, .permissions, .browserExtension],
         .routing: [.routeSelections, .routeKey, .routeEndpoint, .routeModel, .routeRules, .routeReads],
         .shortcuts: [.islandKey, .dotKey, .holdKeys, .wrongRouteKey, .chatsKey, .openInT3Key],
-        .connection: [.t3, .environment(""), .phonePairing, .newToken, .logs],
+        .connection: [.t3, .environment(""), .phoneApp, .phonePairing, .newToken, .logs],
         .about: [.updates, .quit],
     ]
 

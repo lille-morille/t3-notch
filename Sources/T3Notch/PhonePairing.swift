@@ -67,6 +67,9 @@ enum PhonePairing {
         var errorDescription: String? { message }
     }
 
+    /// Public TestFlight beta invite link for T3 Notch on iPhone.
+    static let testFlightURL = URL(string: "https://testflight.apple.com/join/RX3wj1H8")!
+
     /// Scopes requested for the iPhone companion app, matching `LinkedEnvironment.scopes`.
     static let scopes = ["orchestration:read", "orchestration:operate", "filesystem:read"]
 

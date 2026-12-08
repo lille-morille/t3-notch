@@ -171,7 +171,7 @@ enum SettingsItem: Hashable {
     case holdSelect, holdKeys, selectFreeze, selectComment, selectSends, permissions, browserExtension
     case routeSelections, routeKey, routeEndpoint, routeModel, routeRules, routeReads
     case chatsKey, openInT3Key, wrongRouteKey
-    case t3, environment(String), phonePairing, newToken, logs
+    case t3, environment(String), phoneApp, phonePairing, newToken, logs
     case updates, quit
 }
 
@@ -1105,6 +1105,13 @@ private struct ConnectionPage: View {
                 }
             }
             SettingsGroup(title: "iPhone") {
+                SettingRow(model: model, item: .phoneApp, title: "iPhone app",
+                           caption: "Install the T3 Notch beta on TestFlight.", symbol: "arrow.down.app") {
+                    Pill("TestFlight") {
+                        NSWorkspace.shared.open(PhonePairing.testFlightURL)
+                    }
+                }
+                RowDivider()
                 SettingRow(model: model, item: .phonePairing, title: "Pair iPhone",
                            caption: phoneCaption, symbol: "iphone") {
                     Pill(model.phonePairingOpen ? "Hide" : "Show QR") {
@@ -1552,6 +1559,10 @@ private struct ExplainerPanel: View {
             return Info(hero: .symbol("server.rack"), title: env.label,
                         text: "A machine T3 Code links to. Its chats are in your list, and what you send goes straight to it, at \(address).",
                         note: note)
+        case .phoneApp:
+            return Info(hero: .symbol("arrow.down.app"), title: "iPhone app",
+                        text: "Opens the public TestFlight beta for T3 Notch on iPhone. Install TestFlight on your phone, join the beta, then scan the pairing QR code below.",
+                        note: PhonePairing.testFlightURL.absoluteString)
         case .phonePairing:
             return Info(hero: .symbol("qrcode"), title: "Pair iPhone",
                         text: "Shows one QR code for the T3 Notch iPhone app. One scan pairs this Mac and all connected linked machines, and carries over your routing key automatically.",
