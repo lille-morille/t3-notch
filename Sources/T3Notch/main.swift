@@ -330,7 +330,7 @@ MainActor.assumeIsolated { RouteIdleCheck.runIfAsked() }
 // `--composer-live at [query]` runs the `@` list against the real servers, read-only, and quits (see ComposerLive.swift).
 MainActor.assumeIsolated { ComposerLive.runIfAsked() }
 
-if CommandLine.arguments.contains("--demo") || CommandLine.arguments.contains("--idle-check") { Store.demo = true }
+if CommandLine.arguments.contains("--demo") || CommandLine.arguments.contains("--idle-check") || EarCheck.dir != nil { Store.demo = true }
 // `--question [kind]` shows a fake question card and sends nothing (see QuestionCheck.swift).
 QuestionCheck.parseArguments()
 // `--select-route routed|suggested` forces routing's answer on the comment card.
@@ -349,5 +349,6 @@ app.setActivationPolicy(.accessory)
 let delegate = AppDelegate()
 // `--settings-check <dir>` checks the settings window in place of the app (see SettingsCheck.swift).
 // `--idle-check` measures the closed island's cost in place of the app (see IdleCheck.swift).
-if !MainActor.assumeIsolated({ SettingsCheck.startIfAsked() || IdleCheck.startIfAsked() }) { app.delegate = delegate }
+// `--ear-check <dir>` films and measures the ear's and the island's motion (see EarCheck.swift).
+if !MainActor.assumeIsolated({ SettingsCheck.startIfAsked() || IdleCheck.startIfAsked() || EarCheck.startIfAsked() }) { app.delegate = delegate }
 app.run()

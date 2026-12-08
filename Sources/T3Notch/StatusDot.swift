@@ -281,6 +281,20 @@ final class StatusDotController {
         }
     }
 
+    /// The ear's window, for `--ear-check`.
+    var panelForCheck: NSWindow { panel }
+
+    /// Shows a finished chat's title until `endNoticeForCheck`, for `--ear-check`.
+    func showNoticeForCheck(_ title: String) {
+        noticeTask?.cancel()
+        layout.notice = DotLayout.Notice(key: "check", title: title)
+    }
+
+    func endNoticeForCheck() { endNotice() }
+
+    /// `EarVariant.current` changed, for `--ear-check`.
+    func variantChangedForCheck() { place() }
+
     /// The dot shows now (for `--idle-check`).
     var visibleForCheck: Bool { !panel.ignoresMouseEvents && panel.isVisible }
 
@@ -312,6 +326,23 @@ final class FirstClickHostingView<Content: View>: NSHostingView<Content> {
 
     override func mouseDown(with event: NSEvent) {
         if event.modifierFlags.contains(.control), let onRightClick { onRightClick() } else { super.mouseDown(with: event) }
+    }
+}
+
+/// Where the ear puts the dot and the text around the notch. A hidden dev switch: the defaults
+/// key `earLayout` (or the launch argument `-earLayout b`), read at launch.
+enum EarVariant: String, CaseIterable {
+    case a, b, c, d
+
+    @MainActor static var current = EarVariant(rawValue: UserDefaults.standard.string(forKey: "earLayout") ?? "") ?? .a
+
+    var summary: String {
+        switch self {
+        case .a: return "dot and text right of the notch"
+        case .b: return "dot in a left ear, text in a right ear"
+        case .c: return "dot right, a finished chat's title under the notch"
+        case .d: return "even ears both sides, a finished chat's title under the notch"
+        }
     }
 }
 
@@ -543,6 +574,7 @@ struct NotchEar: Shape {
         let body = CGRect(x: rect.minX, y: rect.minY, width: lead + w, height: rect.height)
         var p = UnevenRoundedRectangle(bottomTrailingRadius: radius, style: .continuous).path(in: body)
         let s = min(shoulder, w / 2)
+        if ShapeProbe.on { ShapeProbe.ear = CGRect(x: rect.minX, y: rect.minY, width: lead + w + max(s, 0), height: rect.height) }
         if s > 0 {
             // One fill with the body, and 1pt into it, so no hairline shows between them.
             p.move(to: CGPoint(x: edge - 1, y: rect.minY))

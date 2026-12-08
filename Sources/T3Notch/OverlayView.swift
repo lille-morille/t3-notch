@@ -305,9 +305,9 @@ struct OverlayView: View {
             }
             .animation(Motion.snappy, value: ui.sentNotice)
             .background(.black)
-            .clipShape(UnevenRoundedRectangle(bottomLeadingRadius: shown ? 26 : notchRadius,
-                                              bottomTrailingRadius: shown ? 26 : notchRadius,
-                                              style: .continuous))
+            .clipShape(ProbedShape(base: UnevenRoundedRectangle(bottomLeadingRadius: shown ? 26 : notchRadius,
+                                                                bottomTrailingRadius: shown ? 26 : notchRadius,
+                                                                style: .continuous)))
             .shadow(color: .black.opacity(shown ? 0.45 : 0), radius: shown ? 24 : 0, y: shown ? 10 : 0)
             // The tour's successes stretch the island a little and let it spring back.
             .modifier(IslandBreath(trigger: ui.onboardingSuccess, big: ui.onboarding == .done))
