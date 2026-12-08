@@ -401,11 +401,7 @@ struct OverlayView: View {
                 if let b = store.protocolBreak {
                     protocolBanner(b).transition(.blurReplace.combined(with: .move(edge: .top)))
                 }
-                // Another chat waits for you: first under the title, so the cause of the dot's
-                // "!" is the first thing in the island, also when the focused chat is calm.
-                if onChat, store.connection == .connected, ui.onboarding == nil, !ui.pickerOpen, let other = store.elsewhereCause() {
-                    elsewhereRow(other).transition(.blurReplace)
-                }
+
                 if let step = ui.onboarding, !(step == .chats && ui.pickerOpen && store.connection == .connected) {
                     OnboardingView(store: store, ui: ui, step: step) { ui.onOnboardingStep?($0) }
                         .transition(.blurReplace)
@@ -416,7 +412,10 @@ struct OverlayView: View {
                         input.transition(.blurReplace)
                     }
                 } else if compact {
-                    compactLine.transition(.blurReplace)
+                    VStack(alignment: .leading, spacing: 10) {
+                        elsewhere
+                        compactLine.transition(.blurReplace)
+                    }
                 } else if ui.pickerOpen && ui.layoutMode == .expanded {
                     VStack(alignment: .leading, spacing: 10) {
                         if ui.onboarding == .chats {
@@ -429,6 +428,7 @@ struct OverlayView: View {
                 } else {
                     VStack(alignment: .leading, spacing: 0) {
                         VStack(alignment: .leading, spacing: 10) {
+                            elsewhere
                             reply.transition(.blurReplace)
                             if !Settings.showThinking, let now = store.nowLine {
                                 nowRow(now).transition(.blurReplace)
@@ -629,6 +629,15 @@ struct OverlayView: View {
                 Text("Done").font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary)
             }
             row.providerGlyph
+        }
+    }
+
+    /// Another chat waits for you: first under the title, so the cause of the dot's "!" is the
+    /// first thing in the island, also when the focused chat is calm. Inside the body, so the
+    /// open island keeps its size.
+    @ViewBuilder private var elsewhere: some View {
+        if onChat, ui.onboarding == nil, let other = store.elsewhereCause() {
+            elsewhereRow(other).transition(.blurReplace)
         }
     }
 
