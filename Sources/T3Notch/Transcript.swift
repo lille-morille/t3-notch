@@ -215,7 +215,7 @@ struct ReplyHeight: ViewModifier {
     let ui: OverlayUIState
 
     @ViewBuilder func body(content: Content) -> some View {
-        if ui.mode == .expanded {
+        if ui.layoutMode == .expanded {
             // The open island has a fixed size: the reply takes the room that is left.
             content.frame(maxHeight: .infinity)
         } else {

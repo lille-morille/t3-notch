@@ -4,6 +4,10 @@ import SwiftUI
 @MainActor
 final class OverlayUIState {
     var mode: PanelController.Mode = .hidden
+    /// The mode the island's content lays out for. It takes an open's mode before the open's
+    /// spring starts and keeps it through the close, so the island's frame does not change size
+    /// while the shape grows or shrinks in it: the shape's progress is the only thing that moves.
+    var layoutMode: PanelController.Mode = .expanded
     var notchSize = CGSize(width: 190, height: 32)
     var hasRealNotch = false
     var maxReplyHeight: CGFloat = 360
@@ -276,10 +280,10 @@ struct OverlayView: View {
     private var shown: Bool { ui.mode != .hidden }
     /// The closed notch shows where a selection was just sent.
     private var noticing: Bool { !shown && ui.sentNotice != nil }
-    private var compact: Bool { ui.mode == .peek && ui.peekCompact && store.pendingRequest == nil }
+    private var compact: Bool { ui.layoutMode == .peek && ui.peekCompact && store.pendingRequest == nil }
     /// The small peek under the pointer comes and goes with less motion than a full open.
     private var calm: Bool { ui.peekCompact && ui.mode != .expanded }
-    private var openWidth: CGFloat { ui.mode == .peek ? 520 : 680 }
+    private var openWidth: CGFloat { ui.layoutMode == .peek ? 520 : 680 }
     /// The real notch's bottom corners are about this round.
     private var notchRadius: CGFloat { ui.hasRealNotch ? 10 : 12 }
 
@@ -295,43 +299,53 @@ struct OverlayView: View {
     /// The ear's shape and content while the island is on screen on the dot's screen, so the
     /// island opens out of the ear and closes into it. Off screen it reads nothing, so the
     /// ear's changes do not make the island draw.
-    private var ear: EarSpec? {
+    private var liveEar: EarSpec? {
         guard ui.canvasOnScreen, ui.islandOnDotScreen, ui.ear.realNotch else { return nil }
         return EarView.spec(store: store, ui: ui)
     }
 
-    /// The black shape: the open island, or the closed notch with the ear it has (and the
-    /// room a sent selection's notice takes).
-    private func shape(_ ear: EarSpec?) -> NotchShape {
+    /// The ear the island opened from, kept while the island is closed. The open drops a
+    /// finished chat's title from the ear in its own update: the shape holds the wider ear
+    /// (`NotchShape.hold`) while the island is shown, so the body takes it in as it grows and
+    /// the title fades where it was. The close shrinks into the ear as it is then.
+    @State private var heldEar: EarSpec?
+
+    /// The black shape: the closed notch with the ear it has (and the room a sent selection's
+    /// notice takes), grown into the open island by `progress` alone.
+    private func shape(_ ear: EarSpec?, held: EarSpec?) -> NotchShape {
         let n = ui.notchSize
-        if shown {
-            let reach = (openWidth - n.width) / 2
-            return NotchShape(notch: n.width, band: n.height, left: reach, right: reach, chin: openWidth, radius: 26, shoulder: 0,
-                              bandRadius: notchRadius, probe: .island)
-        }
         let wing = noticing ? SentNoticeView.wing : 0
         return NotchShape(notch: n.width, band: n.height, left: max(ear?.left ?? 0, wing), right: max(ear?.right ?? 0, wing),
-                          chin: ear?.chinWidth ?? n.width, radius: notchRadius, shoulder: ui.hasRealNotch ? EarSpec.shoulder : 0,
-                          bandRadius: notchRadius, probe: .island)
+                          chin: ear?.chinWidth ?? n.width, depth: ear?.chinDepth ?? 0, radius: notchRadius,
+                          shoulder: ui.hasRealNotch ? EarSpec.shoulder : 0, bandRadius: notchRadius, openRadius: 26,
+                          progress: shown ? 1 : 0,
+                          hold: held.map { .init(left: $0.left, right: $0.right, chin: $0.chinWidth, depth: $0.chinDepth) },
+                          probe: .island)
     }
 
     private var island: some View {
-        let ear = self.ear
-        let shape = shape(ear)
-        // Closed, the frame holds the whole shape, centred on the notch.
+        let ear = liveEar
+        let held = shown ? heldEar : nil
+        let shape = shape(ear, held: held)
+        // The ear's content: the one the island opened from while it is shown, so a title fades
+        // where it was.
+        let face = held ?? ear
+        // Closed and off screen, the frame holds the whole shape, centred on the notch.
         let closedWidth = ui.notchSize.width + 2 * (max(shape.left, shape.right) + shape.shoulder)
         return Group { if ui.canvasOnScreen { content } }
             .frame(width: openWidth, alignment: .leading)
             .fixedSize(horizontal: false, vertical: true)
-            // Content arrives after the shape opens and leaves before it closes.
+            // Content rides the shape: it fades, sharpens and grows into place in the last part
+            // of the open, and leaves first on the close.
             .opacity(shown ? 1 : 0)
-            .blur(radius: shown ? 0 : (calm ? 6 : 12))
-            .scaleEffect(shown ? 1 : (calm ? 0.98 : 0.9), anchor: .top)
-            .animation(shown ? (calm ? Motion.hover : Motion.open.delay(0.06)) : .smooth(duration: 0.16), value: shown)
-            // The shape: the notch with its ear when hidden, content-sized when shown, and a
-            // little wider than the notch while it shows where a selection went.
-            .frame(width: shown ? openWidth : max(closedWidth, shape.chin),
-                   height: shown ? nil : ui.notchSize.height + (ear?.chinDepth ?? 0), alignment: .top)
+            .blur(radius: shown ? 0 : (calm ? 4 : 8))
+            .scaleEffect(shown ? 1 : (calm ? 0.98 : 0.95), anchor: .top)
+            .animation(shown ? (calm ? Motion.hover : Motion.contentIn) : Motion.contentOut, value: shown)
+            // While the window is on screen, the frame keeps the open island's size, open or
+            // closed: the shape grows and shrinks inside it by its progress, and the content
+            // never changes size or place while it does.
+            .frame(width: ui.canvasOnScreen ? openWidth : max(closedWidth, shape.chin),
+                   height: ui.canvasOnScreen ? nil : ui.notchSize.height + (ear?.chinDepth ?? 0), alignment: .top)
             .overlay(alignment: .top) {
                 if noticing, let notice = ui.sentNotice {
                     SentNoticeView(notice: notice, notchWidth: ui.notchSize.width, height: ui.notchSize.height)
@@ -342,11 +356,11 @@ struct OverlayView: View {
             .overlay(alignment: .top) {
                 // The ear's content, over the ear's own (which the island covers): it fades as
                 // the island opens and comes back as it closes into the ear.
-                if let ear {
-                    EarFace(spec: ear, canvas: EarSpec.canvas(notch: ear.notch))
-                        .animation(Motion.ear, value: ear)
+                if let face {
+                    EarFace(spec: face, canvas: EarSpec.canvas(notch: face.notch))
+                        .animation(Motion.ear, value: face)
                         .opacity(shown ? 0 : 1)
-                        .animation(shown ? .easeOut(duration: 0.1) : .easeOut(duration: 0.18).delay(0.14), value: shown)
+                        .animation(shown ? Motion.faceOut : Motion.faceIn, value: shown)
                         .allowsHitTesting(false)
                 }
             }
@@ -358,6 +372,7 @@ struct OverlayView: View {
             // A drawn notch on screens without one fades rather than sitting there black.
             .opacity(shown || noticing || ui.hasRealNotch ? 1 : 0)
             .animation(Motion.content, value: ui.canvasOnScreen ? layoutKey : [])
+            .onChange(of: shown ? heldEar : ear, initial: true) { _, live in if !shown { heldEar = live } }
             .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) { frame in
                 ui.islandFrame = frame
                 ui.onIslandFrameChange?()
@@ -390,12 +405,12 @@ struct OverlayView: View {
                 } else if store.connection != .connected {
                     connectionLine.transition(.blurReplace)
                     // What you wrote stays in view and can be changed while T3 is away.
-                    if ui.mode == .expanded && (!ui.draft.isEmpty || !ui.clips.isEmpty) {
+                    if ui.layoutMode == .expanded && (!ui.draft.isEmpty || !ui.clips.isEmpty) {
                         input.transition(.blurReplace)
                     }
                 } else if compact {
                     compactLine.transition(.blurReplace)
-                } else if ui.pickerOpen && ui.mode == .expanded {
+                } else if ui.pickerOpen && ui.layoutMode == .expanded {
                     VStack(alignment: .leading, spacing: 10) {
                         if ui.onboarding == .chats {
                             Text("Move with ↑ and ↓, pick with ⏎.").font(.callout).foregroundStyle(.secondary)
@@ -417,18 +432,18 @@ struct OverlayView: View {
                             }
                         }
                         // The input takes no space, spacing included, until you type.
-                        if ui.mode == .expanded && !ui.missingPermissions.isEmpty {
+                        if ui.layoutMode == .expanded && !ui.missingPermissions.isEmpty {
                             permissionRow.padding(.top, 10).transition(.blurReplace)
                         }
-                        if ui.mode == .expanded && ui.clips.contains(where: { $0.id == ui.editingClip }) {
+                        if ui.layoutMode == .expanded && ui.clips.contains(where: { $0.id == ui.editingClip }) {
                             clipRow.padding(.top, 10).transition(.blurReplace)
                         }
-                        if ui.mode == .expanded {
+                        if ui.layoutMode == .expanded {
                             input.padding(.top, ui.inputShows ? 10 : 0).transition(.blurReplace)
                         }
                     }
                     // Open, the island keeps one size: a new step or a longer reply moves nothing.
-                    .frame(height: ui.mode == .expanded ? bodyHeight : nil, alignment: .top)
+                    .frame(height: ui.layoutMode == .expanded ? bodyHeight : nil, alignment: .top)
                     // The composer's list floats over the reply, so nothing else moves.
                     .onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) { frames.body = $0 }
                     .overlay(alignment: .topLeading) {
@@ -523,7 +538,7 @@ struct OverlayView: View {
                         .id(store.destination) // a new thread blurs in instead of morphing letters
                         .transition(.blurReplace)
                         .layoutPriority(1)
-                    if ui.mode == .expanded {
+                    if ui.layoutMode == .expanded {
                         // The title opens the list of chats: a way in without ⌘K.
                         Image(systemName: "chevron.down")
                             .font(.system(size: 9, weight: .bold))
@@ -531,7 +546,7 @@ struct OverlayView: View {
                             .rotationEffect(.degrees(ui.pickerOpen ? 180 : 0))
                             .transition(.blurReplace)
                     }
-                    if let from = ui.moveBack, ui.mode == .expanded {
+                    if let from = ui.moveBack, ui.layoutMode == .expanded {
                         // Calm: the accent arrow says the work came from another chat; a click
                         // sends it back there.
                         Button { ui.onMoveBack?() } label: {
@@ -543,7 +558,7 @@ struct OverlayView: View {
                         .help("Back to \(store.threads[from]?["title"].string ?? "the chat before")")
                         .transition(.blurReplace.combined(with: .scale(0.6)))
                     }
-                    if ui.mode == .expanded, !project.isEmpty {
+                    if ui.layoutMode == .expanded, !project.isEmpty {
                         Text(project).font(.callout).foregroundStyle(.secondary).lineLimit(1)
                             .transition(.blurReplace)
                     }
@@ -562,7 +577,7 @@ struct OverlayView: View {
             .frame(width: wingWidth, alignment: .leading)
             Spacer(minLength: 0)
             Group {
-                if ui.mode == .expanded {
+                if ui.layoutMode == .expanded {
                     // Own container with no merge distance, so the circles stay apart.
                     GlassEffectContainer(spacing: 0) {
                         // Negative spacing keeps the circles 6pt apart while their larger hit areas touch.
@@ -637,7 +652,7 @@ struct OverlayView: View {
         if let r = store.latestReply {
             // A run that has said nothing yet: the open island shows the whole chat, with your
             // message last, and no old reply under it.
-            let stale = ui.mode == .expanded && store.replyIsStale
+            let stale = ui.layoutMode == .expanded && store.replyIsStale
             ScrollView {
               VStack(alignment: .leading, spacing: 0) {
                 // Your messages and the older replies, above this one: scroll up for them.
@@ -662,7 +677,7 @@ struct OverlayView: View {
             }
             .scrollIndicators(.never)
             // Open, the chat rests at its end and grows upward, as in T3.
-            .defaultScrollAnchor(ui.mode == .expanded ? .bottom : .top)
+            .defaultScrollAnchor(ui.layoutMode == .expanded ? .bottom : .top)
             .onScrollPhaseChange { _, phase in
                 ui.replyUserScroll = phase == .tracking || phase == .interacting || phase == .decelerating
             }
@@ -690,7 +705,7 @@ struct OverlayView: View {
                 ReplyImages(store: store, images: r.images)
                     .transition(.blurReplace)
             }
-        } else if ui.mode == .expanded {
+        } else if ui.layoutMode == .expanded {
             Text("No reply yet").font(.callout).foregroundStyle(.tertiary)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
@@ -791,7 +806,7 @@ struct OverlayView: View {
 
     /// The most a question takes in the card before it scrolls, so the reply and the message
     /// field keep their room in the island's fixed height.
-    private var questionCap: CGFloat { ui.mode == .expanded ? max(120, bodyHeight - 250) : 200 }
+    private var questionCap: CGFloat { ui.layoutMode == .expanded ? max(120, bodyHeight - 250) : 200 }
 
     @ViewBuilder private func question(_ q: UserInputQuestion, request: String) -> some View {
         let d = draft(request, q.id)
@@ -887,7 +902,7 @@ struct OverlayView: View {
     /// What a `/` command did, for a moment, over the reply's top corner. Fixed colours, so
     /// it reads the same on any background.
     @ViewBuilder private var composerNotice: some View {
-        if ui.mode == .expanded, let text = store.notice {
+        if ui.layoutMode == .expanded, let text = store.notice {
             Text(text).font(.caption.weight(.medium)).foregroundStyle(Color.white).lineLimit(1)
                 .padding(.horizontal, 10).padding(.vertical, 5)
                 .background(Capsule().fill(Color(white: 0.17)))

@@ -227,66 +227,112 @@ struct EarSpec: Equatable {
         return rects
     }
 
-    /// The black shape for this spec.
+    /// The black shape for this spec: the closed notch with its ear.
     func shape(probe: ShapeProbe.Target? = nil) -> NotchShape {
-        NotchShape(notch: notch.width, band: notch.height, left: left, right: right, chin: chinWidth,
+        NotchShape(notch: notch.width, band: notch.height, left: left, right: right, chin: chinWidth, depth: chinDepth,
                    radius: Self.radius, shoulder: realNotch ? Self.shoulder : 0, probe: probe)
     }
 }
 
-/// The notch, its ears and the island as one black shape: a band on the menu bar's row (the
-/// notch plus `left` and `right` beyond its edges, its outer bottom corners round) joined with
-/// a part `chin` wide and as tall as the rect, centred on the notch (the notch itself, a part
-/// under it for a title, or the whole open island). Concave curves join the parts: a shoulder
-/// where the band meets the top of the screen, and a fillet where the part below meets the
-/// band. The rect's middle is the notch's middle and its top is the top of the screen.
+/// The notch, its ears and the island as one black shape. Closed (`progress` 0) it is a band on
+/// the menu bar's row (the notch plus `left` and `right` beyond its edges) over a body `chin`
+/// wide that goes `depth` below the band: the notch itself, or a part under it for a title.
+/// Open (`progress` 1) the body fills the rect: the island. The rect's middle is the notch's
+/// middle and its top is the top of the screen.
 ///
-/// Every measure animates, so the ear and the island morph as one shape with one spring.
+/// The open and the close animate `progress` only, so the body's width, its height and its
+/// corners move on one spring with the same progress. The band is never narrower than the body:
+/// the ears stay as they are until the body is wider, then the body takes them in, and their
+/// corners shrink to nothing as it does, so the outline stays one shape with no step. Concave
+/// curves join the parts: a shoulder where the shape meets the top of the screen, and a fillet
+/// where the body meets a wider band.
+///
+/// `hold` is the ear the island opened from, while it is shown. It does not animate: it comes
+/// on when the open starts, where it equals the ear, and goes when the close starts, where the
+/// full body covers any ear. So an ear that changes as the island opens (a finished chat's
+/// title that the open ends) stays until the body takes it in, and the close does not spring it.
 struct NotchShape: Shape {
+    struct Hold: Equatable {
+        var left: CGFloat, right: CGFloat, chin: CGFloat, depth: CGFloat
+    }
+
     var notch: CGFloat
     var band: CGFloat
     var left: CGFloat
     var right: CGFloat
     var chin: CGFloat
+    var depth: CGFloat = 0
     var radius: CGFloat
     var shoulder: CGFloat
     var bandRadius: CGFloat = EarSpec.radius
+    /// The open island's bottom corners.
+    var openRadius: CGFloat = 26
+    /// 0 closed, 1 open. A spring may take it a little past either end.
+    var progress: CGFloat = 0
+    var hold: Hold?
     var probe: ShapeProbe.Target?
 
-    /// The largest concave fillet where the part below the notch meets the band.
+    /// The largest concave fillet where the body meets a wider band.
     static let fillet: CGFloat = 6
+    /// Progress animates in thousandths. SwiftUI ends a spring once its offset and speed are
+    /// small in the animated units: in units of 0 to 1, a 1 % overshoot already counts as
+    /// settled, and the shape snapped the last points back in one frame.
+    static let progressUnits: CGFloat = 1000
 
     var animatableData: AnimatablePair<AnimatablePair<CGFloat, CGFloat>, AnimatablePair<CGFloat, AnimatablePair<CGFloat, CGFloat>>> {
-        get { AnimatablePair(AnimatablePair(left, right), AnimatablePair(chin, AnimatablePair(radius, shoulder))) }
+        get { AnimatablePair(AnimatablePair(left, right), AnimatablePair(chin, AnimatablePair(depth, progress * Self.progressUnits))) }
         set {
             left = newValue.first.first
             right = newValue.first.second
             chin = newValue.second.first
-            radius = newValue.second.second.first
-            shoulder = newValue.second.second.second
+            depth = newValue.second.second.first
+            progress = newValue.second.second.second / Self.progressUnits
         }
+    }
+
+    /// The body's width, its bottom (down from the top of the screen) and its corners at this progress.
+    func body(in rect: CGRect) -> (width: CGFloat, bottom: CGFloat, radius: CGFloat) {
+        let p = max(progress, 0)
+        let chin = max(hold?.chin ?? chin, 0), depth = hold?.depth ?? depth
+        let closedBottom = band + max(depth, 0)
+        let width = max(0, chin + (rect.width - chin) * p)
+        let bottom = max(band, closedBottom + (rect.height - closedBottom) * p)
+        let radius = min(max(radius + (openRadius - radius) * min(p, 1), 0), bottom / 2, width / 2)
+        return (width, bottom, radius)
     }
 
     func path(in rect: CGRect) -> Path {
         let mid = rect.midX, top = rect.minY
-        let h = min(band, rect.height)
-        let l = max(left, 0), r = max(right, 0)
+        let (w, bottom, rc) = body(in: rect)
+        let h = band
+        // The ears beyond the body: none once the body is wider than they are.
+        let reach = (w - notch) / 2
+        let l = max(left, hold?.left ?? 0, reach, 0), r = max(right, hold?.right ?? 0, reach, 0)
         let bandRect = CGRect(x: mid - notch / 2 - l, y: top, width: notch + l + r, height: h)
-        let cw = max(chin, 0)
-        let chinRect = CGRect(x: mid - cw / 2, y: top, width: cw, height: rect.height)
-        let rb = min(bandRadius, h / 2, bandRect.width / 2)
-        let rc = min(max(radius, 0), rect.height / 2, cw / 2)
-        var shape = UnevenRoundedRectangle(bottomLeadingRadius: rb, bottomTrailingRadius: rb, style: .continuous).path(in: bandRect)
+        let bodyRect = CGRect(x: mid - w / 2, y: top, width: w, height: bottom)
+        let below = bottom - h - rc // the body's straight side under the band
+        // Where the band is wider than the body, its corner and the fillet under it share that
+        // room, so both shrink to nothing as the body takes the ear in.
+        func corners(_ gap: CGFloat) -> (CGFloat, CGFloat) {
+            let g = max(gap, 0)
+            let full = bandRadius + Self.fillet
+            let corner = min(g >= full ? bandRadius : g * bandRadius / full, h / 2)
+            let fillet = below > 0.01 ? min(Self.fillet, below, max(0, g - corner)) : 0
+            return (corner, fillet)
+        }
+        let (cl, fl) = corners(bodyRect.minX - bandRect.minX)
+        let (cr, fr) = corners(bandRect.maxX - bodyRect.maxX)
         // One path, filled with the nonzero rule: the parts overlap with the same winding, and
         // the curves only touch them, so the fill is their union with no seam and no costly
         // boolean operation on each frame.
-        if cw > 0 {
-            shape.addPath(UnevenRoundedRectangle(bottomLeadingRadius: rc, bottomTrailingRadius: rc, style: .continuous).path(in: chinRect))
+        var shape = UnevenRoundedRectangle(bottomLeadingRadius: cl, bottomTrailingRadius: cr, style: .continuous).path(in: bandRect)
+        if w > 0 {
+            shape.addPath(UnevenRoundedRectangle(bottomLeadingRadius: rc, bottomTrailingRadius: rc, style: .continuous).path(in: bodyRect))
         }
         var extra = Path()
         // Shoulders: the top's outer ends curve into the top of the screen, as large as the
         // reach beyond the notch allows, so a shape no wider than the notch has none.
-        let leftEdge = min(bandRect.minX, chinRect.minX), rightEdge = max(bandRect.maxX, chinRect.maxX)
+        let leftEdge = min(bandRect.minX, bodyRect.minX), rightEdge = max(bandRect.maxX, bodyRect.maxX)
         let sl = min(max(shoulder, 0), max(0, mid - notch / 2 - leftEdge) / 2)
         let sr = min(max(shoulder, 0), max(0, rightEdge - (mid + notch / 2)) / 2)
         if sr > 0.01 {
@@ -301,33 +347,30 @@ struct NotchShape: Shape {
             extra.addArc(tangent1End: CGPoint(x: leftEdge, y: top), tangent2End: CGPoint(x: leftEdge, y: top + h), radius: sl)
             extra.closeSubpath()
         }
-        // Fillets where the part below meets the band's bottom, as large as the depth below the
-        // band and the band's room beyond the part allow.
-        let depth = rect.height - h - rc
-        if depth > 0.01, cw > 0 {
-            let fr = min(Self.fillet, depth, max(0, bandRect.maxX - rb - chinRect.maxX))
-            if fr > 0.01 {
-                let x = chinRect.maxX, y = top + h
-                extra.move(to: CGPoint(x: x, y: y))
-                extra.addLine(to: CGPoint(x: x + fr, y: y))
-                extra.addArc(tangent1End: CGPoint(x: x, y: y), tangent2End: CGPoint(x: x, y: y + fr), radius: fr)
-                extra.closeSubpath()
-            }
-            let fl = min(Self.fillet, depth, max(0, chinRect.minX - (bandRect.minX + rb)))
-            if fl > 0.01 {
-                let x = chinRect.minX, y = top + h
-                extra.move(to: CGPoint(x: x, y: y))
-                extra.addLine(to: CGPoint(x: x - fl, y: y))
-                extra.addArc(tangent1End: CGPoint(x: x, y: y), tangent2End: CGPoint(x: x, y: y + fl), radius: fl)
-                extra.closeSubpath()
-            }
+        // Fillets where the body meets a wider band's bottom.
+        if fr > 0.01 {
+            let x = bodyRect.maxX, y = top + h
+            extra.move(to: CGPoint(x: x, y: y))
+            extra.addLine(to: CGPoint(x: x + fr, y: y))
+            extra.addArc(tangent1End: CGPoint(x: x, y: y), tangent2End: CGPoint(x: x, y: y + fr), radius: fr)
+            extra.closeSubpath()
+        }
+        if fl > 0.01 {
+            let x = bodyRect.minX, y = top + h
+            extra.move(to: CGPoint(x: x, y: y))
+            extra.addLine(to: CGPoint(x: x - fl, y: y))
+            extra.addArc(tangent1End: CGPoint(x: x, y: y), tangent2End: CGPoint(x: x, y: y + fl), radius: fl)
+            extra.closeSubpath()
         }
         if !extra.isEmpty { shape.addPath(extra) }
         if ShapeProbe.on, let probe {
             let b = shape.boundingRect
             switch probe {
             case .ear: ShapeProbe.ear = b
-            case .island: ShapeProbe.island = CGRect(x: b.minX - mid, y: b.minY - top, width: b.width, height: b.height)
+            case .island:
+                ShapeProbe.island = CGRect(x: b.minX - mid, y: b.minY - top, width: b.width, height: b.height)
+                ShapeProbe.islandBody = CGSize(width: w, height: bottom)
+                ShapeProbe.islandBandHalf = max(mid - bandRect.minX, bandRect.maxX - mid)
             }
         }
         return shape

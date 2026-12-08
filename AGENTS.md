@@ -32,8 +32,15 @@ dev copy (`pkill -f "/T3 Notch Dev.app/Contents/MacOS/"`) and start the release
   quits; `--render-dots <file>` draws the README's picture.
 - `Sources/T3Notch/EarShape.swift`: the ear's geometry. `EarSpec.make` lays out the shape and the content for
   one state and `EarVariant`; `NotchShape` draws the notch, its ears, a part under the notch and the open
-  island as one black shape whose measures all animate; `EarFace` puts the content at fixed places and fades
-  it. The island draws the same spec when it is on the dot's screen (`OverlayUIState.ear`,
+  island as one black shape; `EarFace` puts the content at fixed places and fades it. The open and the close
+  animate `NotchShape.progress` only: the body's width, height and corners all follow it, so they move on
+  one spring in step, and the band keeps the ears until the body is wider, so there is never a step in the
+  outline. While the island's window is on screen its frame keeps the open size: the content lays out for
+  the mode it opens to before the spring starts (`ui.layoutMode`) and keeps it through the close, so nothing
+  but `progress` moves. Do not let a mode change resize the frame during the motion, or the height lags the
+  width. `NotchShape.hold` keeps the ear the island opened from while it is shown, without animation.
+  Progress animates in thousandths (`progressUnits`): in units of 0 to 1 SwiftUI ends the spring at a 1 %
+  overshoot and the last points snap. `Motion.pace` stretches every island motion in time, for the check. The island draws the same spec when it is on the dot's screen (`OverlayUIState.ear`,
   `islandOnDotScreen`), so it opens out of the ear's exact shape and closes into it, and the ear stays under
   it. Keep the island and the ear on the same spec, or the handoff shows a seam. The variant is a hidden dev
   switch, read at launch: the defaults key `earLayout` (`a` dot and text right, the default; `b` dot left,
@@ -44,8 +51,13 @@ dev copy (`pkill -f "/T3 Notch Dev.app/Contents/MacOS/"`) and start the release
   fake store, measures the black shape's reach on each frame of the display (120 a second; from pixels for
   the ear alone, from the shapes' geometry with the island), and fails on a step over 36 pt a frame, a jump, a side that
   turns back, or a gap in the shape. Steps next to a late frame do not count; late frames are
-  counted on their own. It writes no user defaults. It writes stills, two frame strips, `cycle.mov` and the numbers per
-  variant into `<dir>/<variant>/`. It needs no screen picture, so it runs on a locked screen; keep the
+  counted on their own. For each island motion it also fails when the body's width and height are more than
+  3 % apart as shares of their travel, or when, once the body is wider than the ears, the band stands more
+  than 1 pt out of it (geometry and pixels). It clicks and hovers each hit window of the ear through its
+  window and tracking area, and checks that the island opens. Then it draws the open and the close at 1/6
+  speed (`Motion.pace`), so every frame is a real one, and writes 12-frame strips with real times, the frames
+  where the body crosses the ears, and `slow.mov`. It writes no user defaults. It writes stills, frame
+  strips, `cycle.mov` and the numbers per variant into `<dir>/<variant>/`. It needs no screen picture, so it runs on a locked screen; keep the
   pointer off the notch.
 - `Sources/T3Notch/IdleCheck.swift`: `--idle-check [--idle-seconds S] [--idle-hover]` runs the closed island
   and the dot on 3,000 fake chats (no T3, beside the installed copy; the focused chat asks a question, so the

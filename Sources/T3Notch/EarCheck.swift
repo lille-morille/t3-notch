@@ -18,7 +18,19 @@ import SwiftUI
 ///   reads the geometry the shapes drew (`ShapeProbe`).
 /// - film: it draws the windows on each frame it can, saves stills of each state, a strip of
 ///   eight frames for "notice appears" and "closed -> open", and `cycle.mov`. Frames with the
-///   island come about 25 times a second, because drawing it takes that long; their times are real.
+///   island come about 10 times a second, because drawing it takes that long; their times are real.
+/// - slowed: the open and the close again with every island motion stretched six times in time
+///   (`Motion.pace`), so the film gets a real frame for each 1/60 s or so of the motion. It writes
+///   12-frame strips with the real times, the frames where the body crosses the ears, `slow.mov`
+///   and `motion-slow.csv`.
+///
+/// Between the passes it clicks and hovers each of the ear's hit windows, through the window and
+/// its tracking area as the window server would, in each state of the ear, and checks that the
+/// island opens.
+///
+/// For each island motion it also judges the shape: the body's width and height must stay within
+/// `maxProgressGap` of each other as shares of their travel, and once the body is wider than the
+/// ears the band must not stand out of it by more than `maxOutlineStep` (one outline, no step).
 ///
 /// It prints, for each motion, the largest step from one frame to the next, the largest step per
 /// display frame (two frames' mean, set against the time they took), late frames, jumps (a step
@@ -27,8 +39,9 @@ import SwiftUI
 /// apart (a gap of menu bar between black parts on its top row). The steps next to a late frame
 /// catch up with the spring, so the step per frame and the jumps leave them out. It fails (status 1) on a mean
 /// step over `maxStep` points, a jump, a side that turns back by more than `turnTolerance` (only
-/// the open's bouncy spring may overshoot its end and swing back `swingTolerance`), or a gap.
-/// `motion.csv` and `motion-film.csv` hold every frame's numbers.
+/// the open's bouncy spring may overshoot its end and swing back `swingTolerance`), a gap, a
+/// shape out of step, or a hit window that does not open the island. `motion.csv`,
+/// `motion-film.csv` and `motion-slow.csv` hold every frame's numbers.
 @MainActor
 enum EarCheck {
     static var dir: URL? {
@@ -71,7 +84,7 @@ enum EarCheck {
         let store = Store()
         let panel = PanelController(store: store)
         panel.ui.dotHiddenByUser = true
-        let dot = StatusDotController(store: store, ui: panel.ui, onClick: {}, onRightClick: {})
+        let dot = StatusDotController(store: store, ui: panel.ui, onClick: { panel.expand(cause: "click on dot") }, onRightClick: {})
         (self.store, self.panel, self.dot) = (store, panel, dot)
         store.demoConnect()
         store.demoApply(["kind": "snapshot", "snapshot": [
@@ -98,6 +111,11 @@ enum EarCheck {
             }
             return (notch.minX - shape.minX, shape.maxX - notch.maxX, top - shape.minY)
         }
+        // The island's body and band from the shape it drew, while its window shows.
+        film.bodyProbe = {
+            guard panel.panel.isVisible, panel.panel.alphaValue > 0, let body = ShapeProbe.islandBody else { return nil }
+            return (body, ShapeProbe.islandBandHalf ?? body.width / 2)
+        }
         ShapeProbe.on = true
         var failures: [String] = []
         for variant in variants {
@@ -105,7 +123,11 @@ enum EarCheck {
             dot.variantChangedForCheck()
             let out = dir.appendingPathComponent(variant.rawValue)
             failures += await cycle(variant, film: film, dir: out, filming: false)
-            if !CommandLine.arguments.contains("--ear-no-film") { failures += await cycle(variant, film: film, dir: out, filming: true) }
+            failures += await inputs(variant)
+            if !CommandLine.arguments.contains("--ear-no-film") {
+                failures += await cycle(variant, film: film, dir: out, filming: true)
+                failures += await slow(variant, film: film, dir: out)
+            }
         }
         if failures.isEmpty {
             print("ear check passed")
@@ -170,7 +192,7 @@ enum EarCheck {
             Motion(name: "dot off", ways: (.any, .any, .any)) { panel.ui.dotHiddenByUser = true },
         ]
         var failures: [String] = []
-        var csv = "motion,frame,ms,left,right,down,gaps\n"
+        var csv = "motion,frame,ms,left,right,down,gaps,bodyWidth,bodyBottom,bandHalf,step\n"
         for motion in motions {
             // The states a still is taken of, before the motion that leaves them.
             let still: String? = switch motion.name {
@@ -187,7 +209,7 @@ enum EarCheck {
                 dot.showNoticeForCheck(short)
                 try? await Task.sleep(for: .seconds(0.8))
             }
-            let strip = !filming ? nil : motion.name == "notice on" ? "strip-notice-appears.png" : motion.name == "open" ? "strip-closed-to-open.png" : nil
+            let strip = !filming ? nil : motion.name == "notice on" ? "strip-notice-appears.png" : motion.name == "open" ? "strip-closed-to-open-live.png" : nil
             let frames = await film.record(pixels: filming || !motion.island, keepFrames: strip != nil, start: motion.start)
             let r = analyse(frames, ways: motion.ways, bouncy: motion.bouncy)
             print(String(format: "  %@ %3d frames %4.0f ms %3.0f fps | max step L %5.1f R %5.1f D %5.1f | per frame %5.1f | jumps %d | late %d | first %5.1f last %4.1f | gaps %d%@",
@@ -195,9 +217,11 @@ enum EarCheck {
                          r.maxStep.0, r.maxStep.1, r.maxStep.2, r.smoothStep, r.jumps, r.late, r.first, r.last, r.gaps,
                          r.notes.isEmpty ? "" : " | \(r.notes)"))
             for (i, f) in frames.enumerated() {
-                csv += String(format: "%@,%d,%.1f,%.1f,%.1f,%.1f,%d\n", motion.name, i, f.t * 1000, f.left, f.right, f.down, f.gaps)
+                csv += String(format: "%@,%d,%.1f,%.1f,%.1f,%.1f,%d,%.1f,%.1f,%.1f,%.1f\n", motion.name, i, f.t * 1000, f.left, f.right, f.down, f.gaps,
+                              f.body?.width ?? -1, f.body?.height ?? -1, f.bandHalf, f.step ?? -1)
             }
             let name = "\(variant.rawValue) \(motion.name)\(filming ? " (film)" : "")"
+            if motion.island { failures += judgeShape(frames, name: name, opening: motion.ways.0 == .grows) }
             // The film's frames with the island come as fast as the app can draw itself: only
             // its gaps are judged.
             let judged = !filming || !motion.island
@@ -301,6 +325,201 @@ enum EarCheck {
         return r
     }
 
+    /// The largest gap between the body's width and its height, each as a share of its travel.
+    static let maxProgressGap: CGFloat = 0.03
+    /// The largest step in the outline, in points, once the body is wider than the closed ears.
+    static let maxOutlineStep: CGFloat = 1
+
+    /// Whether the island grows as one body: its width and its height at the same share of
+    /// their travel on each frame, and, once the body is wider than the closed shape's band, one
+    /// outline with no band standing out over the body. Prints the numbers.
+    private static func judgeShape(_ frames: [Film.Frame], name: String, opening: Bool) -> [String] {
+        var failures: [String] = []
+        var parts: [String] = []
+        let sized = frames.filter { $0.body != nil }
+        if let a = sized.first?.body, let b = sized.last?.body, abs(b.width - a.width) > 20, abs(b.height - a.height) > 20 {
+            var gap: CGFloat = 0, at = 0.0
+            for f in sized {
+                let w = (f.body!.width - a.width) / (b.width - a.width), h = (f.body!.height - a.height) / (b.height - a.height)
+                if abs(w - h) > gap { gap = abs(w - h); at = f.t }
+            }
+            parts.append(String(format: "width and height apart %.1f %% at %.0f ms", gap * 100, at * 1000))
+            if gap > maxProgressGap { failures.append(String(format: "%@: width and height %.1f %% apart", name, gap * 100)) }
+        }
+        // The closed shape's band: the first frame of an open, the last of a close. The body is
+        // wider than the ears once half its width reaches the band's far side.
+        if let closed = opening ? frames.first(where: { $0.body != nil }) : frames.last(where: { $0.body != nil }) {
+            let wide = frames.filter { f in f.body.map { $0.width / 2 >= closed.bandHalf - 0.25 } ?? false }
+            let steps = wide.compactMap(\.step)
+            let geometric = wide.map { max(0, $0.bandHalf - $0.body!.width / 2) }.max() ?? 0
+            if !steps.isEmpty || !wide.isEmpty {
+                parts.append(String(format: "outline step %@ pt over %d frames (geometry %.1f)",
+                                    steps.isEmpty ? "-" : String(format: "%.1f", steps.max()!), steps.count, geometric))
+            }
+            let worst = max(steps.max() ?? 0, geometric)
+            if worst > maxOutlineStep { failures.append(String(format: "%@: the band stands %.1f pt out of the body", name, worst)) }
+        }
+        if !parts.isEmpty { print("    " + parts.joined(separator: " | ")) }
+        return failures
+    }
+
+    /// Clicks and hovers each of the ear's hit windows through the app's own route (the event
+    /// goes to the window, which hit-tests its view; the hover goes to the view's tracking area
+    /// owner, as the window server would send it), in each state of the ear, and checks that a
+    /// click opens the island and a hover reaches the ear.
+    private static func inputs(_ variant: EarVariant) async -> [String] {
+        guard let store, let panel, let dot else { return ["no store"] }
+        var failures: [String] = []
+        panel.hide(cause: "check")
+        panel.ui.dotHiddenByUser = false
+        let states: [(String, @MainActor () -> Void)] = [
+            ("dot", { setWaiting(store, false); dot.endNoticeForCheck() }),
+            ("dot and count", { setWaiting(store, true) }),
+            ("title", { dot.showNoticeForCheck(short) }),
+        ]
+        var line: [String] = []
+        for (name, set) in states {
+            set()
+            try? await Task.sleep(for: .seconds(0.9))
+            let count = dot.hitWindowsForCheck.count
+            var opened = 0, hovered = 0
+            for i in 0..<count {
+                let windows = dot.hitWindowsForCheck
+                guard windows.indices.contains(i), let view = windows[i].contentView else { continue }
+                let w = windows[i]
+                let p = NSPoint(x: w.frame.width / 2, y: w.frame.height / 2)
+                let now = ProcessInfo.processInfo.systemUptime
+                if let enter = NSEvent.enterExitEvent(with: .mouseEntered, location: p, modifierFlags: [], timestamp: now,
+                                                      windowNumber: w.windowNumber, context: nil, eventNumber: 0, trackingNumber: 0, userData: nil),
+                   let exit = NSEvent.enterExitEvent(with: .mouseExited, location: p, modifierFlags: [], timestamp: now,
+                                                     windowNumber: w.windowNumber, context: nil, eventNumber: 0, trackingNumber: 0, userData: nil) {
+                    for area in view.trackingAreas { (area.owner as? NSResponder)?.mouseEntered(with: enter) }
+                    if dot.hoveringForCheck { hovered += 1 }
+                    for area in view.trackingAreas { (area.owner as? NSResponder)?.mouseExited(with: exit) }
+                }
+                for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                    if let e = NSEvent.mouseEvent(with: type, location: p, modifierFlags: [], timestamp: now, windowNumber: w.windowNumber,
+                                                  context: nil, eventNumber: 0, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0) {
+                        w.sendEvent(e)
+                    }
+                }
+                try? await Task.sleep(for: .seconds(0.2))
+                if panel.ui.mode != .hidden { opened += 1 }
+                panel.hide(cause: "check")
+                try? await Task.sleep(for: .seconds(0.8))
+                // A click on a title opens its chat and ends the title: bring it back for the next window.
+                if name == "title" { dot.showNoticeForCheck(short); try? await Task.sleep(for: .seconds(0.7)) }
+            }
+            line.append("\(name): \(count) windows, \(opened) open on click, \(hovered) hover")
+            if count == 0 { failures.append("\(variant.rawValue) \(name): the ear has no hit windows") }
+            if opened < count { failures.append("\(variant.rawValue) \(name): \(count - opened) of \(count) hit windows did not open the island") }
+            if hovered < count { failures.append("\(variant.rawValue) \(name): \(count - hovered) of \(count) hit windows did not take the hover") }
+        }
+        switch await hoverPeek() {
+        case true?: line.append("rest on the notch: peeks")
+        case false?: line.append("rest on the notch: no peek"); failures.append("\(variant.rawValue): a rest on the notch did not peek")
+        case nil: line.append("rest on the notch: no hover sensor")
+        }
+        print("  input: " + line.joined(separator: "; "))
+        dot.endNoticeForCheck()
+        setWaiting(store, false)
+        return failures
+    }
+
+    /// The hover peek through the notch's hover sensor: the real pointer goes onto the notch and
+    /// rests there (moved, not clicked), and the sensor's tracking area gets the enter and the
+    /// move the window server would send it. It sends none while the screen is locked, so the
+    /// check hands them over itself. Puts the pointer back. Nil when no sensor is up.
+    private static func hoverPeek() async -> Bool? {
+        guard let panel, let primary = NSScreen.screens.first, let back = CGEvent(source: nil)?.location,
+              let w = panel.hoverSensor.windowsForCheck.first(where: \.isVisible), let view = w.contentView else { return nil }
+        func move(_ p: CGPoint) {
+            CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: p, mouseButton: .left)?.post(tap: .cghidEventTap)
+        }
+        panel.hide(cause: "check")
+        try? await Task.sleep(for: .seconds(0.8))
+        let r = w.frame
+        move(CGPoint(x: r.midX, y: primary.frame.maxY - r.midY)) // CoreGraphics counts y down from the top
+        try? await Task.sleep(for: .milliseconds(100))
+        let p = NSPoint(x: r.width / 2, y: r.height / 2), now = ProcessInfo.processInfo.systemUptime
+        let owners = view.trackingAreas.compactMap { $0.owner as? NSResponder }
+        if let enter = NSEvent.enterExitEvent(with: .mouseEntered, location: p, modifierFlags: [], timestamp: now, windowNumber: w.windowNumber,
+                                              context: nil, eventNumber: 0, trackingNumber: 0, userData: nil) {
+            owners.forEach { $0.mouseEntered(with: enter) }
+        }
+        if let moved = NSEvent.mouseEvent(with: .mouseMoved, location: p, modifierFlags: [], timestamp: now, windowNumber: w.windowNumber,
+                                          context: nil, eventNumber: 0, clickCount: 0, pressure: 0) {
+            owners.forEach { $0.mouseMoved(with: moved) }
+        }
+        try? await Task.sleep(for: .milliseconds(Int(PanelController.hoverRestMs) + 400))
+        let peeked = panel.ui.mode == .peek
+        move(back)
+        if let exit = NSEvent.enterExitEvent(with: .mouseExited, location: p, modifierFlags: [], timestamp: now, windowNumber: w.windowNumber,
+                                             context: nil, eventNumber: 0, trackingNumber: 0, userData: nil) {
+            owners.forEach { $0.mouseExited(with: exit) }
+        }
+        panel.hide(cause: "check")
+        try? await Task.sleep(for: .seconds(0.8))
+        return peeked
+    }
+
+    /// The open and the close drawn at 1/`pace` speed: every time in them scales, so each frame
+    /// is a frame of the real motion, and the island, which takes long to draw, still gives a
+    /// frame for each 1/(25 * pace) s of it. Writes 12-frame strips with the real times, and `slow.mov`.
+    private static func slow(_ variant: EarVariant, film: Film, dir: URL) async -> [String] {
+        guard let store, let panel, let dot else { return ["no store"] }
+        let pace = 6.0
+        panel.hide(cause: "check")
+        dot.endNoticeForCheck()
+        panel.ui.dotHiddenByUser = false
+        setWaiting(store, true)
+        try? await Task.sleep(for: .seconds(1.2))
+        print("== \(variant.rawValue.uppercased()): slowed \(Int(pace)) times")
+        AppMotion.pace = pace
+        film.timeScale = pace
+        film.startMovie(dir.appendingPathComponent("slow.mov"))
+        var failures: [String] = []
+        let steps: [(String, String, Bool, @MainActor () -> Void)] = [
+            ("open", "strip-closed-to-open.png", true, { panel.expand(cause: "check") }),
+            ("close", "strip-open-to-closed.png", false, { panel.hide(cause: "check") }),
+        ]
+        var csv = "motion,frame,ms,left,right,down,gaps,bodyWidth,bodyBottom,bandHalf,step\n"
+        for (name, file, opening, start) in steps {
+            let frames = await film.record(pixels: true, keepFrames: true, start: start)
+            let real = frames.map { f in var f = f; f.t /= pace; return f }
+            print(String(format: "  %@ %3d frames, %.0f ms real", name.padding(toLength: 17, withPad: " ", startingAt: 0), real.count, (real.last?.t ?? 0) * 1000))
+            failures += judgeShape(real, name: "\(variant.rawValue) slowed \(name)", opening: opening)
+            if let gaps = real.map({ $0.gaps }).max(), gaps > 0 { failures.append("\(variant.rawValue) slowed \(name): the shape comes apart") }
+            for (i, f) in real.enumerated() {
+                csv += String(format: "%@,%d,%.1f,%.1f,%.1f,%.1f,%d,%.1f,%.1f,%.1f,%.1f\n", name, i, f.t * 1000, f.left, f.right, f.down, f.gaps,
+                              f.body?.width ?? -1, f.body?.height ?? -1, f.bandHalf, f.step ?? -1)
+            }
+            // The frames that prove one outline: where the body first reaches the ears' width
+            // (last, on a close), and the frame with the largest step after that.
+            let closed = opening ? real.first(where: { $0.body != nil }) : real.last(where: { $0.body != nil })
+            let wide = real.filter { f in closed.map { c in (f.body?.width ?? 0) / 2 >= c.bandHalf - 0.25 } ?? false }
+            if let cross = opening ? wide.first : wide.last {
+                film.saveFrame(cross, to: dir.appendingPathComponent("outline-\(name)-cross.png"))
+                print(String(format: "  %@ crosses the ears at %.0f ms: body %.1f pt, band reach %.1f pt, step %@ pt", name, cross.t * 1000,
+                             cross.body!.width, cross.bandHalf, cross.step.map { String(format: "%.1f", $0) } ?? "-"))
+            }
+            if let worst = wide.filter({ $0.step != nil }).max(by: { $0.step! < $1.step! }) {
+                film.saveFrame(worst, to: dir.appendingPathComponent("outline-\(name)-worst.png"))
+                print(String(format: "  %@ largest step %.1f pt at %.0f ms (body %.1f pt)", name, worst.step!, worst.t * 1000, worst.body!.width))
+            }
+            film.saveStrip(real, to: dir.appendingPathComponent(file),
+                           title: "\(variant.rawValue.uppercased()): \(opening ? "closed -> open" : "open -> closed"), drawn at 1/\(Int(pace)) speed, real times",
+                           count: 12)
+            try? await Task.sleep(for: .seconds(0.3))
+        }
+        await film.stopMovie()
+        AppMotion.pace = 1
+        film.timeScale = 1
+        try? csv.write(to: dir.appendingPathComponent("motion-slow.csv"), atomically: true, encoding: .utf8)
+        setWaiting(store, false)
+        return failures
+    }
+
     private static func setWaiting(_ store: Store, _ on: Bool) {
         for i in [5, 7] { store.demoApply(["kind": "thread.updated", "location": "active", "thread": thread(i, waits: on)]) }
     }
@@ -323,6 +542,9 @@ enum EarCheck {
     }
 }
 
+/// The app's motions, named apart from the check's own `Motion`.
+typealias AppMotion = Motion
+
 /// The geometry the shapes drew on their last frame, read by `--ear-check` on each frame of the
 /// display. The shapes write it only while the check runs.
 @MainActor
@@ -332,6 +554,10 @@ enum ShapeProbe {
     nonisolated(unsafe) static var ear: CGRect?
     /// The island's black: x from the middle of its window, y down from its top.
     nonisolated(unsafe) static var island: CGRect?
+    /// The island's body: its width and how far down from the top it reaches.
+    nonisolated(unsafe) static var islandBody: CGSize?
+    /// How far the island's band reaches from the notch's middle, on its wider side.
+    nonisolated(unsafe) static var islandBandHalf: CGFloat?
 
     /// Which window a `NotchShape` is drawn in.
     enum Target { case ear, island }
@@ -342,11 +568,18 @@ enum ShapeProbe {
 @MainActor
 final class Film: NSObject {
     struct Frame {
-        let t: Double
+        var t: Double
         let left: CGFloat, right: CGFloat, down: CGFloat
         /// Gaps of menu bar between black parts on the shape's top row (pictures only).
         var gaps = 0
         var image: CGImage?
+        /// The body under the band: its widest row and its bottom, in points.
+        var body: CGSize?
+        /// How far the band reaches from the notch's middle on its wider side, below the shoulders.
+        var bandHalf: CGFloat = 0
+        /// How far, in points, the band stands out past the body's sides, or the body past the
+        /// band's (pictures only, rows clear of the bottom corners).
+        var step: CGFloat?
     }
 
     private let windows: () -> [NSWindow]
@@ -358,6 +591,10 @@ final class Film: NSObject {
     private var link: CADisplayLink?
     /// The shape's reach (left, right, down) from the views' geometry, for the measure pass.
     var probe: (() -> (CGFloat, CGFloat, CGFloat))?
+    /// The island's body and band width from the views' geometry, for the measure pass.
+    var bodyProbe: (() -> (CGSize, CGFloat)?)?
+    /// How many times slower the motion runs: the settle times scale with it.
+    var timeScale = 1.0
     private var pixels = true
     private var frames: [Frame] = []
     private var keep = false
@@ -373,7 +610,7 @@ final class Film: NSObject {
         let screen = StatusDotController.dotScreen
         let g = NotchGeometry.forScreen(screen)
         notch = g.notchRect
-        region = NSRect(x: notch.midX - 380, y: screen.frame.maxY - 260, width: 760, height: 260)
+        region = NSRect(x: notch.midX - 380, y: screen.frame.maxY - 560, width: 760, height: 560)
         super.init()
         clock.backgroundColor = .clear
         clock.isOpaque = false
@@ -410,8 +647,9 @@ final class Film: NSObject {
         guard recording || writer != nil else { return }
         if recording {
             sample(at: now)
-            // At rest for 0.35 s, or 2.5 s at most.
-            if now - lastChange > 0.35 && now - start > 0.5 || now - start > 2.5, let settled {
+            // At rest for 0.35 s, or 2.5 s at most (times the slowdown).
+            let k = timeScale
+            if now - lastChange > 0.35 * k && now - start > 0.5 * k || now - start > 2.5 * k, let settled {
                 self.settled = nil
                 settled.resume()
             }
@@ -424,14 +662,24 @@ final class Film: NSObject {
         if !pixels, let probe {
             let m = probe()
             if let last = frames.last, abs(last.left - m.0) + abs(last.right - m.1) + abs(last.down - m.2) > 0.01 { lastChange = now }
-            frames.append(Frame(t: now - start, left: m.0, right: m.1, down: m.2))
+            var f = Frame(t: now - start, left: m.0, right: m.1, down: m.2)
+            if let (body, half) = bodyProbe?() { f.body = body; f.bandHalf = half }
+            frames.append(f)
             return
         }
         guard let image = composite() else { return }
         let m = measure(image)
         if let last = frames.last, abs(last.left - m.0) + abs(last.right - m.1) + abs(last.down - m.2) > 0.01 { lastChange = now }
-        frames.append(Frame(t: now - start, left: m.0, right: m.1, down: m.2, gaps: gaps(image), image: keep ? image : nil))
+        var f = Frame(t: now - start, left: m.0, right: m.1, down: m.2, gaps: gaps(image), image: keep ? image : nil)
+        (f.body, f.bandHalf, f.step) = outline(image)
+        frames.append(f)
         if writer != nil { append(image, at: now) }
+    }
+
+    /// One kept frame, cropped to the shape.
+    func saveFrame(_ f: Frame, to url: URL) {
+        guard let image = f.image else { return }
+        save(crop(image, to: tightRect(for: image)), url)
     }
 
     /// A still of the windows now, once nothing moves.
@@ -547,6 +795,48 @@ final class Film: NSObject {
         return ((nl - CGFloat(minX)) / scale, (CGFloat(maxX + 1) - nr) / scale, CGFloat(bottom) / scale)
     }
 
+    /// The outline row by row: the band's reach from the notch's middle just below the
+    /// shoulders, the body's widest row and its bottom, and the step between the band's sides
+    /// and the body's on the body rows clear of the bottom corners.
+    private func outline(_ image: CGImage) -> (CGSize?, CGFloat, CGFloat?) {
+        guard let data = image.dataProvider?.data, let p = CFDataGetBytePtr(data) else { return (nil, 0, nil) }
+        let w = image.width, h = image.height, row = image.bytesPerRow
+        func black(_ x: Int, _ y: Int) -> Bool { let o = y * row + x * 4; return p[o] < 10 && p[o + 1] < 10 && p[o + 2] < 10 }
+        func span(_ y: Int) -> (Int, Int)? {
+            guard let l = (0..<w).first(where: { black($0, y) }), let r = (0..<w).last(where: { black($0, y) }) else { return nil }
+            return (l, r + 1)
+        }
+        let bandRow = Int((EarSpec.shoulder + 2) * scale)
+        guard let band = span(bandRow) else { return (nil, 0, nil) }
+        let bandH = Int(notch.height * scale)
+        var bottom = bandH
+        for y in stride(from: h - 1, through: bandH, by: -1) where span(y) != nil { bottom = y + 1; break }
+        let first = bandH + Int(2 * scale)
+        var widest = 0
+        var steps: [CGFloat] = []
+        if first < bottom {
+            let clear = bottom - Int(30 * scale)
+            for y in first..<bottom {
+                guard let (l, r) = span(y) else { continue }
+                widest = max(widest, r - l)
+                if y < clear { steps.append(CGFloat(max(abs(l - band.0), abs(band.1 - r))) / scale) }
+            }
+        }
+        // A band that stands out shows on every body row; the island's content (a field's
+        // border, text the shape still clips) breaks the black at the edge on a few rows only.
+        // So the step is the 90th percentile of the rows, not their largest.
+        let step = steps.isEmpty ? nil : steps.sorted()[Int(Double(steps.count - 1) * 0.9)]
+        let mid = (notch.midX - region.minX) * scale
+        let bandHalf = max(mid - CGFloat(band.0), CGFloat(band.1) - mid) / scale
+        // A body less than 8 pt below the band is all bottom corner: its rows say nothing of
+        // its width. With no part below the notch at all, the body is the notch.
+        if bottom - bandH < Int(8 * scale) {
+            return (bottom - bandH <= Int(1 * scale) ? CGSize(width: notch.width, height: CGFloat(bottom) / scale) : nil, bandHalf, nil)
+        }
+        let bodyW = widest > 0 ? CGFloat(widest) / scale : notch.width
+        return (CGSize(width: bodyW, height: CGFloat(bottom) / scale), bandHalf, step)
+    }
+
     /// Runs of menu bar (2 pt or more) between the first and the last black on the menu bar's
     /// row 3 pt from the top: the shape has come apart there.
     private func gaps(_ image: CGImage) -> Int {
@@ -576,24 +866,30 @@ final class Film: NSObject {
 
     // MARK: Strips
 
-    /// Eight frames of a motion in a row, evenly in time from the start to the end, each with its time.
-    func saveStrip(_ frames: [Frame], to url: URL, title: String) {
+    /// `count` frames of a motion in a row, evenly in time from the start to the end, each with its time.
+    func saveStrip(_ frames: [Frame], to url: URL, title: String, count: Int = 8) {
         let kept = frames.filter { $0.image != nil }
         guard let lastT = kept.last?.t, kept.count > 2 else { return }
-        // The time the shape stopped moving.
+        // The time the shape came within a point of where it rests: the last fraction of a
+        // spring's settle would take half the strip and show nothing.
         var end = lastT
-        for i in stride(from: kept.count - 1, to: 0, by: -1) {
-            let (a, b) = (kept[i], kept[i - 1])
-            if abs(a.left - b.left) + abs(a.right - b.right) + abs(a.down - b.down) > 0.01 { end = a.t; break }
+        if let rest = kept.last {
+            for i in stride(from: kept.count - 1, through: 0, by: -1) {
+                let f = kept[i]
+                if abs(f.left - rest.left) + abs(f.right - rest.right) + abs(f.down - rest.down) > 1 { end = kept[min(i + 1, kept.count - 1)].t; break }
+            }
         }
-        let picks = (0..<8).map { i -> Frame in
-            let t = end * Double(i) / 7
+        let picks = (0..<count).map { i -> Frame in
+            let t = end * Double(i) / Double(count - 1)
             return kept.min { abs($0.t - t) < abs($1.t - t) }!
         }
         // One crop that holds the largest frame.
         let union = picks.compactMap(\.image).map(tightRect(for:)).reduce(CGRect.null) { $0.union($1) }
         let cellW = Int(union.width), cellH = Int(union.height), gap = Int(8 * scale), label = Int(22 * scale)
-        let w = cellW * 8 + gap * 9, h = cellH + gap * 2 + label * 2
+        // Rows of at most six frames, so a long strip still reads.
+        let columns = min(count, 6), lines = (count + columns - 1) / columns
+        let lineH = cellH + label + gap
+        let w = cellW * columns + gap * (columns + 1), h = lineH * lines + label + gap
         guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
                                   space: CGColorSpace(name: CGColorSpace.sRGB)!,
                                   bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return }
@@ -606,14 +902,24 @@ final class Film: NSObject {
         (title as NSString).draw(at: NSPoint(x: gap, y: h - label - gap / 2), withAttributes: attrs)
         for (i, f) in picks.enumerated() {
             guard let image = f.image, let part = image.cropping(to: union.integral) else { continue }
-            let x = gap + i * (cellW + gap)
-            ctx.draw(part, in: CGRect(x: x, y: label, width: part.width, height: part.height))
+            let x = gap + (i % columns) * (cellW + gap)
+            let y = (lines - 1 - i / columns) * lineH + label
+            ctx.draw(part, in: CGRect(x: x, y: y, width: part.width, height: part.height))
             let text = String(format: "%.0f ms", f.t * 1000) as NSString
-            text.draw(at: NSPoint(x: x, y: label / 4), withAttributes: [.font: NSFont.monospacedDigitSystemFont(ofSize: 11 * scale, weight: .regular),
+            text.draw(at: NSPoint(x: x, y: y - label + label / 4), withAttributes: [.font: NSFont.monospacedDigitSystemFont(ofSize: 11 * scale, weight: .regular),
                                                                         .foregroundColor: NSColor(white: 0.7, alpha: 1)])
         }
         NSGraphicsContext.restoreGraphicsState()
-        if let out = ctx.makeImage() { save(out, url) }
+        guard let out = ctx.makeImage() else { return }
+        // A long strip at half size, so it still opens as one picture.
+        if count > 8, let half = CGContext(data: nil, width: w / 2, height: h / 2, bitsPerComponent: 8, bytesPerRow: w / 2 * 4,
+                                           space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                           bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) {
+            half.interpolationQuality = .high
+            half.draw(out, in: CGRect(x: 0, y: 0, width: w / 2, height: h / 2))
+            if let small = half.makeImage() { save(small, url); return }
+        }
+        save(out, url)
     }
 
     private func save(_ image: CGImage, _ url: URL) {

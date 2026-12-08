@@ -292,6 +292,11 @@ final class StatusDotController {
     /// `EarVariant.current` changed, for `--ear-check`.
     func variantChangedForCheck() { layout.variant = EarVariant.current }
 
+    /// The clear windows that take the ear's clicks and hover, and whether the pointer is on
+    /// the ear, for `--ear-check`.
+    var hitWindowsForCheck: [NSWindow] { hits.visibleWindows }
+    var hoveringForCheck: Bool { layout.hovering }
+
     /// The dot shows now (for `--idle-check`).
     var visibleForCheck: Bool { panel.isVisible && EarView.spec(store: store, ui: ui).shown && hits.showing }
 
@@ -337,6 +342,7 @@ final class EarHitArea {
     private var inside = Set<ObjectIdentifier>()
 
     var showing: Bool { windows.contains(where: \.isVisible) }
+    var visibleWindows: [NSWindow] { windows.filter(\.isVisible) }
 
     func set(_ rects: [NSRect]) {
         while windows.count < rects.count { windows.append(makeWindow()) }
@@ -430,10 +436,12 @@ struct EarView: View {
             ? store.indicator : .hidden
     }
 
-    /// What the ear shows now, laid out for the current variant.
+    /// What the ear shows now, laid out for the current variant. A finished chat's title ends
+    /// when the island opens: it leaves the ear and the island in the open's own update, so the
+    /// island takes the ear in on one spring.
     static func spec(store: Store, ui: OverlayUIState) -> EarSpec {
         let input = EarInput(indicator: effective(store: store, ui: ui), count: store.waitingCount, marked: !ui.clips.isEmpty,
-                             notice: ui.ear.notice?.title, realNotch: ui.ear.realNotch)
+                             notice: ui.mode == .hidden ? ui.ear.notice?.title : nil, realNotch: ui.ear.realNotch)
         return EarSpec.make(input, variant: ui.ear.variant, notch: ui.ear.notch)
     }
 
@@ -458,14 +466,13 @@ struct EarCanvas: View {
         let canvas = EarSpec.canvas(notch: spec.notch)
         let face = EarFace(spec: spec, canvas: canvas, hovering: hovering, animate: animate)
         if spec.realNotch {
-            let shape = spec.shape(probe: probe)
-            let height = spec.notch.height + spec.chinDepth
             // One clip for the black and the content, which stays in the black and never goes
             // over the menu bar: the shape's path renders once a frame.
+            // The black only as tall as the shape, so each frame fills no more than it shows.
             face
-                .frame(width: canvas.width, height: height, alignment: .top)
+                .frame(width: canvas.width, height: spec.notch.height + spec.chinDepth, alignment: .top)
                 .background(fill)
-                .clipShape(shape)
+                .clipShape(spec.shape(probe: probe))
                 .frame(width: canvas.width, height: canvas.height, alignment: .top)
         } else {
             face

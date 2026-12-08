@@ -24,6 +24,7 @@ final class NotchHoverSensor {
 
     /// The sensors' rectangles now, for `--idle-check`.
     var rectsForCheck: [NSRect] { windows.map(\.frame) }
+    var windowsForCheck: [NSWindow] { windows }
 
     func setActive(_ on: Bool) {
         guard on != active else { return }

@@ -71,12 +71,24 @@ struct NotchGeometry: Equatable {
 
 /// The springs every transition uses, so the island moves as one system.
 enum Motion {
-    /// Growing out of the notch: a little overshoot, like the Dynamic Island.
-    static let open = Animation.bouncy(duration: 0.5, extraBounce: 0.08)
+    /// 1 in the app. `--ear-check` raises it to draw the open and the close slowed down: every
+    /// time in them scales by it, so each frame is a frame of the real motion.
+    nonisolated(unsafe) static var pace: Double = 1
+    /// Growing out of the notch, as the Dynamic Island does: a quick spring with one small
+    /// overshoot (about 1 %, a few points at the island's size) and no wobble.
+    static var open: Animation { .spring(response: 0.4 * pace, dampingFraction: 0.82) }
     /// The small peek under the pointer: no overshoot, so the row does not move after it lands.
-    static let hover = Animation.smooth(duration: 0.26)
-    /// Shrinking back into the notch: no overshoot.
-    static let close = Animation.smooth(duration: 0.34)
+    static var hover: Animation { .smooth(duration: 0.26 * pace) }
+    /// Shrinking back into the notch: a little faster than the open, and no overshoot, so the
+    /// island never goes smaller than the ear it closes into.
+    static var close: Animation { .spring(response: 0.3 * pace, dampingFraction: 1) }
+    /// The open island's content: in over the last part of the open (the shape is near its size
+    /// when it starts and there when it ends), out at once on the close.
+    static var contentIn: Animation { .easeOut(duration: 0.22 * pace).delay(0.08 * pace) }
+    static var contentOut: Animation { .easeIn(duration: 0.12 * pace) }
+    /// The ear's content on the island: out as the island opens, back as it closes into the ear.
+    static var faceOut: Animation { .easeOut(duration: 0.1 * pace) }
+    static var faceIn: Animation { .easeOut(duration: 0.16 * pace).delay(0.12 * pace) }
     /// Content changes inside the open island.
     static let content = Animation.smooth(duration: 0.32)
     /// Small elements: dot, selection, buttons.
@@ -981,7 +993,7 @@ final class PanelController {
         // Take the canvas away once the island has shrunk into the notch.
         orderOutTask?.cancel()
         orderOutTask = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(450))
+            try? await Task.sleep(for: .milliseconds(Int(450 * Motion.pace)))
             guard let self, !Task.isCancelled, self.ui.mode == .hidden else { return }
             self.panel.orderOut(nil)
         }
@@ -1218,11 +1230,19 @@ final class PanelController {
 
     /// Sets the mode with the open spring. From hidden, wait one runloop turn so the
     /// collapsed island is on screen first and the spring has somewhere to start from.
+    /// The content lays out for the new mode first, unseen and with no animation, so the
+    /// island's frame has its open size before the spring starts and only the shape moves.
     private func animateMode(_ mode: Mode, afterLayout: Bool, with animation: Animation = Motion.open) {
+        if mode != .hidden, ui.mode == .hidden, ui.layoutMode != mode {
+            var quiet = Transaction()
+            quiet.disablesAnimations = true
+            withTransaction(quiet) { ui.layoutMode = mode }
+        }
         let apply: @MainActor @Sendable () -> Void = { [weak self] in
             guard let self else { return }
             withAnimation(animation) {
                 self.ui.mode = mode
+                if mode != .hidden { self.ui.layoutMode = mode }
                 if mode == .expanded { self.ui.peekCompact = false }
             }
             if mode != .hidden { self.wrongControl.hide() } // the open island has no notice
@@ -1874,7 +1894,7 @@ final class PanelController {
             // Once it has shrunk back into the notch, the canvas goes, as after a collapse.
             self.orderOutTask?.cancel()
             self.orderOutTask = Task { [weak self] in
-                try? await Task.sleep(for: .milliseconds(450))
+                try? await Task.sleep(for: .milliseconds(Int(450 * Motion.pace)))
                 guard let self, !Task.isCancelled, self.ui.mode == .hidden, self.ui.sentNotice == nil else { return }
                 self.panel.orderOut(nil)
             }
