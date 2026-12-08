@@ -332,7 +332,7 @@ final class PanelController {
     /// ⌘⏎ in the chat list, or its row's button: the whole draft (text and every selection)
     /// goes to that chat, after what waits there. The island goes with it.
     func moveDraft(toRow index: Int) {
-        let rows = store.pickerRows(query: ui.picker.query)
+        let rows = store.pickerRows(ui.picker)
         guard rows.indices.contains(index), let dest = rows[index]["key"].string else { return }
         moveDraft(to: dest)
     }
@@ -1478,13 +1478,17 @@ final class PanelController {
             && requestSeen.map { $0.id == request?.id && Date().timeIntervalSince($0.at) > 0.3 } == true
         switch event.keyCode {
         case 53: // Esc backs out one level, then closes. It never answers the agent.
-            if ui.pickerOpen { setPicker(false); return true }
+            if ui.pickerOpen { closePickerLevel(); return true }
             if let open = ui.editingClip { // back to the message
                 withAnimation(Motion.content) { ui.editingClip = nil }
                 if ui.clips.contains(where: { $0.id == open }) { focusTextField(); return true }
             }
             if ui.reveal > 0 { ui.returnToReply(); return true } // back from the history
             hide(cause: "Esc"); return true
+        case 45 where mods == .command: // ⌘N: a new chat, in the project you pick (T3's `chat.new`)
+            showNewChatPicker(); return true
+        case 51 where ui.pickerOpen && ui.picker.projects && ui.picker.query.isEmpty && mods.isEmpty:
+            backToChats(); return true // ⌫ in an empty search goes back to the chats, as in T3
         case 13 where mods == .command: // ⌘W
             hide(cause: "Cmd-W"); return true
         case 6 where mods == .command && moveFits: // ⌘Z right after a move takes it back
@@ -1799,6 +1803,8 @@ final class PanelController {
     private let wrongControl = WrongRouteControl()
     var wrongControlForCheck: WrongRouteControl { wrongControl }
     var pickerOpenForCheck: Bool { ui.pickerOpen }
+    /// A key as the island's key monitor gets it, for a check whose window cannot become key.
+    func keyForCheck(_ event: NSEvent) -> Bool { handleKey(event) }
     var notchRectForCheck: NSRect { geometry.notchRect }
     /// ⏎ was pressed and routing decides where the selection lands; the landing waits for it.
     private var landingRoute: Task<Void, Never>?
@@ -2187,7 +2193,7 @@ final class PanelController {
 
     /// Picks the highlighted chat in the open list (what ⏎ does there).
     func pickHighlighted() {
-        let rows = store.pickerRows(query: ui.picker.query)
+        let rows = store.pickerRows(ui.picker)
         guard rows.indices.contains(ui.picker.index) else { return }
         if let pending = wrongRoutePending, let dest = rows[ui.picker.index]["key"].string {
             setPicker(false)
@@ -2200,6 +2206,41 @@ final class PanelController {
             ui.picker.query = ""
         }
         focusTextField()
+    }
+
+    /// ⌘N, as T3's `chat.new`: the list shows the projects, with the default project
+    /// (`Store.newChatDefault`) highlighted, so ⏎ starts the usual new chat. With one project,
+    /// its new chat at once, as T3 does.
+    func showNewChatPicker() {
+        let projects = store.newChatProjects
+        guard !projects.isEmpty else { NSSound.beep(); return }
+        if projects.count == 1, let key = projects[0]["key"].string {
+            withAnimation(Motion.content) {
+                store.focusedThreadId = Store.newChatKey(project: key)
+                ui.pickerOpen = false
+                ui.picker.query = ""
+            }
+            focusTextField()
+            return
+        }
+        if ui.pickerOpen && ui.picker.projects { return }
+        let fromList = ui.pickerOpen
+        ui.composer.close()
+        withAnimation(Motion.content) {
+            ui.pickerOpen = true
+            ui.picker.showProjects(fromList: fromList)
+        }
+        focusTextField()
+    }
+
+    /// Esc in the list: from the projects back to the chats when they came from there, else
+    /// the list closes.
+    private func closePickerLevel() {
+        if ui.picker.projects && ui.picker.projectsFromList { backToChats() } else { setPicker(false) }
+    }
+
+    private func backToChats() {
+        withAnimation(Motion.content) { ui.picker.reset(to: store.targetRow) }
     }
 
     func setPicker(_ open: Bool) {

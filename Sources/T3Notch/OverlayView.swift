@@ -879,7 +879,7 @@ struct OverlayView: View {
     // MARK: Helpers
 
     private func pick(index: Int) {
-        let list = store.pickerRows(query: ui.picker.query)
+        let list = store.pickerRows(ui.picker)
         guard list.indices.contains(index) else { return }
         withAnimation(Motion.content) {
             store.focusedThreadId = list[index]["key"].string

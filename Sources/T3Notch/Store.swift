@@ -92,6 +92,8 @@ final class Store {
     @ObservationIgnored var routeChatsCache: (version: Int, lastOpened: String, chats: [RouteChat])?
     @ObservationIgnored var projectActivityCache: (revision: Int, latest: [String: Double])?
     @ObservationIgnored var rulesNameCache: (rules: String, names: [String: Bool]) = ("", [:])
+    /// The new-chat picker's rows, with what they were made from (`newChatPickerRows`).
+    @ObservationIgnored var newChatPickerCache: (version: Int, query: String, focus: String?, rules: String, rows: [JSON])?
 
     /// How many rows each environment has, kept with each change to `rows`.
     @ObservationIgnored private var rowCounts: [String: Int] = [:]
@@ -436,7 +438,9 @@ final class Store {
     var onDemoAnswer: (([String: JSON]) -> Bool)?
 
     func demoConnect() { connection = .connected; environmentId = "demo" }
-    func demoApply(_ item: JSON, environmentId: String = "demo") { applyShell(item, environmentId: environmentId) }
+    func demoApply(_ item: JSON, environmentId: String = "demo", label: String? = nil) {
+        applyShell(item, environmentId: environmentId, label: label)
+    }
     func demoSetRequestItem(_ requestId: String, _ item: JSON) { requestItems[requestId] = item }
 
     // The subscribed thread's live detail. `subscribedThreadId` is a key.

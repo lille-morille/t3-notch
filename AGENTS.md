@@ -351,7 +351,13 @@ A new chat in a project has a key like a chat's: `new:<env>/<projectId>` (`Store
 `title(of:)` and `canReach` take both kinds.
 
 The chat list adds a "New chat" row (`Store.newChatRow`, drawn by `ThreadRow`) after the chats for each
-project whose name the search has; with no search there are none. Nothing is made in T3 before the send:
+project whose name the search has; with no search there are none. ⌘N (`showNewChatPicker`, as T3's
+`chat.new`) turns the same list into the projects (`PickerState.projects`, rows from
+`Store.newChatPickerRows`, drawn by `ThreadRow` as T3's "New thread in..." rows), alone or from the chat
+list. The first row is `Store.newChatDefault`: the project of the chat in view (T3's "Current"), else the
+project the routing rules name first, else the one with the latest chat. ⏎ makes its new-chat key the
+focused place. ⎋ goes back to the chats when it came from them, ⌫ in an empty search always (as T3).
+With one project, ⌘N goes to its new chat at once, as T3 does. Nothing is made in T3 before the send:
 `Store.send` to a new-chat key calls `launchChat`, which stores the pictures with a new thread id (as T3's
 composer does), builds the message with `messageParts` (the same as a send to a chat) and calls
 `orchestration.launchThread` on the project's own server (so a linked environment works too, with its
@@ -446,13 +452,15 @@ folder to start clean. Quit the copy after each check. The fake chat has two qui
 
 ## Checking the composer
 
-`T3Notch --composer-menu [at|skill|slash|mention|newchat|hash|commands|model]` (from `.build/release/`, in the checkout: the file
+`T3Notch --composer-menu [at|skill|slash|mention|newchat|hash|commands|model|projects]` (from `.build/release/`, in the checkout: the file
 rows are its files) opens the island on a fake store with the message field focused and the mention list
 open on fake chats, projects, skills and commands. It never connects to T3 and sends nothing. `slash` also
 prints the list mid-message and with T3's skills option off; `mention` types older `@path` mentions and
 counts the chips; `newchat` sends to a new chat in the fake project and prints its `$`, `/` and `@`
 rows. `hash` lists fake pull requests for `#`, a number and words; `commands` runs `/clear`, `/btw` and
-an empty `/side`; `model` steps into `/model`'s list, backs out with ⎋ and takes a model. The chat
+an empty `/side`; `model` steps into `/model`'s list, backs out with ⎋ and takes a model; `projects`
+runs the ⌘N picker's keys (⌘K, ⌘N, ⎋, ⌃N, ⌃P, ⌫, a search, ⏎) and prints the list after each, and with
+`--composer-shot <folder>` saves a picture of each state there. The chat
 commands print what the island would dispatch, and nothing leaves the app. Add `--composer-pick` to take the highlighted item, `--composer-keys` to post a key
 sequence (↓, ⌃N, ↑, ⎋, Tab, ⌫, ⌘Z) and print the draft after each key, and `--composer-shot <png>` to
 save the island once the list is at rest, with `screencapture` (glass and all; without Screen Recording
