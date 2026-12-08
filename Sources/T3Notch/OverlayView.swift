@@ -298,9 +298,11 @@ struct OverlayView: View {
 
     /// The ear's shape and content while the island is on screen on the dot's screen, so the
     /// island opens out of the ear and closes into it. Off screen it reads nothing, so the
-    /// ear's changes do not make the island draw.
+    /// ear's changes do not make the island draw. An open can draw its first frame before the
+    /// window says it is on screen: from then on it reads the ear too, or that frame is the
+    /// bare notch.
     private var liveEar: EarSpec? {
-        guard ui.canvasOnScreen, ui.islandOnDotScreen, ui.ear.realNotch else { return nil }
+        guard ui.canvasOnScreen || shown, ui.islandOnDotScreen, ui.ear.realNotch else { return nil }
         return EarView.spec(store: store, ui: ui)
     }
 

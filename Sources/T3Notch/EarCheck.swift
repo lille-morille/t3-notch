@@ -514,6 +514,7 @@ let strip = !filming ? nil : motion.name == "notice on" ? "strip-notice-appears.
         func put(_ i: Int, _ status: String = "idle", _ request: String? = nil) {
             store.demoApply(["kind": "thread.updated", "location": "active", "thread": row(i, status: status, request: request)])
         }
+        // A row marks its chat as just opened in T3, and the store follows T3: focus after it.
         func focus(_ i: Int) { store.focusedThreadId = Store.key("demo", "t\(i)") }
         func pointer(_ on: Bool) {
             guard let w = dot.hitWindowsForCheck.first, let view = w.contentView else { return }
@@ -527,11 +528,11 @@ let strip = !filming ? nil : motion.name == "notice on" ? "strip-notice-appears.
             ("1-idle", "Idle: Chat number 1", false, { focus(1) }),
             ("2-working", "Working: Make the notch calm", false, { focus(0) }),
 ("3-done", "Done: Make the notch calm", false, { put(0, "idle") }),
-            ("4-failed", "Failed: Chat number 2", false, { put(0, "running"); put(2, "failed"); focus(2) }),
-            ("5-approve-other", "Approve: Chat number 5", true, { put(2); focus(1); put(5, "idle", "approval") }),
-            ("6-two-wait", "2 chats wait for you", true, { put(7, "idle", "approval") }),
+("4-failed", "Failed: Chat number 2", false, { put(0, "running"); put(2, "failed"); focus(2) }),
+            ("5-approve-other", "Approve: Chat number 5", true, { put(2); put(5, "idle", "approval"); focus(1) }),
+            ("6-two-wait", "2 chats wait for you", true, { put(7, "idle", "approval"); focus(1) }),
             ("7-approve", "Approve: Chat number 5", false, { put(7); focus(5) }),
-            ("8-question", "Question: Chat number 5", false, { put(5, "idle", "user_input") }),
+            ("8-question", "Question: Chat number 5", false, { put(5, "idle", "user_input"); focus(5) }),
             ("9-broken", "T3 protocol changed", false, { put(5); focus(0); store.demoProtocolBreak(true) }),
         ]
         var failures: [String] = []
