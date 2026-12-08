@@ -1,4 +1,5 @@
 import AppKit
+import Carbon.HIToolbox
 import SwiftUI
 
 /// Checks of the comment card's routing states, with no API key and no T3.
@@ -81,6 +82,7 @@ enum SelectRouteCheck {
             shown?.chosen = true
             choose(id)
         }
+        if args.contains("--select-route-tab") { tabCheck(panel: panel, stay: stay, model: model) }
         // The model's choice (not the user's) lands: the island marks where it went.
         let pick = select.onPick
         select.onPick = { [weak panel] image, rect, comment, now in
@@ -89,6 +91,96 @@ enum SelectRouteCheck {
                 panel.showRouted(model.key)
             }
             pick(image, rect, comment, now)
+        }
+    }
+
+    /// `--select-route-tab` (with `--select --select-dry --select-route suggested`): a click on
+    /// a made-up selection opens the card, a note is written with the caret inside it, and ⇥
+    /// goes through the app's event queue once the suggestion shows. A moment later the card must
+    /// still be open with the same note, caret and selection, on the suggested chat, and T3 must
+    /// not have been asked to show the chat: T3 comes to the front then and takes the card's
+    /// keyboard. Then ⏎ (sends nothing with `--select-dry`): the note must land in the island on
+    /// the suggested chat, and T3 hear of that chat. Exits 0 on a pass, 1 on a fail.
+    private static func tabCheck(panel: PanelController, stay: CardRoute.Chat, model: CardRoute.Chat) {
+        func log(_ s: String) { print("select-route-tab: " + s); fflush(stdout) }
+        func done(_ ok: Bool, _ why: String) {
+            log((ok ? "PASS" : "FAIL") + " " + why)
+            exit(ok ? 0 : 1)
+        }
+        func key(_ code: Int, _ chars: String, to window: NSWindow?) {
+            guard let window, let e = NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: window.windowNumber, context: nil, characters: chars, charactersIgnoringModifiers: chars,
+                isARepeat: false, keyCode: UInt16(code)) else { return done(false, "no card window") }
+            NSApp.postEvent(e, atStart: false)
+        }
+        // Each chat reported to T3 as opened, and whether the card was open then.
+        var reports: [(chat: String, cardOpen: Bool)] = []
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak panel] in
+            guard let panel, let clipper = panel.clipperForCheck else { return done(false, "select mode did not start") }
+            panel.store.onReportOpenForCheck = { [weak panel] id in
+                reports.append((id, panel?.clipperForCheck != nil))
+                log("T3 asked to show \(id), card open \(panel?.clipperForCheck != nil)")
+            }
+            let screen = NSScreen.screens.first.map { ScreenSpace.rect(of: $0) } ?? .zero
+            clipper.annotateForCheck(CGRect(x: screen.minX + 200, y: screen.minY + 200, width: 300, height: 160))
+            let note = "Fix the padding here"
+            var selection: CGRect?
+            // The suggestion comes 0.8 s after the capture: write the note before it.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+                let state = clipper.stateForCheck
+                guard let window = clipper.cardWindowForCheck else { return done(false, "no card window") }
+                // A locked screen gives no window the keyboard: focus the field as the card would.
+                if !(window.firstResponder is NSTextView), let field = window.contentView?.firstEditableText {
+                    window.makeFirstResponder(field)
+                    log("card window key \(window.isKeyWindow); field focused by the check")
+                }
+                guard let editor = window.firstResponder as? NSTextView else { return done(false, "the comment field has no focus") }
+                editor.insertText(note, replacementRange: NSRange(location: 0, length: editor.string.utf16.count))
+                editor.selectedRange = NSRange(location: 3, length: 0)
+                selection = state.selection
+                log("note \"\(state.comment)\", caret 3, chat \(panel.store.focusedThreadId ?? "none")")
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) {
+                let state = clipper.stateForCheck
+                guard state.route == CardRoute(stay: stay, model: model, toModel: false) else {
+                    return done(false, "no suggestion on the card")
+                }
+                log("suggestion shows; ⇥")
+                key(kVK_Tab, "\t", to: clipper.cardWindowForCheck)
+                // T3 hears of a chosen chat 0.6 s after the choice: look after that.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
+                    let editor = clipper.cardWindowForCheck?.firstResponder as? NSTextView
+                    let open = !clipper.finishedForCheck && panel.clipperForCheck === clipper && state.phase == .annotate
+                    let caret = editor?.selectedRange.location
+                    let chat = panel.store.focusedThreadId
+                    log("card open \(open), note \"\(state.comment)\", caret \(caret.map(String.init) ?? "none"), "
+                        + "selection same \(state.selection == selection && selection != nil), "
+                        + "goes to \(state.route?.destination.key ?? "none"), chat \(chat ?? "none"), island \(panel.mode)")
+                    guard open else { return done(false, "the card closed") }
+                    guard state.comment == note else { return done(false, "the note changed") }
+                    guard caret == 3 else { return done(false, "the caret moved") }
+                    guard state.selection == selection, selection != nil else { return done(false, "the selection changed") }
+                    guard state.route?.toModel == true, chat == model.key else { return done(false, "the chat did not change") }
+                    guard !reports.contains(where: \.cardOpen) else {
+                        return done(false, "T3 was asked to show the chat while the card was open: T3 comes to the front and the card closes")
+                    }
+                    log("⏎")
+                    key(kVK_Return, "\r", to: clipper.cardWindowForCheck)
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                        let clip = panel.ui.clips.last
+                        log("after ⏎: card open \(panel.clipperForCheck != nil), island \(panel.mode), "
+                            + "chat \(panel.store.focusedThreadId ?? "none"), clips \(panel.ui.clips.count), "
+                            + "comment \"\(clip?.comment ?? "")\"")
+                        guard panel.clipperForCheck == nil else { return done(false, "⏎ did not end the card") }
+                        guard clip?.comment == note, panel.store.focusedThreadId == model.key else {
+                            return done(false, "the note did not land on the suggested chat")
+                        }
+                        guard reports.last?.chat == model.key else { return done(false, "T3 did not hear of the chat after the card") }
+                        done(true, "⇥ took the suggestion, kept the note, and T3 heard of the chat after the card")
+                    }
+                }
+            }
         }
     }
 

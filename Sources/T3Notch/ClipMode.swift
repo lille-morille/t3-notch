@@ -177,6 +177,12 @@ final class ClipController {
     func demoScroll(_ step: Int) { picker.step(step) }
     func demoClick() { if let h = state.highlight { add(h) } }
 
+    // Check hooks (`--select-route-tab`): the click, and what the card holds.
+    func annotateForCheck(_ rect: CGRect) { annotate(rect, region: true) }
+    var stateForCheck: ClipState { state }
+    var finishedForCheck: Bool { finished }
+    var cardWindowForCheck: NSWindow? { keyPanel }
+
     static func start(depth: Int, onFinish: @escaping ([Clip], Int) -> Void) -> ClipController {
         let controller = ClipController(onFinish: onFinish)
         current = controller
