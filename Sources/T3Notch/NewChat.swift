@@ -115,51 +115,25 @@ extension Store {
 
     // MARK: - The new-chat picker (⌘N)
 
-    /// The project that ⏎ alone starts a new chat in, first in the list. As T3's picker, the
-    /// project of the chat in view leads (`current`). With none, the project the routing rules
-    /// name first, so the place the rules send new chats to; else the one with the latest chat.
-    func newChatDefault(among projects: [JSON]) -> (key: String, current: Bool)? {
-        let keys = projects.compactMap { $0["key"].string }
-        if let d = destination {
-            let key = Self.newChatProjectKey(d) ?? threads[d].map(Self.projectKey(for:))
-            if let key, keys.contains(key) { return (key, true) }
-        }
-        let rules = Routing.rules
-        let named = projects.compactMap { p -> (key: String, at: String.Index)? in
-            guard let key = p["key"].string, let title = p["title"].string, !title.isEmpty,
-                  let r = rules.range(of: "\\b\(NSRegularExpression.escapedPattern(for: title))\\b",
-                                      options: [.regularExpression, .caseInsensitive]) else { return nil }
-            return (key, r.lowerBound)
-        }
-        if let first = named.min(by: { $0.at < $1.at }) { return (first.key, false) }
-        return keys.first.map { ($0, false) }
-    }
-
-    /// The projects to start a new chat in, for a search: the default first, then by the latest
-    /// chat (`newChatProjects`). A project matches on its name, its folder or its machine. Each
-    /// is a new-chat row (`newChatRow`) that `ThreadRow` draws as a project.
-    func newChatPickerRows(query: String) -> [JSON] {
+    /// The projects to start a new chat in, for a search, likeliest first (`newChatOrder`, from
+    /// `NewChatRouting`). A project matches on its name, its folder or its machine. Each is a
+    /// new-chat row (`newChatRow`) that `ThreadRow` draws as a project: "Current" for the chat
+    /// in view's project, and a quiet mark on the top row when routing is sure of it.
+    func newChatPickerRows(query: String, ranking: NewChatRanking) -> [JSON] {
         let q = query.lowercased()
-        let rules = Routing.rules
-        if let c = newChatPickerCache, c.version == shellVersion, c.query == q, c.focus == focusedThreadId, c.rules == rules {
-            return c.rows
-        }
-        var projects = newChatProjects
-        let preset = newChatDefault(among: projects)
-        if let preset, let i = projects.firstIndex(where: { $0["key"].string == preset.key }) {
-            projects.insert(projects.remove(at: i), at: 0)
-        }
-        let rows = projects.filter { p in
+        if let c = newChatPickerCache, c.version == shellVersion, c.query == q, c.ranking == ranking { return c.rows }
+        let rows = newChatOrder(ranking).filter { p in
             q.isEmpty || [p["title"].string, p["workspaceRoot"].string, p["environmentLabel"].string]
                 .contains { ($0 ?? "").lowercased().contains(q) }
-        }.map { p -> JSON in
+        }.enumerated().map { i, p -> JSON in
             guard case .object(var row) = Self.newChatRow(p) else { return Self.newChatRow(p) }
             row["projectRow"] = true
             row["title"] = .string(Self.shortPath(p["workspaceRoot"].string ?? ""))
-            if preset?.current == true, p["key"].string == preset?.key { row["current"] = true }
+            if p["key"].string == ranking.current { row["current"] = true }
+            if i == 0, p["key"].string == ranking.sure { row["sure"] = true }
             return .object(row)
         }
-        newChatPickerCache = (shellVersion, q, focusedThreadId, rules, rows)
+        newChatPickerCache = (shellVersion, q, ranking, rows)
         return rows
     }
 

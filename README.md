@@ -173,7 +173,7 @@ Releases are built by CI; see [RELEASING.md](RELEASING.md).
 | ⌘W | Close the island |
 | Page Up / Page Down | Scroll the reply |
 | ⌘K | Pick the chat (rebind in settings) |
-| ⌘N | A new chat: pick its project, as in T3. The project of the chat in view is first, so ⏎ alone starts there. Also from the chat list; ⎋ or ⌫ goes back to it |
+| ⌘N | A new chat: pick its project, as in T3. The likeliest project is first (from the window in front, the draft, your routing rules and the chat in view), so ⏎ alone starts there. Also from the chat list; ⎋ or ⌫ goes back to it |
 | ⌘⏎ in the chat list | Move the whole draft (text and selections) to the highlighted chat, after what waits there. A right-click on a row does the same |
 | ⌘Z after a move | Send the draft (or a routed selection) back to the chat it came from. Also the arrow beside the chat's name |
 | ⌘P | Select mode, as a tap of ⌃⌥ starts it |

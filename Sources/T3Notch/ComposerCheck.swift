@@ -22,8 +22,11 @@ import AppKit
 /// steps into its list, backs out with Esc, and takes the second model.
 /// `projects` presses ⌘K, then ⌘N (the new-chat picker, with a project on a linked machine),
 /// Esc twice, ⌘N alone, ⌃N and ⌃P, ⌫, ⌘N, then types "sto" and ⏎, and prints the list after
-/// each. With `--composer-shot <folder>` it saves 1-palette, 2-picker, 3-filtered and 4-new-chat
-/// there.
+/// each. Then the ranking with fake routing signals: the front app on a chat in another
+/// project, an editor window that names one, a rule that names one, no signal (the fallback
+/// order), and a model answer that comes after ⌃N (the order holds until the search changes).
+/// With `--composer-shot <folder>` it saves 1-palette, 2-picker, 3-filtered, 4-new-chat,
+/// 5-front-app and 6-late-result there.
 ///
 /// `T3Notch --composer-payload` prints, and quits: the message command for a draft with one
 /// reference of each kind, and the formats for some hard cases (to compare with T3's code).
@@ -281,6 +284,29 @@ final class ComposerCheck {
             if !panel.keyForCheck(event) { panel.panel.firstResponder?.keyDown(with: event) }
         }
         Self.log("island window key: \(panel.panel.isKeyWindow)")
+        // The routing signals are fakes: no Accessibility read, none of the user's rules, no call.
+        let routing = panel.newChatRouting
+        routing.frontWindowForCheck = ("Finder", "")
+        routing.rulesForCheck = ""
+        routing.onOffer = { [weak self] why, r in
+            guard let self else { return }
+            let order = self.store.newChatOrder(r).map { p in
+                let key = p["key"].string ?? ""
+                return "\(p["title"].string ?? "-") \(String(format: "%.2f", r.probabilities[key] ?? 0))"
+                    + (key == r.sure ? " sure" : "") + (key == r.current ? " current" : "")
+            }
+            Self.log("  ranking (\(why)): " + order.joined(separator: ", ") + (ui.picker.touched ? " (held, the list was touched)" : ""))
+        }
+        // Each case starts from the chat in view, with the list closed.
+        func fresh(_ window: (String, String) = ("Finder", ""), rules: String = "", draft: String = "",
+                   answer: (Double, [String: Double])? = nil, focus: String? = Store.key("demo", Self.threadId)) {
+            panel.setPicker(false)
+            store.focusedThreadId = focus
+            ui.draft = draft
+            routing.frontWindowForCheck = window
+            routing.rulesForCheck = rules
+            routing.answerForCheck = answer.map { (delay: $0.0, probabilities: $0.1) }
+        }
         func type(_ text: String) -> () -> Void {
             { for c in text { post([Character("s"): 1, "t": 17, "o": 31][c] ?? 0, String(c)) } }
         }
@@ -296,21 +322,36 @@ final class ComposerCheck {
             ("⌘N", { post(45, "n", .command) }, nil),
             ("type sto", type("sto"), "3-filtered"),
             ("⏎", { post(36, "\r") }, "4-new-chat"),
+            // Ranking: the app in front is T3 Code on a storybook chat, not the chat in view's
+            // project: routing is sure, so storybook leads with the mark.
+            ("front app T3 Code, ⌘N", { fresh(("T3 Code (Alpha)", "storybook / Stories for the onboarding")); post(45, "n", .command) }, "5-front-app"),
+            // An editor whose window names storybook: a hint, not routing, so no mark.
+            ("front app editor, ⌘N", { fresh(("Zed", "Button.tsx - storybook")); post(45, "n", .command) }, nil),
+            ("rule names home, ⌘N", { fresh(rules: "Server and dotfiles work goes to home."); post(45, "n", .command) }, nil),
+            ("equal, ⌘N", { fresh(); post(45, "n", .command) }, nil),
+            ("equal, no chat in view, ⌘N", { fresh(focus: nil); post(45, "n", .command) }, nil),
+            // A draft, so the model is asked; its answer (storybook) comes 1.5 s later, after ⌃N.
+            ("draft, ⌘N", { fresh(draft: "Fix the flaky snapshot test", answer: (1.5, [Store.key("demo", "check/odd id"): 0.95]))
+                post(45, "n", .command) }, nil),
+            ("⌃N before the late result", { post(45, "n", .control) }, "6-late-result"),
+            ("type o", type("o"), nil),
         ]
         func run(_ i: Int) {
-            guard i < steps.count else { return }
+            guard i < steps.count else { fresh(); return }
+            Self.log("step: \(steps[i].0)")
             steps[i].1()
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
                 let rows = self.store.pickerRows(ui.picker)
                 Self.log("after \(steps[i].0): list \(ui.pickerOpen ? (ui.picker.projects ? "projects" : "chats") : "closed")"
                          + (ui.pickerOpen ? ", search \"\(ui.picker.query)\", row \(ui.picker.index) of \(rows.count)" : "")
+                         + (ui.pickerOpen && ui.picker.projects ? ", local ranking \(routing.localMicros) µs" : "")
                          + ", destination \(self.store.destination ?? "-") (\(self.store.destinationTitle ?? "-"))"
                          + ", message field focused \(self.panel.panel.firstResponder is DraftTextView)")
                 if ui.pickerOpen {
                     for (n, r) in rows.prefix(8).enumerated() {
                         let project = self.store.projects[Store.projectKey(for: r)]?["title"].string ?? "-"
                         Self.log("  \(n == ui.picker.index ? ">" : " ") \(project) | \(r["title"].string ?? "")"
-                                 + (r["environmentLabel"].string.map { " | on \($0)" } ?? "") + (r["current"].bool == true ? " | current" : ""))
+                                 + (r["environmentLabel"].string.map { " | on \($0)" } ?? "") + (r["current"].bool == true ? " | current" : "") + (r["sure"].bool == true ? " | sure" : ""))
                     }
                 }
                 if let folder, let name = steps[i].2 { self.save(to: folder + "/" + name + ".png") }
