@@ -454,8 +454,14 @@ final class SettingsModel {
                 return
             }
             let routingKey = Store.readOnly ? nil : RouteKey.read()
+            let rules = Store.readOnly ? nil : Routing.rules
             do {
-                let bundle = try await PhonePairing.issueAll(targets: targets, store: self.store, openRouterKey: routingKey)
+                let bundle = try await PhonePairing.issueAll(
+                    targets: targets,
+                    store: self.store,
+                    openRouterKey: routingKey,
+                    routeRules: rules
+                )
                 guard !Task.isCancelled else { return }
                 self.phonePairingBundle = bundle
                 self.phonePairingQR = PhonePairing.qrImage(for: bundle.payloadURL)
@@ -516,11 +522,12 @@ final class SettingsModel {
                 expiresAt: Date().addingTimeInterval(295)
             ),
         ]
-        let url = PhonePairing.pairingURL(codes: codes, openRouterKey: nil)
+        let url = PhonePairing.pairingURL(codes: codes, openRouterKey: nil, routeRules: nil)
         phonePairingBundle = PhonePairing.IssuedBundle(
             codes: codes,
             skipped: [],
             includesRoutingKey: true,
+            includesRoutingRules: true,
             payloadURL: url
         )
         phonePairingQR = PhonePairing.qrImage(for: url)
@@ -1166,7 +1173,7 @@ private struct PhonePairingCard: View {
                 HStack(spacing: 14) {
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
                         .fill(.white.opacity(0.06))
-                        .frame(width: 148, height: 148)
+                        .frame(width: 176, height: 176)
                         .overlay(ProgressView().controlSize(.small))
                     VStack(alignment: .leading, spacing: 4) {
                         Text("Making a one-time code…").font(.system(size: 13, weight: .medium))
@@ -1248,7 +1255,7 @@ private struct PhonePairingCard: View {
                     .background(Capsule().fill(.black.opacity(0.78)))
             }
         }
-        .frame(width: 148, height: 148)
+        .frame(width: 176, height: 176)
     }
 
     private static func countdown(_ seconds: Int) -> String {

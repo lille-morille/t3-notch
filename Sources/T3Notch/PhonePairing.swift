@@ -35,11 +35,12 @@ enum PhonePairing {
         }
     }
 
-    /// A single QR bundle covering all reachable machines (plus the routing key when set).
+    /// A single QR bundle covering all reachable machines (plus the routing key and rules when set).
     struct IssuedBundle: Equatable, Sendable {
         let codes: [IssuedCode]
         let skipped: [String]
         let includesRoutingKey: Bool
+        let includesRoutingRules: Bool
         let payloadURL: String
 
         var expiresAt: Date {
@@ -52,7 +53,12 @@ enum PhonePairing {
 
         var subtitle: String {
             let countLabel = codes.count == 1 ? (codes[0].hostLabel) : "\(codes.count) machines"
-            return includesRoutingKey ? "\(countLabel) · Auto-routing ready" : countLabel
+            switch (includesRoutingKey, includesRoutingRules) {
+            case (true, true): return "\(countLabel) · Auto-routing & rules"
+            case (true, false): return "\(countLabel) · Auto-routing ready"
+            case (false, true): return "\(countLabel) · Routing rules"
+            case (false, false): return countLabel
+            }
         }
     }
 
@@ -64,8 +70,8 @@ enum PhonePairing {
     /// Scopes requested for the iPhone companion app, matching `LinkedEnvironment.scopes`.
     static let scopes = ["orchestration:read", "orchestration:operate", "filesystem:read"]
 
-    /// Builds a single `t3notch://pair` URL covering one or more machines plus an optional routing key.
-    static func pairingURL(codes: [IssuedCode], openRouterKey: String? = nil) -> String {
+    /// Builds a single `t3notch://pair` URL covering one or more machines plus optional routing key and rules.
+    static func pairingURL(codes: [IssuedCode], openRouterKey: String? = nil, routeRules: String? = nil) -> String {
         guard let first = codes.first else { return "t3notch://pair" }
         var comps = URLComponents()
         comps.scheme = "t3notch"
@@ -87,6 +93,9 @@ enum PhonePairing {
         }
         if let key = openRouterKey?.trimmingCharacters(in: .whitespacesAndNewlines), !key.isEmpty {
             items.append(URLQueryItem(name: "openrouter", value: key))
+        }
+        if let rules = routeRules?.trimmingCharacters(in: .whitespacesAndNewlines), !rules.isEmpty {
+            items.append(URLQueryItem(name: "routeRules", value: rules))
         }
         comps.queryItems = items
         return comps.string ?? "t3notch://pair?server=\(first.origin)&code=\(first.credential)"
@@ -123,7 +132,7 @@ enum PhonePairing {
 
     /// Issues one-time pairing codes for all `targets` in parallel and packs them into one bundle.
     @MainActor
-    static func issueAll(targets: [Target], store: Store, openRouterKey: String?) async throws -> IssuedBundle {
+    static func issueAll(targets: [Target], store: Store, openRouterKey: String?, routeRules: String? = nil) async throws -> IssuedBundle {
         guard !targets.isEmpty else {
             throw PairingError(message: "No reachable T3 Code machines found.")
         }
@@ -153,8 +162,21 @@ enum PhonePairing {
         }
         let trimmedKey = openRouterKey?.trimmingCharacters(in: .whitespacesAndNewlines)
         let keyToInclude = (trimmedKey?.isEmpty == false) ? trimmedKey : nil
-        let url = pairingURL(codes: codes, openRouterKey: keyToInclude)
-        return IssuedBundle(codes: codes, skipped: skipped, includesRoutingKey: keyToInclude != nil, payloadURL: url)
+        let trimmedRules = routeRules?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let rulesCandidate = (trimmedRules?.isEmpty == false) ? trimmedRules : nil
+        var url = pairingURL(codes: codes, openRouterKey: keyToInclude, routeRules: rulesCandidate)
+        var includesRules = rulesCandidate != nil
+        if includesRules && (url.utf8.count > 2400 || qrImage(for: url) == nil) {
+            url = pairingURL(codes: codes, openRouterKey: keyToInclude, routeRules: nil)
+            includesRules = false
+        }
+        return IssuedBundle(
+            codes: codes,
+            skipped: skipped,
+            includesRoutingKey: keyToInclude != nil,
+            includesRoutingRules: includesRules,
+            payloadURL: url
+        )
     }
 
     /// Issues a one-time pairing code for `target`.
