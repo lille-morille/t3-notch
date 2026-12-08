@@ -1677,7 +1677,12 @@ final class PanelController {
 
     // MARK: - Clipping
 
-    private var clipper: ClipController? { didSet { ui.selecting = clipper != nil } }
+    private var clipper: ClipController? {
+        didSet {
+            ui.selecting = clipper != nil
+            store.holdsT3Opens = clipper != nil
+        }
+    }
 
     /// The scripted demo's clip mode (⌘P in the island now starts select mode): hide the
     /// island at once (so it is not in the frozen frame), clip, then come back. Without
@@ -1799,6 +1804,7 @@ final class PanelController {
     private let wrongControl = WrongRouteControl()
     var wrongControlForCheck: WrongRouteControl { wrongControl }
     var pickerOpenForCheck: Bool { ui.pickerOpen }
+    var clipperForCheck: ClipController? { clipper }
     var notchRectForCheck: NSRect { geometry.notchRect }
     /// ⏎ was pressed and routing decides where the selection lands; the landing waits for it.
     private var landingRoute: Task<Void, Never>?

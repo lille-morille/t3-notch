@@ -129,6 +129,10 @@ dev copy (`pkill -f "/T3 Notch Dev.app/Contents/MacOS/"`) and start the release
   without a key. `--render-card <dir>` draws every state to PNG files (`card-all.png` holds them all) and
   quits; it needs no screen. `--select --select-dry --select-route routed|suggested
   [--select-route-delay s]` runs select mode on fake chats with a forced answer after the click.
+  `--select-route-tab` added to `--select --select-dry --select-route suggested` opens the card with no
+  click, writes a note, takes the suggestion with ⇥ and ⏎ through the event queue, and exits 0 on a pass.
+  It works on a locked screen. A chat chosen in select mode is reported to T3 only when the mode ends
+  (`Store.holdsT3Opens`): T3 comes to the front when it shows a chat, and the card would lose the keyboard.
   `--sent-notice [routed]` shows the closed notch's notice of a sent selection on fake chats. It starts
   the app: on fry use `--render-card`, which draws the notices too (`sent-routed-wrong-key` has the
   wrong-route control, `sent-routed-wrong-hover` with the pointer on it). The panel lets the pointer
