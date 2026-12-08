@@ -20,17 +20,22 @@ import SwiftUI
 ///   eight frames for "notice appears" and "closed -> open", and `cycle.mov`. Frames with the
 ///   island come about 10 times a second, because drawing it takes that long; their times are real.
 /// - slowed: the open and the close again with every island motion stretched six times in time
-///   (`Motion.pace`), so the film gets a real frame for each 1/60 s or so of the motion. It writes
-///   12-frame strips with the real times, the frames where the body crosses the ears, `slow.mov`
-///   and `motion-slow.csv`.
+///   (`Motion.pace`), so the film gets a real frame for each 1/60 s or so of the motion, from an
+///   ear with the dot only, with the count, and with a finished chat's title. It writes 12-frame
+///   strips with the real times, the first frame of each open and the frame with the largest
+///   inset, `slow.mov` and `motion-slow.csv`.
 ///
 /// Between the passes it clicks and hovers each of the ear's hit windows, through the window and
 /// its tracking area as the window server would, in each state of the ear, and checks that the
 /// island opens.
 ///
-/// For each island motion it also judges the shape: the body's width and height must stay within
-/// `maxProgressGap` of each other as shares of their travel, and once the body is wider than the
-/// ears the band must not stand out of it by more than `maxOutlineStep` (one outline, no step).
+/// For each island motion it also judges the shape. The body's width and height must stay within
+/// `maxProgressGap` of each other as shares of their travel. The body grows out of the whole
+/// closed bar (the notch and its ears): on every frame each of its edges must be at least as far
+/// out as the bar's edge, or the open island's where that is nearer (geometry, `maxInset`), each
+/// body row clear of the bottom corners must be as wide as the bar's row above it (pictures,
+/// `maxPixelInset`),and its edges and bottom must move one way only, but for one overshoot of
+/// the open's spring of at most `overshootShare` of the travel.
 ///
 /// It prints, for each motion, the largest step from one frame to the next, the largest step per
 /// display frame (two frames' mean, set against the time they took), late frames, jumps (a step
@@ -111,10 +116,10 @@ enum EarCheck {
             }
             return (notch.minX - shape.minX, shape.maxX - notch.maxX, top - shape.minY)
         }
-        // The island's body and band from the shape it drew, while its window shows.
+        // The island's body and bar from the shape it drew, while its window shows.
         film.bodyProbe = {
-            guard panel.panel.isVisible, panel.panel.alphaValue > 0, let body = ShapeProbe.islandBody else { return nil }
-            return (body, ShapeProbe.islandBandHalf ?? body.width / 2)
+            guard panel.panel.isVisible, panel.panel.alphaValue > 0 else { return nil }
+            return ShapeProbe.islandGeometry
         }
         ShapeProbe.on = true
         var failures: [String] = []
@@ -189,10 +194,12 @@ enum EarCheck {
             Motion(name: "close (2)", island: true, ways: (.shrinks, .shrinks, .shrinks)) { panel.hide(cause: "check") },
             Motion(name: "open with notice", island: true, bouncy: true, ways: (.grows, .grows, .grows)) { panel.expand(cause: "check") },
             Motion(name: "close (3)", island: true, ways: (.shrinks, .shrinks, .shrinks)) { panel.hide(cause: "check") },
+            Motion(name: "open with count", island: true, bouncy: true, ways: (.grows, .grows, .grows)) { panel.expand(cause: "check") },
+            Motion(name: "close (4)", island: true, ways: (.shrinks, .shrinks, .shrinks)) { panel.hide(cause: "check") },
             Motion(name: "dot off", ways: (.any, .any, .any)) { panel.ui.dotHiddenByUser = true },
         ]
         var failures: [String] = []
-        var csv = "motion,frame,ms,left,right,down,gaps,bodyWidth,bodyBottom,bandHalf,step\n"
+        var csv = csvHeader
         for motion in motions {
             // The states a still is taken of, before the motion that leaves them.
             let still: String? = switch motion.name {
@@ -209,17 +216,20 @@ enum EarCheck {
                 dot.showNoticeForCheck(short)
                 try? await Task.sleep(for: .seconds(0.8))
             }
-            let strip = !filming ? nil : motion.name == "notice on" ? "strip-notice-appears.png" : motion.name == "open" ? "strip-closed-to-open-live.png" : nil
+            if motion.name == "open with count" {
+                dot.endNoticeForCheck()
+                setWaiting(store, true)
+                try? await Task.sleep(for: .seconds(0.8))
+            }
+let strip = !filming ? nil : motion.name == "notice on" ? "strip-notice-appears.png" : motion.name == "open" ? "strip-closed-to-open-live.png"
+                : motion.name == "peek" ? "strip-peek.png" : nil
             let frames = await film.record(pixels: filming || !motion.island, keepFrames: strip != nil, start: motion.start)
             let r = analyse(frames, ways: motion.ways, bouncy: motion.bouncy)
             print(String(format: "  %@ %3d frames %4.0f ms %3.0f fps | max step L %5.1f R %5.1f D %5.1f | per frame %5.1f | jumps %d | late %d | first %5.1f last %4.1f | gaps %d%@",
                          motion.name.padding(toLength: 17, withPad: " ", startingAt: 0), r.frames, r.ms, r.fps,
                          r.maxStep.0, r.maxStep.1, r.maxStep.2, r.smoothStep, r.jumps, r.late, r.first, r.last, r.gaps,
                          r.notes.isEmpty ? "" : " | \(r.notes)"))
-            for (i, f) in frames.enumerated() {
-                csv += String(format: "%@,%d,%.1f,%.1f,%.1f,%.1f,%d,%.1f,%.1f,%.1f,%.1f\n", motion.name, i, f.t * 1000, f.left, f.right, f.down, f.gaps,
-                              f.body?.width ?? -1, f.body?.height ?? -1, f.bandHalf, f.step ?? -1)
-            }
+            for (i, f) in frames.enumerated() { csv += csvRow(motion.name, i, f) }
             let name = "\(variant.rawValue) \(motion.name)\(filming ? " (film)" : "")"
             if motion.island { failures += judgeShape(frames, name: name, opening: motion.ways.0 == .grows) }
             // The film's frames with the island come as fast as the app can draw itself: only
@@ -327,12 +337,31 @@ enum EarCheck {
 
     /// The largest gap between the body's width and its height, each as a share of its travel.
     static let maxProgressGap: CGFloat = 0.03
-    /// The largest step in the outline, in points, once the body is wider than the closed ears.
-    static let maxOutlineStep: CGFloat = 1
+    /// How far, in points, a body edge may be inside the closed bar's edge (or the open island's,
+    /// where that is nearer), and how far an edge or the bottom may turn back against its way.
+    static let maxInset: CGFloat = 0.5
+    /// The same inset in the picture, both sides together: each edge pixel's antialiasing may
+    /// cost half a point.
+    static let maxPixelInset: CGFloat = 1
+    /// How far the open's spring may take an edge or the bottom past its end, once: this share
+    /// of its travel, and never less than `maxOvershoot` points.
+    static let overshootShare: CGFloat = 0.015
+    static let maxOvershoot: CGFloat = 3
 
-    /// Whether the island grows as one body: its width and its height at the same share of
-    /// their travel on each frame, and, once the body is wider than the closed shape's band, one
-    /// outline with no band standing out over the body. Prints the numbers.
+    /// The CSV columns of each frame.
+    static let csvHeader = "motion,frame,ms,left,right,down,gaps,bodyWidth,bodyBottom,edgeLeft,edgeRight,barLeft,barRight,chinOut,inset\n"
+
+    static func csvRow(_ motion: String, _ i: Int, _ f: Film.Frame) -> String {
+        let g = f.geo
+        return String(format: "%@,%d,%.1f,%.1f,%.1f,%.1f,%d,%.1f,%.1f,%.1f,%.1f,%.1f,%.1f,%.1f,%.1f\n", motion, i, f.t * 1000, f.left, f.right, f.down,
+                      f.gaps, f.body?.width ?? -1, f.body?.height ?? -1, g?.left ?? -1, g?.right ?? -1, g?.barLeft ?? -1, g?.barRight ?? -1,
+                      g?.chinOut ?? -1, f.inset ?? -1)
+    }
+
+    /// Whether the island grows as one body out of the whole closed bar: its width and its height
+    /// at the same share of their travel on each frame, each edge at least as far out as the bar's
+    /// (or the open island's, where that is nearer), the body's rows as wide as the bar's row in
+    /// the picture, and the edges and the bottom moving one way. Prints the numbers.
     private static func judgeShape(_ frames: [Film.Frame], name: String, opening: Bool) -> [String] {
         var failures: [String] = []
         var parts: [String] = []
@@ -346,21 +375,48 @@ enum EarCheck {
             parts.append(String(format: "width and height apart %.1f %% at %.0f ms", gap * 100, at * 1000))
             if gap > maxProgressGap { failures.append(String(format: "%@: width and height %.1f %% apart", name, gap * 100)) }
         }
-        // The closed shape's band: the first frame of an open, the last of a close. The body is
-        // wider than the ears once half its width reaches the band's far side.
-        if let closed = opening ? frames.first(where: { $0.body != nil }) : frames.last(where: { $0.body != nil }) {
-            let wide = frames.filter { f in f.body.map { $0.width / 2 >= closed.bandHalf - 0.25 } ?? false }
-            let steps = wide.compactMap(\.step)
-            let geometric = wide.map { max(0, $0.bandHalf - $0.body!.width / 2) }.max() ?? 0
-            if !steps.isEmpty || !wide.isEmpty {
-                parts.append(String(format: "outline step %@ pt over %d frames (geometry %.1f)",
-                                    steps.isEmpty ? "-" : String(format: "%.1f", steps.max()!), steps.count, geometric))
+        let geos = frames.compactMap(\.geo)
+        if !geos.isEmpty {
+            // How far each edge is inside the bar's edge, or the open island's where that is nearer.
+            let inside = geos.map { g in max(min(g.barLeft, g.openHalf) - g.left, min(g.barRight, g.openHalf) - g.right, 0) }.max()!
+            parts.append(String(format: "body inside the bar %.1f pt over %d frames", inside, geos.count))
+            if inside > maxInset { failures.append(String(format: "%@: the body is %.1f pt inside the bar", name, inside)) }
+            var ways: [String] = []
+            let keys: [(String, KeyPath<ShapeProbe.IslandGeometry, CGFloat>)] = [("left", \.left), ("right", \.right), ("bottom", \.bottom)]
+            for (side, key) in keys {
+                let values = geos.map { $0[keyPath: key] }
+                let (back, over) = turnBack(values)
+                let travel = abs(values.last! - values.first!)
+                ways.append(String(format: "%@ back %.1f over %.1f (%.1f %%)", side, back, over, travel > 0 ? over / travel * 100 : 0))
+                if back > maxInset { failures.append(String(format: "%@: the %@ turns back %.1f pt", name, side, back)) }
+                if over > max(maxOvershoot, overshootShare * travel) {
+                    failures.append(String(format: "%@: the %@ overshoots %.1f pt of %.0f", name, side, over, travel))
+                }
             }
-            let worst = max(steps.max() ?? 0, geometric)
-            if worst > maxOutlineStep { failures.append(String(format: "%@: the band stands %.1f pt out of the body", name, worst)) }
+            parts.append(ways.joined(separator: ", "))
+        }
+        let insets = frames.compactMap(\.inset)
+        if let worst = insets.max() {
+            parts.append(String(format: "pixel inset %.1f pt over %d frames", worst, insets.count))
+            if worst > maxPixelInset { failures.append(String(format: "%@: a body row is %.1f pt narrower than the bar's", name, worst)) }
         }
         if !parts.isEmpty { print("    " + parts.joined(separator: " | ")) }
         return failures
+    }
+
+    /// How far a value went back against its way (from its first value to its last) before its
+    /// furthest point, and how far it went past its end.
+    static func turnBack(_ values: [CGFloat]) -> (back: CGFloat, over: CGFloat) {
+        guard let first = values.first, let last = values.last, abs(last - first) > maxInset else { return (0, 0) }
+        let up = last > first
+        var extreme = first, back: CGFloat = 0
+        for v in values {
+            extreme = up ? max(extreme, v) : min(extreme, v)
+            back = max(back, up ? extreme - v : v - extreme)
+        }
+        let over = up ? max(0, extreme - last) : max(0, last - extreme)
+        // Coming back from the overshoot to the end is not a turn back.
+        return (max(0, back - over), over)
     }
 
     /// Clicks and hovers each of the ear's hit windows through the app's own route (the event
@@ -465,57 +521,62 @@ enum EarCheck {
 
     /// The open and the close drawn at 1/`pace` speed: every time in them scales, so each frame
     /// is a frame of the real motion, and the island, which takes long to draw, still gives a
-    /// frame for each 1/(25 * pace) s of it. Writes 12-frame strips with the real times, and `slow.mov`.
+    /// frame for each 1/(25 * pace) s of it. It runs from an ear with the dot only, with the
+    /// count, and with a finished chat's title, and writes 12-frame strips with the real times,
+    /// the first frame of each open, the frame with the largest inset, and `slow.mov`.
     private static func slow(_ variant: EarVariant, film: Film, dir: URL) async -> [String] {
         guard let store, let panel, let dot else { return ["no store"] }
         let pace = 6.0
-        panel.hide(cause: "check")
-        dot.endNoticeForCheck()
-        panel.ui.dotHiddenByUser = false
-        setWaiting(store, true)
-        try? await Task.sleep(for: .seconds(1.2))
         print("== \(variant.rawValue.uppercased()): slowed \(Int(pace)) times")
-        AppMotion.pace = pace
-        film.timeScale = pace
+        panel.hide(cause: "check")
+        panel.ui.dotHiddenByUser = false
+        try? await Task.sleep(for: .seconds(1))
         film.startMovie(dir.appendingPathComponent("slow.mov"))
         var failures: [String] = []
-        let steps: [(String, String, Bool, @MainActor () -> Void)] = [
-            ("open", "strip-closed-to-open.png", true, { panel.expand(cause: "check") }),
-            ("close", "strip-open-to-closed.png", false, { panel.hide(cause: "check") }),
+        var csv = csvHeader
+        let cases: [(String, @MainActor () -> Void)] = [
+            ("dot", { dot.endNoticeForCheck(); setWaiting(store, false) }),
+            ("count", { dot.endNoticeForCheck(); setWaiting(store, true) }),
+            ("title", { setWaiting(store, false); dot.showNoticeForCheck(short) }),
         ]
-        var csv = "motion,frame,ms,left,right,down,gaps,bodyWidth,bodyBottom,bandHalf,step\n"
-        for (name, file, opening, start) in steps {
-            let frames = await film.record(pixels: true, keepFrames: true, start: start)
-            let real = frames.map { f in var f = f; f.t /= pace; return f }
-            print(String(format: "  %@ %3d frames, %.0f ms real", name.padding(toLength: 17, withPad: " ", startingAt: 0), real.count, (real.last?.t ?? 0) * 1000))
-            failures += judgeShape(real, name: "\(variant.rawValue) slowed \(name)", opening: opening)
-            if let gaps = real.map({ $0.gaps }).max(), gaps > 0 { failures.append("\(variant.rawValue) slowed \(name): the shape comes apart") }
-            for (i, f) in real.enumerated() {
-                csv += String(format: "%@,%d,%.1f,%.1f,%.1f,%.1f,%d,%.1f,%.1f,%.1f,%.1f\n", name, i, f.t * 1000, f.left, f.right, f.down, f.gaps,
-                              f.body?.width ?? -1, f.body?.height ?? -1, f.bandHalf, f.step ?? -1)
+        for (ear, setUp) in cases {
+            setUp()
+            try? await Task.sleep(for: .seconds(1.2))
+            AppMotion.pace = pace
+            film.timeScale = pace
+            let steps: [(Bool, @MainActor () -> Void)] = [(true, { panel.expand(cause: "check") }), (false, { panel.hide(cause: "check") })]
+            for (opening, start) in steps {
+                let name = "\(ear) \(opening ? "open" : "close")"
+                let frames = await film.record(pixels: true, keepFrames: true, start: start)
+                let real = frames.map { f in var f = f; f.t /= pace; return f }
+                print(String(format: "  %@ %3d frames, %.0f ms real", name.padding(toLength: 17, withPad: " ", startingAt: 0), real.count,
+                             (real.last?.t ?? 0) * 1000))
+                failures += judgeShape(real, name: "\(variant.rawValue) slowed \(name)", opening: opening)
+                if let gaps = real.map({ $0.gaps }).max(), gaps > 0 { failures.append("\(variant.rawValue) slowed \(name): the shape comes apart") }
+                for (i, f) in real.enumerated() { csv += csvRow(name, i, f) }
+                // The frames that prove the start: the first with the island's body (the last, on
+                // a close), and the one with the largest inset.
+                let file = "\(ear)-\(opening ? "open" : "close")"
+                let drawn = real.filter { $0.geo != nil }
+                if let first = opening ? drawn.dropFirst().first : drawn.dropLast().last, let g = first.geo {
+                    film.saveFrame(first, to: dir.appendingPathComponent("outline-\(file)-start.png"))
+                    print(String(format: "    %@ at %.0f ms: body %.1f | %.1f pt, bar %.1f | %.1f pt, %.1f pt down", opening ? "first frame" : "last frame",
+                                 first.t * 1000, g.left, g.right, g.barLeft, g.barRight, g.bottom))
+                }
+                if let worst = real.filter({ $0.inset != nil }).max(by: { $0.inset! < $1.inset! }) {
+                    film.saveFrame(worst, to: dir.appendingPathComponent("outline-\(file)-worst.png"))
+                }
+                film.saveStrip(real, to: dir.appendingPathComponent("strip-\(ear)-\(opening ? "closed-to-open" : "open-to-closed").png"),
+                               title: "\(variant.rawValue.uppercased()) with the \(ear): \(opening ? "closed -> open" : "open -> closed"), drawn at 1/\(Int(pace)) speed, real times",
+                               count: 12)
+                try? await Task.sleep(for: .seconds(0.3))
             }
-            // The frames that prove one outline: where the body first reaches the ears' width
-            // (last, on a close), and the frame with the largest step after that.
-            let closed = opening ? real.first(where: { $0.body != nil }) : real.last(where: { $0.body != nil })
-            let wide = real.filter { f in closed.map { c in (f.body?.width ?? 0) / 2 >= c.bandHalf - 0.25 } ?? false }
-            if let cross = opening ? wide.first : wide.last {
-                film.saveFrame(cross, to: dir.appendingPathComponent("outline-\(name)-cross.png"))
-                print(String(format: "  %@ crosses the ears at %.0f ms: body %.1f pt, band reach %.1f pt, step %@ pt", name, cross.t * 1000,
-                             cross.body!.width, cross.bandHalf, cross.step.map { String(format: "%.1f", $0) } ?? "-"))
-            }
-            if let worst = wide.filter({ $0.step != nil }).max(by: { $0.step! < $1.step! }) {
-                film.saveFrame(worst, to: dir.appendingPathComponent("outline-\(name)-worst.png"))
-                print(String(format: "  %@ largest step %.1f pt at %.0f ms (body %.1f pt)", name, worst.step!, worst.t * 1000, worst.body!.width))
-            }
-            film.saveStrip(real, to: dir.appendingPathComponent(file),
-                           title: "\(variant.rawValue.uppercased()): \(opening ? "closed -> open" : "open -> closed"), drawn at 1/\(Int(pace)) speed, real times",
-                           count: 12)
-            try? await Task.sleep(for: .seconds(0.3))
+            AppMotion.pace = 1
+            film.timeScale = 1
         }
         await film.stopMovie()
-        AppMotion.pace = 1
-        film.timeScale = 1
         try? csv.write(to: dir.appendingPathComponent("motion-slow.csv"), atomically: true, encoding: .utf8)
+        dot.endNoticeForCheck()
         setWaiting(store, false)
         return failures
     }
@@ -554,10 +615,19 @@ enum ShapeProbe {
     nonisolated(unsafe) static var ear: CGRect?
     /// The island's black: x from the middle of its window, y down from its top.
     nonisolated(unsafe) static var island: CGRect?
-    /// The island's body: its width and how far down from the top it reaches.
-    nonisolated(unsafe) static var islandBody: CGSize?
-    /// How far the island's band reaches from the notch's middle, on its wider side.
-    nonisolated(unsafe) static var islandBandHalf: CGFloat?
+    /// The island's body and the closed bar it grows from, as it drew them last.
+    nonisolated(unsafe) static var islandGeometry: IslandGeometry?
+
+    /// Reaches are from the notch's middle, depths down from the top of the screen.
+    struct IslandGeometry {
+        var left: CGFloat, right: CGFloat, bottom: CGFloat, radius: CGFloat
+        /// The closed bar's edges, and the open island's.
+        var barLeft: CGFloat, barRight: CGFloat, openHalf: CGFloat
+        /// How far the part under the notch shows below the body.
+        var chinOut: CGFloat
+        var width: CGFloat { left + right }
+    }
+
 
     /// Which window a `NotchShape` is drawn in.
     enum Target { case ear, island }
@@ -573,13 +643,15 @@ final class Film: NSObject {
         /// Gaps of menu bar between black parts on the shape's top row (pictures only).
         var gaps = 0
         var image: CGImage?
-        /// The body under the band: its widest row and its bottom, in points.
+        /// The body's width and its bottom, in points: from the picture when there is one, else
+        /// from the geometry.
         var body: CGSize?
-        /// How far the band reaches from the notch's middle on its wider side, below the shoulders.
-        var bandHalf: CGFloat = 0
-        /// How far, in points, the band stands out past the body's sides, or the body past the
-        /// band's (pictures only, rows clear of the bottom corners).
-        var step: CGFloat?
+        /// The island's geometry as it drew this frame.
+        var geo: ShapeProbe.IslandGeometry?
+        /// How much narrower than the bar's row the body's rows clear of its bottom corners are,
+        /// both sides together, in points (pictures only), and how many rows that is.
+        var inset: CGFloat?
+        var insetRows = 0
     }
 
     private let windows: () -> [NSWindow]
@@ -591,8 +663,8 @@ final class Film: NSObject {
     private var link: CADisplayLink?
     /// The shape's reach (left, right, down) from the views' geometry, for the measure pass.
     var probe: (() -> (CGFloat, CGFloat, CGFloat))?
-    /// The island's body and band width from the views' geometry, for the measure pass.
-    var bodyProbe: (() -> (CGSize, CGFloat)?)?
+    /// The island's geometry as the views drew it.
+    var bodyProbe: (() -> ShapeProbe.IslandGeometry?)?
     /// How many times slower the motion runs: the settle times scale with it.
     var timeScale = 1.0
     private var pixels = true
@@ -663,7 +735,7 @@ final class Film: NSObject {
             let m = probe()
             if let last = frames.last, abs(last.left - m.0) + abs(last.right - m.1) + abs(last.down - m.2) > 0.01 { lastChange = now }
             var f = Frame(t: now - start, left: m.0, right: m.1, down: m.2)
-            if let (body, half) = bodyProbe?() { f.body = body; f.bandHalf = half }
+            if let geo = bodyProbe?() { f.geo = geo; f.body = CGSize(width: geo.width, height: geo.bottom) }
             frames.append(f)
             return
         }
@@ -671,7 +743,9 @@ final class Film: NSObject {
         let m = measure(image)
         if let last = frames.last, abs(last.left - m.0) + abs(last.right - m.1) + abs(last.down - m.2) > 0.01 { lastChange = now }
         var f = Frame(t: now - start, left: m.0, right: m.1, down: m.2, gaps: gaps(image), image: keep ? image : nil)
-        (f.body, f.bandHalf, f.step) = outline(image)
+        // Drawing the picture drew the shapes, so the geometry is this picture's.
+        f.geo = bodyProbe?()
+        (f.body, f.inset, f.insetRows) = outline(image, geo: f.geo)
         frames.append(f)
         if writer != nil { append(image, at: now) }
     }
@@ -795,46 +869,54 @@ final class Film: NSObject {
         return ((nl - CGFloat(minX)) / scale, (CGFloat(maxX + 1) - nr) / scale, CGFloat(bottom) / scale)
     }
 
-    /// The outline row by row: the band's reach from the notch's middle just below the
-    /// shoulders, the body's widest row and its bottom, and the step between the band's sides
-    /// and the body's on the body rows clear of the bottom corners.
-    private func outline(_ image: CGImage) -> (CGSize?, CGFloat, CGFloat?) {
-        guard let data = image.dataProvider?.data, let p = CFDataGetBytePtr(data) else { return (nil, 0, nil) }
+    /// The outline row by row, against the bar's row just below the shoulders and above the
+    /// island's header text. Returns the body's
+    /// width and bottom: the widest row under the bar and the lowest black, the bar's row while
+    /// the body is shallow or the island not drawn, and nothing while the part under the notch
+    /// shows below the body and hides its bottom. Then how much narrower than the bar's row the
+    /// body's rows clear of its bottom corners are, both sides together, and over how many rows.
+    private func outline(_ image: CGImage, geo: ShapeProbe.IslandGeometry?) -> (CGSize?, CGFloat?, Int) {
+        guard let data = image.dataProvider?.data, let p = CFDataGetBytePtr(data) else { return (nil, nil, 0) }
         let w = image.width, h = image.height, row = image.bytesPerRow
         func black(_ x: Int, _ y: Int) -> Bool { let o = y * row + x * 4; return p[o] < 10 && p[o + 1] < 10 && p[o + 2] < 10 }
         func span(_ y: Int) -> (Int, Int)? {
             guard let l = (0..<w).first(where: { black($0, y) }), let r = (0..<w).last(where: { black($0, y) }) else { return nil }
             return (l, r + 1)
         }
-        let bandRow = Int((EarSpec.shoulder + 2) * scale)
-        guard let band = span(bandRow) else { return (nil, 0, nil) }
+        let barRow = Int((EarSpec.shoulder + 1) * scale)
+        guard let bar = span(barRow) else { return (nil, nil, 0) }
+        let barWidth = CGFloat(bar.1 - bar.0) / scale
         let bandH = Int(notch.height * scale)
         var bottom = bandH
         for y in stride(from: h - 1, through: bandH, by: -1) where span(y) != nil { bottom = y + 1; break }
-        let first = bandH + Int(2 * scale)
+        // Closed, the body is the bar.
+        guard let geo else { return (CGSize(width: barWidth, height: notch.height), nil, 0) }
+        // Rows under the band (the header's text in the band may sit at the body's edge as it
+        // grows) and clear of the body's bottom corners: a continuous corner reaches about 1.6
+        // times its radius up the side. The rows of the part under the notch are below the body.
+        let bodyBottom = min(bottom, Int(geo.bottom * scale))
+        let clear = bodyBottom - Int(ceil(1.6 * geo.radius * scale))
+        var insets: [CGFloat] = []
         var widest = 0
-        var steps: [CGFloat] = []
-        if first < bottom {
-            let clear = bottom - Int(30 * scale)
-            for y in first..<bottom {
+        if barRow + 1 < bodyBottom {
+            for y in (barRow + 1)..<bodyBottom {
                 guard let (l, r) = span(y) else { continue }
+                guard y >= bandH + Int(2 * scale) else { continue }
                 widest = max(widest, r - l)
-                if y < clear { steps.append(CGFloat(max(abs(l - band.0), abs(band.1 - r))) / scale) }
+                if y < clear { insets.append(CGFloat(max(0, l - bar.0) + max(0, bar.1 - r)) / scale) }
             }
         }
-        // A band that stands out shows on every body row; the island's content (a field's
-        // border, text the shape still clips) breaks the black at the edge on a few rows only.
-        // So the step is the 90th percentile of the rows, not their largest.
-        let step = steps.isEmpty ? nil : steps.sorted()[Int(Double(steps.count - 1) * 0.9)]
-        let mid = (notch.midX - region.minX) * scale
-        let bandHalf = max(mid - CGFloat(band.0), CGFloat(band.1) - mid) / scale
-        // A body less than 8 pt below the band is all bottom corner: its rows say nothing of
-        // its width. With no part below the notch at all, the body is the notch.
-        if bottom - bandH < Int(8 * scale) {
-            return (bottom - bandH <= Int(1 * scale) ? CGSize(width: notch.width, height: CGFloat(bottom) / scale) : nil, bandHalf, nil)
+        // A bar that stands out shows on every body row; the island's content (a field's border,
+        // text the shape still clips) breaks the black at the edge on a few rows only. So the
+        // inset is the 90th percentile of the rows, not their largest.
+        let inset = insets.isEmpty ? nil : insets.sorted()[Int(Double(insets.count - 1) * 0.9)]
+        if geo.chinOut > 0.5 { return (nil, inset, insets.count) }
+        // A body less than 8 pt below the band is all bottom corner: its rows say nothing of its
+        // width, which is still the bar's.
+        if bottom - bandH < Int(8 * scale) || widest == 0 {
+            return (CGSize(width: barWidth, height: CGFloat(bottom) / scale), inset, insets.count)
         }
-        let bodyW = widest > 0 ? CGFloat(widest) / scale : notch.width
-        return (CGSize(width: bodyW, height: CGFloat(bottom) / scale), bandHalf, step)
+        return (CGSize(width: CGFloat(widest) / scale, height: CGFloat(bottom) / scale), inset, insets.count)
     }
 
     /// Runs of menu bar (2 pt or more) between the first and the last black on the menu bar's

@@ -340,7 +340,7 @@ struct OverlayView: View {
             .opacity(shown ? 1 : 0)
             .blur(radius: shown ? 0 : (calm ? 4 : 8))
             .scaleEffect(shown ? 1 : (calm ? 0.98 : 0.95), anchor: .top)
-            .animation(shown ? (calm ? Motion.hover : Motion.contentIn) : Motion.contentOut, value: shown)
+.animation(shown ? (calm ? Motion.hoverContentIn : Motion.contentIn) : Motion.contentOut, value: shown)
             // While the window is on screen, the frame keeps the open island's size, open or
             // closed: the shape grows and shrinks inside it by its progress, and the content
             // never changes size or place while it does.

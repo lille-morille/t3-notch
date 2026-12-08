@@ -86,6 +86,9 @@ enum Motion {
     /// when it starts and there when it ends), out at once on the close.
     static var contentIn: Animation { .easeOut(duration: 0.22 * pace).delay(0.08 * pace) }
     static var contentOut: Animation { .easeIn(duration: 0.12 * pace) }
+    /// The small peek's content: in over the last part of its growth, so no text shows at the
+    /// edge of a body that is still about the bar's size.
+    static var hoverContentIn: Animation { .easeOut(duration: 0.14 * pace).delay(0.12 * pace) }
     /// The ear's content on the island: out as the island opens, back as it closes into the ear.
     static var faceOut: Animation { .easeOut(duration: 0.1 * pace) }
     static var faceIn: Animation { .easeOut(duration: 0.16 * pace).delay(0.12 * pace) }
