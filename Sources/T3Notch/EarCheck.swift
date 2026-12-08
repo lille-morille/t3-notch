@@ -367,6 +367,15 @@ let strip = !filming ? nil : motion.name == "notice on" ? "strip-notice-appears.
     private static func judgeShape(_ frames: [Film.Frame], name: String, opening: Bool) -> [String] {
         var failures: [String] = []
         var parts: [String] = []
+        // The app's first open can draw one frame before the island knows it is on the dot's
+        // screen: the bare notch, under the ear's window, which still shows the ear. It is not
+        // the island's start: leave out the frames whose bar is narrower than the next one's.
+        var frames = frames
+        while let i = frames.firstIndex(where: { $0.geo != nil }), let j = frames[(i + 1)...].firstIndex(where: { $0.geo != nil }),
+              let a = frames[i].geo, let b = frames[j].geo, a.barLeft + a.barRight < b.barLeft + b.barRight - 0.5 {
+            frames.remove(at: i)
+            parts.append("left out a frame drawn before the island read the ear")
+        }
         let sized = frames.filter { $0.body != nil }
         if let a = sized.first?.body, let b = sized.last?.body, abs(b.width - a.width) > 20, abs(b.height - a.height) > 20 {
             var gap: CGFloat = 0, at = 0.0
