@@ -9,12 +9,46 @@ import SwiftUI
 /// A chat on a linked environment also names that machine on line 1, as T3's sidebar does.
 /// A row for a new chat in a project (`Store.newChatRow`) has the project on line 1 with a
 /// plus in place of the time, and "New chat" on line 2.
+///
+/// In the new-chat picker (⌘N) that row is a project, as in T3's "New thread in..." list
+/// (`CommandPaletteProjectItems.tsx`): the project on line 1, and on line 2 "Current" for the
+/// project of the chat in view, the linked machine and the folder.
 struct ThreadRow: View {
     let thread: JSON
     let project: JSON?
     let now: Date
 
     var body: some View {
+        if thread["projectRow"].bool == true { projectBody } else { chatBody }
+    }
+
+    private var projectBody: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 6) {
+                projectIcon
+                Text(project?["title"].string ?? "No project")
+                    .font(.system(size: 13, weight: .medium)).lineLimit(1)
+                Spacer(minLength: 6)
+            }
+            .frame(height: 18)
+            HStack(spacing: 4) {
+                if thread["current"].bool == true {
+                    Text("Current").fixedSize()
+                    Text("·")
+                }
+                if let machine = linkedMachine {
+                    Label(machine, systemImage: "server.rack").labelStyle(.titleAndIcon).lineLimit(1).fixedSize()
+                    Text("·")
+                }
+                Text(thread["title"].string ?? "").lineLimit(1).truncationMode(.middle)
+                Spacer(minLength: 6)
+            }
+            .font(.system(size: 12)).foregroundStyle(.secondary)
+        }
+        .padding(.horizontal, 10).padding(.vertical, 7)
+    }
+
+    private var chatBody: some View {
         VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 6) {
                 projectIcon

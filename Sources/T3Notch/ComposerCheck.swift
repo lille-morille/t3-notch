@@ -20,12 +20,16 @@ import AppKit
 /// `commands` types `/` (T3's own commands first), then runs `/clear`, a written `/side` and
 /// an empty `/side`, and prints the commands the island would send. `model` opens `/model`,
 /// steps into its list, backs out with Esc, and takes the second model.
+/// `projects` presses ⌘K, then ⌘N (the new-chat picker, with a project on a linked machine),
+/// Esc twice, ⌘N alone, ⌃N and ⌃P, ⌫, ⌘N, then types "sto" and ⏎, and prints the list after
+/// each. With `--composer-shot <folder>` it saves 1-palette, 2-picker, 3-filtered and 4-new-chat
+/// there.
 ///
 /// `T3Notch --composer-payload` prints, and quits: the message command for a draft with one
 /// reference of each kind, and the formats for some hard cases (to compare with T3's code).
 @MainActor
 final class ComposerCheck {
-    enum Kind: String { case at, skill, slash, mention, newchat, hash, commands, model }
+    enum Kind: String { case at, skill, slash, mention, newchat, hash, commands, model, projects }
 
     nonisolated(unsafe) static var kind: Kind?
     static let pick = CommandLine.arguments.contains("--composer-pick")
@@ -143,6 +147,12 @@ final class ComposerCheck {
         panel.composerCandidates.demoPullRequests = ["p-check": Self.pullRequests]
         Store.onDemoCommand = { Self.log("would dispatch: " + String(decoding: $0.encoded(), as: UTF8.self)) }
         if kind == .newchat { store.focusedThreadId = Store.newChatKey(project: Store.key("demo", "p-check")) }
+        if kind == .projects {
+            store.demoApply(["kind": "snapshot", "snapshot": [
+                "snapshotSequence": .number(1), "threads": [],
+                "projects": [["id": "p-home", "title": "home", "workspaceRoot": "/home/dev/home"]],
+            ]], environmentId: "vps", label: "vps")
+        }
         store.onDemoSend = { text, steer, clips in Self.log("sent (demo, nothing left the app): \(text) steer=\(steer) clips=\(clips)") }
         DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
             self?.panel.expand()
@@ -158,6 +168,7 @@ final class ComposerCheck {
         guard let content = panel.panel.contentView, let field = find(content) else { Self.log("no message field"); return }
         if panel.panel.firstResponder !== field { panel.panel.makeFirstResponder(field) }
         guard panel.panel.firstResponder === field else { Self.log("the message field takes no focus"); return }
+        if kind == .projects { projectSteps(); return }
         let text = switch kind {
         case .at: "Look at @sto"
         case .skill: "Use $"
@@ -167,6 +178,7 @@ final class ComposerCheck {
         case .hash: "See #"
         case .commands: "/"
         case .model: "/mo"
+        case .projects: ""
         }
         field.insertText(text, replacementRange: field.selectedRange())
         Self.log("typed \(text)")
@@ -247,6 +259,61 @@ final class ComposerCheck {
                 Self.log("after \(steps[i].0): list open \(menu.isOpen), row \(menu.picker.index) of \(menu.items.count)"
                          + (menu.items.indices.contains(menu.picker.index) ? " (\(menu.items[menu.picker.index].label))" : "")
                          + ", island \(self.panel.ui.mode), draft \(self.panel.ui.draft)")
+                run(i + 1)
+            }
+        }
+        run(0)
+    }
+
+    /// `projects`: the new-chat picker through its real keys.
+    private func projectSteps() {
+        let ui = panel.ui
+        let folder = Self.shot
+        // A copy started from a shell may not get a key window, and then the key monitor hears
+        // nothing: each key goes to the island's key handler, then to the focused field, as
+        // the monitor and AppKit would pass it.
+        func post(_ code: UInt16, _ characters: String, _ flags: NSEvent.ModifierFlags = []) {
+            guard !panel.panel.isKeyWindow else { self.post(code, characters, flags); return }
+            guard let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags,
+                                               timestamp: ProcessInfo.processInfo.systemUptime,
+                                               windowNumber: panel.panel.windowNumber, context: nil, characters: characters,
+                                               charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code) else { return }
+            if !panel.keyForCheck(event) { panel.panel.firstResponder?.keyDown(with: event) }
+        }
+        Self.log("island window key: \(panel.panel.isKeyWindow)")
+        func type(_ text: String) -> () -> Void {
+            { for c in text { post([Character("s"): 1, "t": 17, "o": 31][c] ?? 0, String(c)) } }
+        }
+        let steps: [(String, () -> Void, String?)] = [
+            ("⌘K", { post(40, "k", .command) }, "1-palette"),
+            ("⌘N", { post(45, "n", .command) }, "2-picker"),
+            ("Esc", { post(53, "\u{1B}") }, nil),
+            ("Esc", { post(53, "\u{1B}") }, nil),
+            ("⌘N alone", { post(45, "n", .command) }, nil),
+            ("⌃N", { post(45, "n", .control) }, nil),
+            ("⌃P", { post(35, "p", .control) }, nil),
+            ("⌫", { post(51, "\u{7F}") }, nil),
+            ("⌘N", { post(45, "n", .command) }, nil),
+            ("type sto", type("sto"), "3-filtered"),
+            ("⏎", { post(36, "\r") }, "4-new-chat"),
+        ]
+        func run(_ i: Int) {
+            guard i < steps.count else { return }
+            steps[i].1()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+                let rows = self.store.pickerRows(ui.picker)
+                Self.log("after \(steps[i].0): list \(ui.pickerOpen ? (ui.picker.projects ? "projects" : "chats") : "closed")"
+                         + (ui.pickerOpen ? ", search \"\(ui.picker.query)\", row \(ui.picker.index) of \(rows.count)" : "")
+                         + ", destination \(self.store.destination ?? "-") (\(self.store.destinationTitle ?? "-"))"
+                         + ", message field focused \(self.panel.panel.firstResponder is DraftTextView)")
+                if ui.pickerOpen {
+                    for (n, r) in rows.prefix(8).enumerated() {
+                        let project = self.store.projects[Store.projectKey(for: r)]?["title"].string ?? "-"
+                        Self.log("  \(n == ui.picker.index ? ">" : " ") \(project) | \(r["title"].string ?? "")"
+                                 + (r["environmentLabel"].string.map { " | on \($0)" } ?? "") + (r["current"].bool == true ? " | current" : ""))
+                    }
+                }
+                if let folder, let name = steps[i].2 { self.save(to: folder + "/" + name + ".png") }
                 run(i + 1)
             }
         }

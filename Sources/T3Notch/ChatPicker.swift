@@ -16,6 +16,11 @@ final class PickerState {
     /// The pointer's place in the list's own area, and how far the list is scrolled.
     @ObservationIgnored var pointer: CGPoint?
     @ObservationIgnored var scrollY: CGFloat = 0
+    /// The list shows the projects to start a new chat in (⌘N, as T3's "New thread in..."),
+    /// not the chats.
+    var projects = false
+    /// The projects came from the chat list, so Esc goes back there; else Esc closes the list.
+    @ObservationIgnored var projectsFromList = false
 
     /// Highlights the row under the pointer, so ⏎ opens the chat you point at.
     func pickUnderPointer() {
@@ -36,7 +41,17 @@ final class PickerState {
     /// The list opens (or closes) on this row, with no search.
     func reset(to row: Int) {
         byPointer = false
+        projects = false
         index = row
+        query = ""
+    }
+
+    /// The projects, on the first row: the default project (`Store.newChatPickerRows`).
+    func showProjects(fromList: Bool) {
+        byPointer = false
+        projects = true
+        projectsFromList = fromList
+        index = 0
         query = ""
     }
 }
@@ -53,11 +68,19 @@ struct ChatPicker: View {
     var onMove: ((Int) -> Void)? = nil
 
     var body: some View {
-        let rows = store.pickerRows(query: ui.query)
+        let rows = store.pickerRows(ui)
         VStack(alignment: .leading, spacing: 10) { // room between the search field and the list
-            TextField("", text: $ui.query)
+            TextField("", text: $ui.query, prompt: ui.projects ? Text("New chat in…") : nil)
                 .textFieldStyle(.plain).font(.system(size: 14))
                 .padding(.horizontal, 14).padding(.vertical, 10)
+                // T3's mark of its "New thread in..." level. An overlay, so the text never moves.
+                .overlay(alignment: .trailing) {
+                    if ui.projects {
+                        Image(systemName: "square.and.pencil").font(.system(size: 12))
+                            .foregroundStyle(.secondary).padding(.trailing, 14)
+                            .transition(.blurReplace)
+                    }
+                }
                 .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 16))
                 .glassEffectID("field", in: glass)
                 .onSubmit { onPick(ui.index) }
@@ -95,7 +118,15 @@ struct ChatPicker: View {
             }
         }
         .animation(Motion.content, value: ui.query)
+        .animation(Motion.content, value: ui.projects)
         .onChange(of: rows.count, initial: true) { _, n in ui.count = n }
+    }
+}
+
+extension Store {
+    /// The rows the island's list shows: the chats for its search, or the projects for a new chat.
+    func pickerRows(_ ui: PickerState) -> [JSON] {
+        ui.projects ? newChatPickerRows(query: ui.query) : pickerRows(query: ui.query)
     }
 }
 

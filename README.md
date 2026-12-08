@@ -26,6 +26,7 @@ The keys being pressed show in the bottom-right corner. [Watch the full-quality 
   project, status, time, branch and provider. With no chat picked, the island opens on this list. Type a
   project's name and the list also offers a new chat in that project, marked with a plus, after the chats: a
   message sent there starts the chat in T3 with it as the first message, and the island goes to that chat.
+  ⌘N (alone or in the list) shows only the projects, on every machine, as T3's ⌘N does.
 - **Comment on anything.** Hold ⌃⌥ in any app and the element under the pointer lights up (scroll to grow or
   shrink it, or drag a rectangle). Click it, type a comment, and ⏎ puts the picture of it with your comment in
   the island, ready to send to the chat; ⌘⏎ sends it to the chat at once. The island does not have to be open.
@@ -172,6 +173,7 @@ Releases are built by CI; see [RELEASING.md](RELEASING.md).
 | ⌘W | Close the island |
 | Page Up / Page Down | Scroll the reply |
 | ⌘K | Pick the chat (rebind in settings) |
+| ⌘N | A new chat: pick its project, as in T3. The project of the chat in view is first, so ⏎ alone starts there. Also from the chat list; ⎋ or ⌫ goes back to it |
 | ⌘⏎ in the chat list | Move the whole draft (text and selections) to the highlighted chat, after what waits there. A right-click on a row does the same |
 | ⌘Z after a move | Send the draft (or a routed selection) back to the chat it came from. Also the arrow beside the chat's name |
 | ⌘P | Select mode, as a tap of ⌃⌥ starts it |
