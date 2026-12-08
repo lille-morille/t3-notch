@@ -373,7 +373,14 @@ projects load, so ⌘N never fails without a word. In peek the island takes no k
 front. Each named shortcut that reaches the island (⎋, ⌘ with a key, ⌃J/K/N/P) writes one line in the `keys`
 log category (`KeyLog`): handled, passed on, or refused, and why (the window is not key, the tour, the card or
 the composer's list has the keys, an input method is composing). Typed text is never logged. Read it with
-`log show --last 10m --predicate 'category == "keys"'`. `T3Notch --composer-live projects` prints, read-only,
+`/usr/bin/log show --last 10m --predicate 'category == "keys"'`. While the island is open
+(not peeking) a key tap (`IslandKeyTap`, on select mode's `EventTap`) hands the island's own shortcuts
+(`KeyLog.islandOwns`) to `handleKey` before any app sees them, and keeps the ones it uses from the app
+in front: a non-activating panel does not make the app active, and the active app can own a ⌘ key in its
+menu (⌘N for a new window). Typing and other keys pass untouched; the tap is off while the island is closed
+(`--idle-check` fails otherwise). A pinned island you left for another app takes no keys. The `island` log
+says who has the keyboard at each open, 0.3 s later and at each change of the panel's key state, and a close
+names the app that took over. `T3Notch --composer-live projects` prints, read-only,
 what ⌘N lists on the real servers per machine from the first moment after the start, and the ranking. Nothing is made in T3 before the send:
 `Store.send` to a new-chat key calls `launchChat`, which stores the pictures with a new thread id (as T3's
 composer does), builds the message with `messageParts` (the same as a send to a chat) and calls

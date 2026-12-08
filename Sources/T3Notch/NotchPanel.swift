@@ -233,8 +233,22 @@ final class PanelController {
                     }
                     return false
                 }
+                // The tap has handed this shortcut to the island already, and let it through
+                // because the island does not use it.
+                if self.keyTap.isRunning, KeyLog.islandOwns(event) { return false }
                 return self.loggedKey(event)
             } ? nil : event
+        }
+        keyTap.onShortcut = { [weak self] event, name in self?.tapKey(event, name) ?? false }
+        // When the island's panel gets or loses the keyboard, in the `island` log.
+        for (name, what) in [(NSWindow.didBecomeKeyNotification, "got"), (NSWindow.didResignKeyNotification, "lost")] {
+            NotificationCenter.default.addObserver(forName: name, object: panel, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self, self.ui.mode != .hidden else { return }
+                    if what == "got" { self.keysElsewhere = false } // a click in the island
+                    self.logKeyFocus("\(what) key")
+                }
+            }
         }
         ui.onAdvanceQuestion = { [weak self] in self?.advanceQuestion() }
         ui.onPreviousQuestion = { [weak self] in self?.previousQuestion() }
@@ -411,11 +425,14 @@ final class PanelController {
         let workspace = NSWorkspace.shared.notificationCenter
         workspace.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil,
                               queue: .main) { [weak self] note in
-            let pid = (note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.processIdentifier
+            let activated = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+            let pid = activated?.processIdentifier
+            let app = activated?.bundleIdentifier ?? "-"
             MainActor.assumeIsolated {
                 guard let self, pid != ProcessInfo.processInfo.processIdentifier,
                       Date() > self.store.showingInT3Until else { return }
-                self.leave(cause: "other app")
+                self.keysElsewhere = true
+                self.leave(cause: "other app: \(app)")
             }
         }
         workspace.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil,
@@ -451,7 +468,14 @@ final class PanelController {
         let p = NSEvent.mouseLocation
         if let screen = NSScreen.screens.first(where: { NSMouseInRect(p, $0.frame, false) }),
            p.y >= screen.frame.maxY - NotchGeometry.forScreen(screen).notchSize.height { return }
-        leave(cause: "click outside")
+        keysElsewhere = true
+        // A click this monitor hears went to another app. On the island's own place it means
+        // the island let the click through.
+        let onIsland = NSScreen.screens.first.flatMap { primary in
+            IslandWindow.current.map { $0.rect.contains(CGPoint(x: p.x, y: primary.frame.maxY - p.y)) }
+        } ?? false
+        let front = NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "-"
+        leave(cause: onIsland ? "click on the island went to \(front)" : "click outside, in \(front)")
     }
 
     /// Closes the island without taking focus back from where you went. `always`: also a
@@ -856,6 +880,30 @@ final class PanelController {
 
     private let islandLog = Logger(subsystem: Bundle.main.bundleIdentifier ?? "dev.t3notch.app", category: "island")
 
+    /// Who has the keyboard: the island's panel, the app, the front app and the field.
+    private func logKeyFocus(_ when: String) {
+        let key = NSApp.keyWindow.map { $0 === panel ? "island" : String(describing: type(of: $0)) } ?? "none"
+        let responder = panel.firstResponder.map { String(describing: type(of: $0)) } ?? "none"
+        islandLog.notice("""
+            keyboard \(when, privacy: .public): island key \(self.panel.isKeyWindow, privacy: .public), \
+            app active \(NSApp.isActive, privacy: .public), key window \(key, privacy: .public), \
+            front app \(NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "-", privacy: .public), \
+            field \(responder, privacy: .public), key tap \(self.keyTap.isRunning, privacy: .public)
+            """)
+    }
+
+    /// A shortcut the key tap saw while the island is open. The island takes it when it holds
+    /// the keyboard (not pinned while you work in another app, and no other window of the app
+    /// is key) and uses it; else it goes on to the app in front.
+    private func tapKey(_ event: NSEvent, _ name: String) -> Bool {
+        let front = NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "-"
+        KeyLog.note(name, "tap saw it: front app \(front), island key \(panel.isKeyWindow), app active \(NSApp.isActive)")
+        if let key = NSApp.keyWindow, key !== panel { KeyLog.note(name, "passed on: another window of the app is key"); return false }
+        if keysElsewhere { KeyLog.note(name, "passed on: you are in another app"); return false }
+        guard ui.mode == .expanded, clipper == nil else { return false }
+        return loggedKey(event)
+    }
+
     func expand(cause: String? = nil, file: String = #fileID, line: Int = #line) {
         if ui.mode != .expanded { logIsland("open", cause, file, line) }
         peekHideTask?.cancel()
@@ -872,6 +920,12 @@ final class PanelController {
         rememberFrontApp()
         present()
         panel.makeKey()
+        keysElsewhere = false
+        logKeyFocus("at open")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+            guard let self, self.ui.mode == .expanded else { return }
+            self.logKeyFocus("0.3 s after open")
+        }
         animateMode(.expanded, afterLayout: wasHidden)
         startDraftSync()
         // No chat focused: open straight onto the list of chats.
@@ -1324,6 +1378,7 @@ final class PanelController {
 
     private func updateMouseMonitors() {
         let open = ui.mode != .hidden
+        keyTap.setRunning(ui.mode == .expanded)
         let hover = !open && Settings.expandOnHover && store.targetThreadId != nil && !ui.notchScreenFullscreen
         let mask: NSEvent.EventTypeMask = open ? [.mouseMoved, .leftMouseDragged] : []
         hoverSensor.setActive(hover)
@@ -1823,6 +1878,10 @@ final class PanelController {
     private(set) var lastSend: RouteLearning.Send?
     /// The wrong-route shortcut opened the chat list: a pick sends the note there.
     private var wrongRoutePending: (send: RouteLearning.Send, failure: URL?)?
+    /// Hands the island's shortcuts to it while it is open (`IslandKeyTap`).
+    let keyTap = IslandKeyTap()
+    /// The open island is pinned and you went to another app: its keys are that app's.
+    private var keysElsewhere = false
     /// What the `keys` log adds to the shortcut that is being handled (`loggedKey`).
     private var keyNote: String?
     private let wrongControl = WrongRouteControl()

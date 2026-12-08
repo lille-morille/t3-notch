@@ -130,6 +130,8 @@ enum IdleCheck {
             failures.append("open on hover is on, but no notch has a sensor")
         }
         if panel.mouseMonitorForCheck { failures.append("a global mouse monitor runs while the island is closed") }
+        print("key tap \(panel.keyTap.isRunning ? "on" : "off")")
+        if panel.keyTap.isRunning { failures.append("the key tap runs while the island is closed") }
         for (name, m, limit) in [("quiet", quiet, quietLimit), ("busy", busy, busyLimit), ("focused", focused, busyLimit),
                                  ("pointer", pointer, quietLimit)] {
             print(String(format: "%@: cpu %.2f%% (%.1f ms/s), wake-ups %.1f/s, island bodies %d, dot bodies %d, pointer events %d",
