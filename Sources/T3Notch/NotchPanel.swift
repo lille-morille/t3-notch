@@ -900,6 +900,8 @@ final class PanelController {
 
     /// The app that had keyboard focus before the island took it.
     private var previousApp: NSRunningApplication?
+    /// Ranks the projects in the new-chat picker (⌘N).
+    let newChatRouting = NewChatRouting()
     /// Set by the app delegate: opens the settings window.
     var onOpenSettings: (() -> Void)?
 
@@ -2208,8 +2210,8 @@ final class PanelController {
         focusTextField()
     }
 
-    /// ⌘N, as T3's `chat.new`: the list shows the projects, with the default project
-    /// (`Store.newChatDefault`) highlighted, so ⏎ starts the usual new chat. With one project,
+    /// ⌘N, as T3's `chat.new`: the list shows the projects, likeliest first and highlighted
+    /// (`NewChatRouting`), so ⏎ starts the new chat where it most likely belongs. With one project,
     /// its new chat at once, as T3 does.
     func showNewChatPicker() {
         let projects = store.newChatProjects
@@ -2229,6 +2231,7 @@ final class PanelController {
         withAnimation(Motion.content) {
             ui.pickerOpen = true
             ui.picker.showProjects(fromList: fromList)
+            newChatRouting.start(store: store, picker: ui.picker, draft: ui.draft, clips: ui.clips, frontApp: previousApp)
         }
         focusTextField()
     }

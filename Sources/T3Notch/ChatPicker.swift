@@ -5,7 +5,10 @@ import SwiftUI
 @Observable
 @MainActor
 final class PickerState {
-    var query = ""
+    var query = "" {
+        // A new search on the projects ranks by the newest routing result (`offer`).
+        didSet { if projects && query != oldValue { touched = true; if let n = newest { ranking = n; newest = nil } } }
+    }
     var index = 0
     /// How many rows the list shows after filtering, so key navigation stays in range.
     var count = 0
@@ -21,6 +24,17 @@ final class PickerState {
     var projects = false
     /// The projects came from the chat list, so Esc goes back there; else Esc closes the list.
     @ObservationIgnored var projectsFromList = false
+    /// The projects' order (`NewChatRouting`). After the user's first key or pointer move it
+    /// holds until the search changes; a later result waits in `newest`.
+    var ranking = NewChatRanking()
+    @ObservationIgnored var newest: NewChatRanking?
+    @ObservationIgnored var touched = false
+
+    /// A routing result: the rows move and the top one is highlighted, unless the user has
+    /// moved in the list or typed, so a row never jumps under the user.
+    func offer(_ r: NewChatRanking) {
+        if touched { newest = r } else if r != ranking { ranking = r; index = 0 }
+    }
 
     /// Highlights the row under the pointer, so ⏎ opens the chat you point at.
     func pickUnderPointer() {
@@ -29,12 +43,14 @@ final class PickerState {
         guard let i = rowFrames.first(where: { $0.value.minY <= y && y < $0.value.maxY })?.key,
               i < count, i != index else { return }
         byPointer = true
+        touched = true
         index = i
     }
 
     /// ⌃J, ⌃K, ↑ and ↓: the highlight moves, and the list scrolls to it.
     func move(by step: Int) {
         byPointer = false
+        touched = true
         index = min(max(index + step, 0), max(count - 1, 0)) // the highlight animates itself
     }
 
@@ -46,13 +62,17 @@ final class PickerState {
         query = ""
     }
 
-    /// The projects, on the first row: the default project (`Store.newChatPickerRows`).
+    /// The projects, on the first row: the likeliest project (`Store.newChatPickerRows`).
     func showProjects(fromList: Bool) {
         byPointer = false
+        projects = false
+        query = ""
         projects = true
         projectsFromList = fromList
         index = 0
-        query = ""
+        ranking = NewChatRanking()
+        newest = nil
+        touched = false
     }
 }
 
@@ -126,7 +146,7 @@ struct ChatPicker: View {
 extension Store {
     /// The rows the island's list shows: the chats for its search, or the projects for a new chat.
     func pickerRows(_ ui: PickerState) -> [JSON] {
-        ui.projects ? newChatPickerRows(query: ui.query) : pickerRows(query: ui.query)
+        ui.projects ? newChatPickerRows(query: ui.query, ranking: ui.ranking) : pickerRows(query: ui.query)
     }
 }
 

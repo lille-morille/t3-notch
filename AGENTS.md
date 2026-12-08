@@ -354,8 +354,18 @@ The chat list adds a "New chat" row (`Store.newChatRow`, drawn by `ThreadRow`) a
 project whose name the search has; with no search there are none. ⌘N (`showNewChatPicker`, as T3's
 `chat.new`) turns the same list into the projects (`PickerState.projects`, rows from
 `Store.newChatPickerRows`, drawn by `ThreadRow` as T3's "New thread in..." rows), alone or from the chat
-list. The first row is `Store.newChatDefault`: the project of the chat in view (T3's "Current"), else the
-project the routing rules name first, else the one with the latest chat. ⏎ makes its new-chat key the
+list. The rows are ranked by how likely the new chat belongs to each project (`NewChatRanking.swift`), and
+the top one is highlighted. `NewChatRouting` starts with each ⌘N: routing's local guess
+(`RouteSignals.quick`, `localGuess`, scored as `RouteSession.answer`) on the composer's latest selection,
+else on the window in front (`previousApp`, its title read off the main thread), with the chat scores added
+up per project (`fold`, per machine). The rest of the mass goes by hints: the window or the draft names the
+project (weight 4 each), the routing rules name it (1.5), and 0.5 spread over all. With no signal all are
+equal, and the order is the chat in view's project ("Current"), then the latest chat (`Store.newChatOrder`).
+Only with a draft or a selection does a call to the decision model run, in the background. Every result goes
+to `PickerState.offer`: it moves the rows only before the user's first key or pointer move; after that a
+result waits until the search changes. The top row has a quiet mark only when routing alone gives it
+`Routing.sureAt`. A pick is not a routing correction: the corrections store maps a selection's place to a
+chat, and a ⌘N pick has no selection. ⏎ makes its new-chat key the
 focused place. ⎋ goes back to the chats when it came from them, ⌫ in an empty search always (as T3).
 With one project, ⌘N goes to its new chat at once, as T3 does. Nothing is made in T3 before the send:
 `Store.send` to a new-chat key calls `launchChat`, which stores the pictures with a new thread id (as T3's

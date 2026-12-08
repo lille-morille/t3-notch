@@ -29,6 +29,11 @@ struct ThreadRow: View {
                 Text(project?["title"].string ?? "No project")
                     .font(.system(size: 13, weight: .medium)).lineLimit(1)
                 Spacer(minLength: 6)
+                // Routing is sure the new chat belongs here (`Routing.sureAt`).
+                if thread["sure"].bool == true {
+                    Image(systemName: "arrow.turn.down.right").font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.tint).transition(.opacity)
+                }
             }
             .frame(height: 18)
             HStack(spacing: 4) {

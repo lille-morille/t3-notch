@@ -93,7 +93,7 @@ final class Store {
     @ObservationIgnored var projectActivityCache: (revision: Int, latest: [String: Double])?
     @ObservationIgnored var rulesNameCache: (rules: String, names: [String: Bool]) = ("", [:])
     /// The new-chat picker's rows, with what they were made from (`newChatPickerRows`).
-    @ObservationIgnored var newChatPickerCache: (version: Int, query: String, focus: String?, rules: String, rows: [JSON])?
+    @ObservationIgnored var newChatPickerCache: (version: Int, query: String, ranking: NewChatRanking, rows: [JSON])?
 
     /// How many rows each environment has, kept with each change to `rows`.
     @ObservationIgnored private var rowCounts: [String: Int] = [:]
