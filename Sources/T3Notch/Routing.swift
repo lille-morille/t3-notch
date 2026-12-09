@@ -151,6 +151,10 @@ struct RouteChat: Sendable, Codable {
     var branch: String?
     /// The worktree or project folder in short ("t3-notch/route-eval").
     var folder: String?
+    /// Full worktree path on disk when the thread runs in a worktree (for deterministic `T3DevContext` matching).
+    var worktreePath: String?
+    /// Full project workspace root path on disk (for deterministic `T3DevContext` matching).
+    var workspaceRoot: String?
     var openedAt: Date?
     var activityAt: Date?
     var status: String?
@@ -185,6 +189,10 @@ struct RouteSelection: Sendable {
     var element: String?
     /// How the selection was picked: `ax`, `dom`, `vision` or `region` (`PickSource`).
     var pickedBy: String?
+    /// Optional `T3DevContext v1` emitted by a dev-instrumented web page.
+    var devContext: DevContext?
+    /// Raw source file path (`file:line:col`) from framework dev hooks, if present.
+    var sourceFile: String?
 }
 
 struct RouteAnswer: Sendable {
@@ -199,6 +207,10 @@ struct RouteAnswer: Sendable {
     /// The option key of the new chat's model (`Store.routeNewChats`), or nil for the project's
     /// default model.
     var model: String?
+    /// Short deterministic provenance badge from `DevContextMatcher` (e.g. "Same worktree · feat/dev-context").
+    var devContextReason: String?
+    /// Second-best tied chat key when `DevContextMatcher` reports an exact tie (`⇥` swaps between `pick` and this chat).
+    var ambiguousAlternative: String?
 
     /// The same place with other models is one place: its scores add up, and `model` keeps
     /// the option of its best model. With no model options the answer stays as it is.
@@ -543,7 +555,9 @@ final class RouteSession {
 
     let lastOpened: String
     private let chats: [RouteChat]
-    private let client: DecisionClient
+    /// Nil when model-based routing is off or has no API key; deterministic `T3DevContext`
+    /// matching still runs locally with zero network calls.
+    private let client: DecisionClient?
     /// A chat was chosen in the comment card: no routing.
     private(set) var manual = false
     /// Each answer as it comes (the early one, then the one with the comment), for the
@@ -562,22 +576,24 @@ final class RouteSession {
     private(set) var trace: RouteTrace?
 
     init?(store: Store) {
-        guard Routing.enabled, let key = RouteKey.read(), let last = store.targetThreadId else { return nil }
-        let chats = Self.chats(store, lastOpened: last) + store.routeNewChats(rules: Routing.rules)
+        guard let last = store.targetThreadId else { return nil }
+        let client: DecisionClient? = (Routing.enabled ? RouteKey.read() : nil).map { DecisionClient(key: $0) }
+        let chats = Self.chats(store, lastOpened: last) + (client != nil ? store.routeNewChats(rules: Routing.rules) : [])
         guard chats.count > 1 else { return nil }
         // A model chosen for an earlier selection that never made its new chat goes.
         if !store.newChatModels.isEmpty { store.newChatModels = [:] }
         self.lastOpened = last
         self.chats = chats
-        self.client = DecisionClient(key: key)
+        self.client = client
         self.store = store
         // The chats' latest messages load while the keys are held (`RouteMessages`).
-        messagesReady = store.routeMessages.refresh(chats, store: store)
+        messagesReady = client != nil ? store.routeMessages.refresh(chats, store: store) : nil
         let real = store.routeMessages.fill(chats).filter { !$0.isNew }
         Routing.log.notice("""
             session lastOpened=\(Routing.short(last), privacy: .public) \
             listed=\(real.first?.key == last, privacy: .public) candidates=\(real.count, privacy: .public) \
             newChats=\(chats.count - real.count, privacy: .public) \
+            modelRouting=\(client != nil, privacy: .public) \
             withMessage=\(real.filter { !($0.lastMessage ?? "").isEmpty }.count, privacy: .public) \
             settled=\(real.filter { $0.status == "settled" }.count, privacy: .public) \
             openedLastHour=\(real.filter { ($0.openedAt?.timeIntervalSinceNow ?? -.infinity) > -3600 }.count, privacy: .public) \
@@ -587,8 +603,6 @@ final class RouteSession {
 
     /// Why a select start makes no routing session, for the log; nil when it would make one.
     static func unavailable(_ store: Store) -> String? {
-        if !Routing.enabled { return "routing off" }
-        if RouteKey.read() == nil { return "no key" }
         if store.targetThreadId == nil { return "no chat" }
         return nil
     }
@@ -596,7 +610,7 @@ final class RouteSession {
     /// Select mode started: open the connection while the keys are held, so the call at the
     /// click does not wait for it. Sends no picture, no chat and no key.
     func warmUp() {
-        let client = self.client
+        guard let client = self.client else { return }
         Task.detached(priority: .userInitiated) {
             let started = ContinuousClock.now
             let timing = await client.warmUp()
@@ -644,7 +658,7 @@ final class RouteSession {
     /// The picture of a new selection: ask now, so the answer is there before the comment is
     /// done. A later selection replaces it.
     func capture(_ image: CGImage, app: String?, window: String?, host: String?, path: String? = nil, element: String? = nil,
-                 pickedBy: String? = nil) {
+                 pickedBy: String? = nil, devContext: DevContext? = nil, sourceFile: String? = nil) {
         generation += 1
         let mine = generation
         early?.cancel()
@@ -657,12 +671,43 @@ final class RouteSession {
         let chats = store?.routeMessages.fill(self.chats) ?? self.chats
         let (client, last, rules, ready) = (self.client, lastOpened, Routing.rules, messagesReady)
         let hint = RouteSelection(jpeg: nil, appName: app, windowTitle: window, host: host, path: path, element: element,
-                                  pickedBy: pickedBy)
+                                  pickedBy: pickedBy, devContext: devContext, sourceFile: sourceFile)
         // The main thread gives only what needs the store: both from small lists. The rest runs
         // off it (`--route-idle-check`).
         let t3Chat = RouteSignals.t3Chat(of: hint, store: store)
-        let servers = RouteSignals.servers(of: chats, store: store)
+        let servers = client != nil ? RouteSignals.servers(of: chats, store: store) : [:]
         early = Task.detached(priority: .userInitiated) {
+            // Deterministic T3DevContext v1 matching runs first, locally and with zero network calls.
+            if let ctx = hint.devContext {
+                let match = DevContextMatcher.match(context: ctx, sourceFile: hint.sourceFile, chats: chats)
+                let devAnswer: RouteAnswer? = switch match {
+                case .matched(let win):
+                    RouteAnswer(pick: win.key, probabilities: [win.key: 1], seconds: 0, devContextReason: win.reason)
+                case .ambiguous(_, let candidates, let rec):
+                    RouteAnswer(pick: rec.key, probabilities: [rec.key: 1], seconds: 0,
+                                devContextReason: rec.reason,
+                                ambiguousAlternative: candidates.dropFirst().first?.key)
+                case .unmatched:
+                    nil
+                }
+                if let devAnswer {
+                    let trace = RouteTrace(selection: hint, chats: chats, signals: RouteCaseSignals(), lastOpened: last,
+                                           hard: true, rules: rules)
+                    let outcome: Outcome = .success(devAnswer)
+                    await MainActor.run { [weak self] in
+                        guard let self, self.generation == mine else { return }
+                        self.sentChats = chats
+                        self.trace = trace
+                        self.trace?.local = true
+                        self.trace?.answer = devAnswer
+                        self.earlyOutcome = outcome
+                        Routing.log.notice("dev-context match pick=\(Routing.short(devAnswer.pick), privacy: .public) ambiguous=\(devAnswer.ambiguousAlternative != nil, privacy: .public)")
+                        if !self.manual { self.onAnswer?(devAnswer) }
+                    }
+                    return outcome
+                }
+            }
+            guard let client else { return .failure(.noKey) }
             // What needs no search shows on the card at once. The answer after the searches (or
             // the model's) confirms or replaces it in place.
             let quick = RouteSignals.quick(hint, chats: chats, t3Chat: t3Chat)
@@ -739,9 +784,9 @@ final class RouteSession {
         let sure = earlyOutcome.flatMap { try? $0.get() }.map(\.isSure) ?? false
         // Ask again with the comment when the early call was not sure (or is not back yet).
         var second: Task<Outcome, Never>?
-        if !comment.isEmpty, !sure, var s = selection {
+        if !comment.isEmpty, !sure, var s = selection, let client = self.client {
             s.comment = comment
-            let (client, chats) = (self.client, sentChats ?? self.chats)
+            let chats = sentChats ?? self.chats
             second = Task.detached(priority: .userInitiated) { [weak self] in
                 let outcome = await client.outcome(s, chats: chats, lastOpened: last)
                 await MainActor.run { [weak self] in
@@ -862,10 +907,13 @@ final class RouteSession {
         let now = Date()
         let chats = keys.compactMap { key -> RouteChat? in
             guard let t = rows[key] else { return nil }
-            let row = ThreadRow(thread: t, project: store.project(for: t), now: now)
+            let project = store.project(for: t)
+            let row = ThreadRow(thread: t, project: project, now: now)
             return RouteChat(
                 key: key, title: t["title"].string ?? "Untitled", project: store.projectTitle(for: t),
                 branch: t["branch"].string,
+                worktreePath: t["worktreePath"].string,
+                workspaceRoot: project?["workspaceRoot"].string,
                 openedAt: t["opens"]["openedAt"].double.map { Date(timeIntervalSince1970: $0 / 1000) },
                 activityAt: Store.activityMs(t).map { Date(timeIntervalSince1970: $0 / 1000) },
                 status: row.status?.0 ?? (t["settledAt"].isNull ? nil : "settled"),

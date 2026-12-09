@@ -328,6 +328,7 @@ MainActor.assumeIsolated { RouteCorrectCheck.runIfAsked() }
 
 // `--route-check <cases.json>` runs routing against fake chats and quits (see RouteCheck.swift).
 RouteCheck.runIfAsked()
+DevContextCheck.runIfAsked()
 MainActor.assumeIsolated { RouteIdleCheck.runIfAsked() }
 
 // `--composer-live at [query]` runs the `@` list against the real servers, read-only, and quits (see ComposerLive.swift).

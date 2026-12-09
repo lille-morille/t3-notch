@@ -36,6 +36,10 @@ struct PickFacts: Sendable {
     var host: String?
     var path: String?
     var element: String?
+    /// Optional `T3DevContext v1` emitted by a dev-instrumented page.
+    var devContext: DevContext?
+    /// Raw source file path (`file:line:col`) from framework dev hooks, if present.
+    var sourceFile: String?
     /// How the pick was made (`PickSource`'s raw value).
     var pickedBy: String?
     /// How long the page address took to read; nil when it was not read.
@@ -427,6 +431,8 @@ final class ScreenPicker {
             facts.element = RouteSignals.excerpt(label: RouteSignals.pageLabel(page) ?? label,
                                                  components: page?["components"] as? [String] ?? [],
                                                  source: page?["source"] as? String)
+            facts.devContext = DevContext.parse(page?["devContext"])
+            facts.sourceFile = page?["source"] as? String
             let answer = facts
             DispatchQueue.main.async { MainActor.assumeIsolated { done(picture.image, answer) } }
         }

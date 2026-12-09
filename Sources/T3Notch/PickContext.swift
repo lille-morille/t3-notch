@@ -57,6 +57,8 @@ struct PickContext: Sendable, Codable {
     var readTruncated = false
     /// The picked page element, from the browser extension.
     var page: PageElement?
+    /// Optional `T3DevContext v1` emitted by a dev-instrumented app or web page.
+    var devContext: DevContext?
     /// How the pick was found (`PickSource`: ax, dom, vision, text, region, window).
     var pickedBy: String?
 
@@ -101,6 +103,7 @@ struct PickContext: Sendable, Codable {
             usedAt: (d["usedAt"] as? [String] ?? []).prefix(5).map { Self.clip($0, 300) },
             css: str("css", 1500), viewport: str("viewport", 200), hint: str("hint", 120))
         if let u = d["url"] as? String { url = PickReader.sanitize(u) }
+        if let ctx = DevContext.parse(d["devContext"]) { devContext = ctx }
         let pick = PickElement(role: page!.role.map { "\(tag)[\($0)]" } ?? tag, name: page!.name, value: page!.value,
                                description: nil, identifier: attributes["id"], frame: clipFrame)
         // `path` ends at the web area here (the pick was read without its subtree).
@@ -568,6 +571,7 @@ extension PickContext {
         if let windowImage { o["window_image"] = .string(windowImage) }
         if let detailImage { o["image"] = .string(detailImage) }
         if let b = bundleID { o["bundle_id"] = .string(b) }
+        if let ctx = devContext { o["dev_context"] = ctx.compactJSON() }
         if html, !windowTitle.isEmpty { o["window"] = .string(Self.clip(windowTitle, 300)) }
         if html, let url { o["url"] = .string(url) }
         if let e = element {

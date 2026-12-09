@@ -141,8 +141,8 @@ final class ClipController {
         /// the app, the window title, the page host and how it was picked, when known. Routing asks
         /// its model then.
         var onCapture: (CGImage, _ app: String?, _ window: String?, _ host: String?, _ path: String?, _ element: String?,
-                         _ pickedBy: String?) -> Void
-            = { _, _, _, _, _, _, _ in }
+                         _ pickedBy: String?, _ devContext: DevContext?, _ sourceFile: String?) -> Void
+            = { _, _, _, _, _, _, _, _, _ in }
         /// ⇥ or a click on the card's chip chose one of routing's two chats (by id): the
         /// selection goes there, as a chat picked by hand does.
         var chooseRoute: (String) -> Void = { _ in }
@@ -927,9 +927,11 @@ final class ClipController {
                 Routing.log.notice("picture \(ms(.now - picked), privacy: .public) ms after the pick\(read, privacy: .public)")
             }
             self.selectionFacts = RouteSelection(appName: facts.app, windowTitle: facts.window, host: facts.host,
-                                                 path: facts.path, element: facts.element, pickedBy: facts.pickedBy)
+                                                 path: facts.path, element: facts.element, pickedBy: facts.pickedBy,
+                                                 devContext: facts.devContext, sourceFile: facts.sourceFile)
             self.selectionImage = image
-            self.select?.onCapture(image, facts.app, facts.window, facts.host, facts.path, facts.element, facts.pickedBy)
+            self.select?.onCapture(image, facts.app, facts.window, facts.host, facts.path, facts.element, facts.pickedBy,
+                                   facts.devContext, facts.sourceFile)
         }
     }
 

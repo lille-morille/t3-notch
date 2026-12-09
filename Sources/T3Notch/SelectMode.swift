@@ -107,11 +107,17 @@ struct CardRoute: Equatable {
 
     /// What an answer says, for these two chats: routed (`toModel`), a suggestion, or nothing.
     static func from(_ answer: RouteAnswer, lastOpened: Chat, title: (String) -> String?, detail: String? = nil) -> CardRoute? {
+        let resolvedDetail = detail ?? answer.devContextReason
+        if let alt = answer.ambiguousAlternative, let altTitle = title(alt), let recTitle = title(answer.pick) {
+            return CardRoute(stay: Chat(key: alt, title: altTitle),
+                             model: Chat(key: answer.pick, title: recTitle, detail: resolvedDetail),
+                             toModel: true)
+        }
         if let to = answer.destination(lastOpened: lastOpened.key), let t = title(to) {
-            return CardRoute(stay: lastOpened, model: Chat(key: to, title: t, detail: detail), toModel: true)
+            return CardRoute(stay: lastOpened, model: Chat(key: to, title: t, detail: resolvedDetail), toModel: true)
         }
         if let to = answer.suggestion(lastOpened: lastOpened.key), let t = title(to) {
-            return CardRoute(stay: lastOpened, model: Chat(key: to, title: t, detail: detail), toModel: false)
+            return CardRoute(stay: lastOpened, model: Chat(key: to, title: t, detail: resolvedDetail), toModel: false)
         }
         return nil
     }
