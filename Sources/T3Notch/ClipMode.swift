@@ -73,6 +73,9 @@ final class ClipController {
     private var tap: EventTap?
     /// Where the left button went down, while the tap holds it.
     private var pressAt: CGPoint?
+    /// The box key (`DragSwitch.boxKey`) was down when the button went down: a box from the
+    /// press itself.
+    private var boxKeyAtPress = false
     /// ⏎ came before the screens were captured: act when they are (true sends now).
     private var sendWhenFrozen: Bool?
     /// The screens froze as select mode started (`Settings.selectFreeze`): picks are cut
@@ -199,19 +202,31 @@ final class ClipController {
     func feedKeyForCheck(_ cg: CGEvent) -> Bool? { keyTap.isRunning ? keyTap.feedForCheck(cg) : nil }
     /// `--select-look`: the pointer, a drag and the button going up, as the event tap gets them.
     func hoverForCheck(_ p: CGPoint) { hover(p, scripted: true) }
-    func dragForCheck(from start: CGPoint, to p: CGPoint) {
-        if pressAt == nil { _ = tapped(.leftMouseDown, Self.mouseEvent(.leftMouseDown, at: start)) }
-        _ = tapped(.leftMouseDragged, Self.mouseEvent(.leftMouseDragged, at: p))
+    func dragForCheck(from start: CGPoint, to p: CGPoint, flags: CGEventFlags = []) {
+        if pressAt == nil { _ = tapped(.leftMouseDown, Self.mouseEvent(.leftMouseDown, at: start, flags: flags)) }
+        _ = tapped(.leftMouseDragged, Self.mouseEvent(.leftMouseDragged, at: p, flags: flags))
     }
+    /// `--drag-switch`: modifier keys going down or up during a drag.
+    func flagsForCheck(_ flags: CGEventFlags) {
+        let e = CGEvent(source: nil)!
+        e.type = .flagsChanged
+        e.flags = flags
+        _ = tapped(.flagsChanged, e)
+    }
+    /// The box key in this hold (`DragSwitch.key`).
+    var boxKeyForCheck: CGEventFlags { DragSwitch.key(holdKeys: SelectTrigger.keys, held: !isLatched) }
     func mouseUpForCheck(at p: CGPoint) { _ = tapped(.leftMouseUp, Self.mouseEvent(.leftMouseUp, at: p)) }
     /// Drops a drag without a pick, so the next shot starts clean.
     func cancelDragForCheck() {
         pressAt = nil
         picker.endDrag()
         state.drag = nil
+        state.dragBox = false
     }
-    private static func mouseEvent(_ type: CGEventType, at p: CGPoint) -> CGEvent {
-        CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: p, mouseButton: .left)!
+    private static func mouseEvent(_ type: CGEventType, at p: CGPoint, flags: CGEventFlags = []) -> CGEvent {
+        let e = CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: p, mouseButton: .left)!
+        e.flags = flags
+        return e
     }
     var newChatRoutingForCheck: NewChatRouting { newChatRouting }
 
@@ -518,6 +533,7 @@ final class ClipController {
         if pressAt != nil, CGEventSource.buttonState(.combinedSessionState, button: .left) { return }
         pressAt = nil
         state.drag = nil
+        state.dragBox = false
         let flags = NSEvent.modifierFlags
         if !SelectTrigger.isHeld(flags) { release() }
     }
@@ -556,6 +572,8 @@ final class ClipController {
         let p = event.location
         switch type {
         case .flagsChanged:
+            // The box key changes a drag at once, without a move.
+            if let start = pressAt, state.drag != nil, let p = state.pointer { dragMoved(from: start, to: p, flags: event.flags) }
             if !SelectTrigger.isHeld(event.flags) { release() }
             return false
         case .mouseMoved:
@@ -566,23 +584,27 @@ final class ClipController {
             return true
         case .leftMouseDown:
             pressAt = p
+            boxKeyAtPress = boxKey(event.flags)
+            state.dragBox = boxKeyAtPress
             return true
         case .leftMouseDragged:
             guard let start = pressAt else { return false }
             state.pointer = p
-            if hypot(p.x - start.x, p.y - start.y) > 4 {
-                state.drag = CGRect(x: min(start.x, p.x), y: min(start.y, p.y),
-                                    width: abs(p.x - start.x), height: abs(p.y - start.y))
+            // Under `clickSlop` it is still a click; once a drag, it stays one.
+            if state.drag != nil || hypot(p.x - start.x, p.y - start.y) >= DragSwitch.clickSlop {
                 // From text, the drag selects whole words; elsewhere it is a rectangle.
                 picker.drag(from: start, to: p)
+                dragMoved(from: start, to: p, flags: event.flags)
             }
             return true
         case .leftMouseUp:
             // A button that went down before select mode showed belongs to the app.
             guard pressAt != nil else { return false }
             pressAt = nil
+            let wasBox = state.dragBox
+            state.dragBox = false
             if let d = state.drag {
-                let words = picker.dragsText == true ? picker.hasRegion ? picker.selection : nil : nil
+                let words = picker.dragsText == true && !wasBox ? picker.hasRegion ? picker.selection : nil : nil
                 picker.endDrag()
                 state.drag = nil
                 if let words { annotate(words, region: false) } else { annotate(d, region: true) }
@@ -614,6 +636,34 @@ final class ClipController {
         default:
             return false
         }
+    }
+
+    /// The box key is down in `flags` (`DragSwitch.boxKey`).
+    private func boxKey(_ flags: CGEventFlags) -> Bool {
+        DragSwitch.boxKey(flags, holdKeys: SelectTrigger.keys, held: !isLatched)
+    }
+
+    /// A drag from `start` is at `p`: words in the start's text flow, or a box
+    /// (`DragSwitch.mode`). Until the picker knows whether text is under the press, it stays
+    /// as it was.
+    private func dragMoved(from start: CGPoint, to p: CGPoint, flags: CGEventFlags) {
+        let key = boxKey(flags)
+        let current: DragSwitch.Mode = state.dragBox ? .box : .text
+        let mode: DragSwitch.Mode
+        switch picker.dragsText {
+        case nil: mode = key ? .box : current
+        case false: mode = .box
+        case true: mode = DragSwitch.mode(current: current, start: start, pointer: p, flow: picker.dragFlow?.bounds, boxKey: key)
+        }
+        if mode == .box {
+            // From text, the box starts outside the start word; with the box key down at the
+            // press, or off text, at the press.
+            let word = boxKeyAtPress || picker.dragsText != true ? nil : picker.dragFlow?.startWord
+            state.drag = DragSwitch.box(start: start, pointer: p, word: word)
+        } else {
+            state.drag = CGRect(x: min(start.x, p.x), y: min(start.y, p.y), width: abs(p.x - start.x), height: abs(p.y - start.y))
+        }
+        if (mode == .box) != state.dragBox { state.dragBox = mode == .box }
     }
 
     /// The click: the selection stays put and the comment field opens beside it.
@@ -1037,6 +1087,9 @@ final class ClipState {
         set { screenPicker.depth = newValue }
     }
     var drag: CGRect?
+    /// The drag is a box (`DragSwitch`): over text it selects words until the pointer leaves
+    /// the text flow, or while the box key is down.
+    var dragBox = false
     /// Where the pointer is (global), for the dot cursor.
     var pointer: CGPoint?
     var added: [CGRect] = []
@@ -1077,7 +1130,7 @@ final class ClipState {
     }
 
     var highlight: CGRect? {
-        if let drag { return screenPicker.dragsText == true ? screenPicker.textRun?.bounds ?? drag : drag }
+        if let drag { return screenPicker.dragsText == true && !dragBox ? screenPicker.textRun?.bounds ?? drag : drag }
         if let i = hoveredSaved { return added[i] }
         return screenPicker.selection
     }
@@ -1087,7 +1140,7 @@ final class ClipState {
     var textLines: [CGRect]? {
         guard hoveredSaved == nil, let h = highlight else { return nil }
         let raw: [CGRect]?
-        if let run = screenPicker.textRun, run.bounds.isSame(as: h) {
+        if !(drag != nil && dragBox), let run = screenPicker.textRun, run.bounds.isSame(as: h) {
             raw = run.lines
         } else if drag == nil, let s = screenPicker.selection, s.isSame(as: h) {
             raw = screenPicker.textFragments
@@ -1254,6 +1307,7 @@ private struct ClipOverlayView: View {
             if state.active, let lines = textLines, let global = globalLines {
                 TextSelectionView(fragments: lines, image: state.screenPicker.picture(for: screenRect), screenSize: screenRect.size,
                                   selected: state.textSelected, dark: state.textOnDark(global, screen: screenRect))
+                    .transition(.identity)
             } else if state.active, let shape = highlight ?? (selecting ? nil : state.pointer.map({ p in
                 let l = local(CGRect(origin: p, size: .zero))
                 return CGRect(x: l.minX - 6, y: l.minY - 6, width: 12, height: 12)
@@ -1270,6 +1324,8 @@ private struct ClipOverlayView: View {
                     .frame(width: shape.width, height: shape.height)
                     .offset(x: shape.minX, y: shape.minY)
                     .allowsHitTesting(false)
+                    // A drag that leaves the text becomes a box in one fast step (`DragSwitch`).
+                    .transition(.opacity.animation(.easeOut(duration: DragSwitch.boxFade)))
             }
             // What the highlight is, just above it (or inside, at the top of the screen).
             if state.active, let h = highlight, let label = state.highlightLabel {
@@ -1309,7 +1365,8 @@ private struct ClipOverlayView: View {
             }
         }
         .frame(width: screenRect.width, height: screenRect.height, alignment: .topLeading)
-        .animation(Motion.select, value: state.highlight)
+        // A drag follows the pointer with no lag; the pick after it moves as before.
+        .animation(state.drag == nil ? Motion.select : nil, value: state.highlight)
         .animation(Motion.select, value: state.selection) // the comment field moves with it
         .animation(Motion.content, value: state.chatsOpen)
         .animation(Motion.snappy, value: state.hoveredSaved)

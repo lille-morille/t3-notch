@@ -480,6 +480,19 @@ click-through overlay over the screens (faintly red, so a picture with red in it
 on the last pick would send and the eval case routing would keep. `--pick-drag x,y x,y` drags from one point to
 the other and prints the words, one box per line, and their text.
 
+A drag in select mode selects words or a box (`Picking/DragSwitch.swift`, the one place that
+decides, with every number in it). A press that moves less than 5 pt is a click. A drag that starts on
+text selects words in the text flow: the text block under the press and the blocks joined to it
+(`ImageSource.textFlow`: spans that overlap, a gap of at most two line heights, no edge in the picture
+between them, all in one window; a control or a pill is a flow of its own), or the Accessibility text
+element that holds the press. The words stay in the flow, and a pointer outside it counts as its nearest
+edge. More than 28 pt above or below or 44 pt beside the flow, the drag becomes a box that starts just
+outside the start word. Back within 12 and 20 pt, it is text again. The box key forces a box: Option,
+or ⌘ while a ⌃⌥ hold keeps Option down. Pressed at the press, the box starts at the press.
+`T3Notch --drag-switch <dir>` checks the rule's numbers, then drags over a test window (two paragraphs,
+a card with a divider, three buttons) as the event tap gets the events, prints PASS or FAIL per case,
+saves both states of one drag (`switch-text.png`, `switch-box.png`) and quits.
+
 Select mode's eval (`Picking/SelectCase.swift`, `SelectViz.swift`, `SelectEval.swift`) replays the picker on
 frozen screens. Cases hold real screen content, so they live in `~/.local/share/t3-notch/select-eval/`
 (mode 700/600), never in the repo. Synthetic cases hold made-up text only, so they live in the repo, in

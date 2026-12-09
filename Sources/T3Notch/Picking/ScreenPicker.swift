@@ -275,10 +275,12 @@ final class ScreenPicker {
             let g = generation
             dragNext = q
             dragBusy = true
-            queue.run({ [queue] in queue.beginTextDrag(at: start) }) { [weak self] chain in
+            dragFlow = nil
+            queue.run({ [queue] in queue.beginTextDrag(at: start) }) { [weak self] begun in
                 guard let self, self.generation == g, self.dragStart == start else { return }
-                self.dragChain = chain
-                self.dragsText = chain != nil
+                self.dragChain = begun?.chain
+                self.dragFlow = begun?.flow
+                self.dragsText = begun != nil
                 self.dragBusy = false
                 self.extendDrag()
             }
@@ -288,10 +290,15 @@ final class ScreenPicker {
         extendDrag()
     }
 
+    /// The text flow under the drag's start (`DragSwitch`), once known; it grows as more of
+    /// the screen's text is read. Nil off text.
+    private(set) var dragFlow: TextFlow?
+
     /// The drag ended. The words stay the pick when it went over text; else nothing is kept.
     func endDrag() {
         dragStart = nil
         dragNext = nil
+        dragFlow = nil
         if dragsText != true { textRun = nil }
         queue.run({ [queue] in queue.textDrag.end() }) { _ in }
     }
@@ -302,11 +309,12 @@ final class ScreenPicker {
         dragNext = nil
         dragBusy = true
         let start = dragStart
-        queue.run({ [queue] in queue.textDrag.extend(to: q) }) { [weak self] run in
+        queue.run({ [queue] in (queue.textDrag.extend(to: q), queue.textDrag.flow) }) { [weak self] answer in
             guard let self else { return }
             self.dragBusy = false
             guard self.dragStart == start || start == nil else { return }
-            if let run { self.textRun = run }
+            if let run = answer.0 { self.textRun = run }
+            if let flow = answer.1, self.dragStart != nil { self.dragFlow = flow }
             self.extendDrag()
         }
     }
@@ -760,11 +768,16 @@ private final class ProbeQueue: @unchecked Sendable {
 
     let textDrag = TextDrag()
 
-    /// Starts a drag over text at `p`, on the queue: the chain there when text is under it.
-    func beginTextDrag(at p: CGPoint) -> ElementChain? {
+    /// Starts a drag over text at `p`, on the queue: the chain there and the text flow from
+    /// `p` when text is under it.
+    func beginTextDrag(at p: CGPoint) -> (chain: ElementChain, flow: TextFlow?)? {
         let chain = sources.reduce(ElementChain()) { $1.refine($0, at: p) }
         guard chain.pid != 0 else { return nil }
-        return textDrag.begin(at: p, chain: chain, lines: { [image] q in image.textRuns(near: q) }) ? chain : nil
+        let control = ImageSource.controlRoles.contains(chain.role(at: 0) ?? "") ? chain.frames.first : nil
+        let window = chain.window
+        let started = textDrag.begin(at: p, chain: chain, lines: { [image] q in image.textRuns(near: q) },
+                                     flow: { [image] start, known in image.textFlow(from: start, window: window, control: control, known: known) })
+        return started ? (chain, textDrag.flow) : nil
     }
 
     /// Runs `work` on the queue and hands its result to `done` on the main thread.

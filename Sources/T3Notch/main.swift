@@ -123,6 +123,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         } else if SelectLookCheck.dir != nil {
             SelectRouteCheck.setUp(store) // fake chats: nothing real shows in the shots
             _ = SelectLookCheck.startIfAsked(panel)
+        } else if DragSwitchCheck.dir != nil {
+            SelectRouteCheck.setUp(store)
+            _ = DragSwitchCheck.startIfAsked(panel)
         } else if Store.demo {
             demo = DemoController(panel: panel, store: store)
             demo?.run()
@@ -347,7 +350,7 @@ MainActor.assumeIsolated { RouteMessagesLive.runIfAsked() }
 MainActor.assumeIsolated { HeaderLive.runIfAsked() }
 
 if CommandLine.arguments.contains("--demo") || CommandLine.arguments.contains("--idle-check") || EarCheck.dir != nil
-    || MainActor.assumeIsolated({ AXThreadCheck.dir != nil || SelectLookCheck.dir != nil }) { Store.demo = true }
+    || MainActor.assumeIsolated({ AXThreadCheck.dir != nil || SelectLookCheck.dir != nil || DragSwitchCheck.dir != nil }) { Store.demo = true }
 // `--question [kind]` shows a fake question card and sends nothing (see QuestionCheck.swift).
 QuestionCheck.parseArguments()
 // `--select-route routed|suggested` forces routing's answer on the comment card.

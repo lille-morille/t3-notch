@@ -53,6 +53,7 @@ final class ImageSource: ChainSource, @unchecked Sendable {
     func use(_ screens: [FrozenScreen]) {
         self.screens = screens
         maps = [:]
+        fullRuns = [:]
         inks = [:]
         regionText = []
         textLock.lock()
@@ -148,6 +149,91 @@ final class ImageSource: ChainSource, @unchecked Sendable {
     func textRuns(near p: CGPoint) -> [ScreenText.Line] {
         guard let i = screens.firstIndex(where: { $0.rect.contains(p) }) else { return [] }
         return runs(text(near: p, screen: i).lines, screen: i)
+    }
+
+    // MARK: Text flow
+
+    /// Controls that hold one label: a drag that starts on one selects in it alone.
+    static let controlRoles: Set<String> = [
+        "AXButton", "AXRadioButton", "AXCheckBox", "AXPopUpButton", "AXMenuButton", "AXMenuBarItem",
+        "AXMenuItem", "AXTab", "AXDisclosureTriangle",
+    ]
+
+    /// The runs of each screen's whole text, once read (`fullText` through `TextLayout.runs`).
+    private var fullRuns: [Int: (generation: Int, lines: [ScreenText.Line])] = [:]
+
+    /// The text flow a drag from `p` selects in, and its lines (`DragSwitch` rule 1): the
+    /// line under `p` and every line joined to it, where two lines join when they are in
+    /// `window`, their spans overlap, the gap between them is at most `DragSwitch.flowGap`
+    /// line heights, and nothing that is not text (an image, a button, a field, a divider:
+    /// any edge in the picture) is between them. A control (`control`, from Accessibility) or
+    /// a pill drawn around the line is a flow of its own and joins nothing. The lines are the
+    /// whole screen's, once read; until then `known` (the bands read near the drag).
+    func textFlow(from p: CGPoint, window: CGRect, control: CGRect?, known: [ScreenText.Line])
+        -> (flow: TextFlow, lines: [ScreenText.Line])? {
+        guard let i = screens.firstIndex(where: { $0.rect.contains(p) }), let m = map(at: i) else { return nil }
+        var all = known
+        textLock.lock()
+        let full = fullText[i], g = generation
+        textLock.unlock()
+        if let full {
+            if let cached = fullRuns[i], cached.generation == g {
+                all = cached.lines
+            } else {
+                all = runs(full, screen: i)
+                fullRuns[i] = (g, all)
+            }
+        }
+        let lines = all.filter { window.isNull || window.insetBy(dx: -2, dy: -2).contains(CGPoint(x: $0.frame.midX, y: $0.frame.midY)) }
+        guard let k = TextLayout.line(at: p, in: lines) else { return nil }
+        let start = lines[k]
+        // The word as tall as its line: a word with no ascenders still has the line's height.
+        let word = TextLayout.word(at: p, in: start).map { start.words[$0] }
+            .map { CGRect(x: $0.minX, y: min($0.minY, start.frame.minY), width: $0.width, height: max($0.maxY, start.frame.maxY) - min($0.minY, start.frame.minY)) }
+        // A control or a pill: its own flow.
+        if let unit = control ?? pill(around: start.frame, map: m) {
+            let inside = lines.filter { unit.insetBy(dx: -2, dy: -2).contains(CGPoint(x: $0.frame.midX, y: $0.frame.midY)) }
+            let bounds = inside.reduce(unit) { $0.union($1.frame) }
+            return (TextFlow(bounds: bounds, startWord: word), inside.isEmpty ? [start] : inside)
+        }
+        var isPill: [Int: Bool] = [:]
+        func pillLine(_ j: Int) -> Bool {
+            if let known = isPill[j] { return known }
+            let v = pill(around: lines[j].frame, map: m) != nil
+            isPill[j] = v
+            return v
+        }
+        var inFlow: Set<Int> = [k]
+        var todo = [k]
+        while let a = todo.popLast() {
+            for b in lines.indices where !inFlow.contains(b) {
+                guard joins(lines[a].frame, lines[b].frame, map: m), !pillLine(b) else { continue }
+                inFlow.insert(b)
+                todo.append(b)
+            }
+        }
+        let flowLines = inFlow.sorted().map { lines[$0] }
+        let bounds = flowLines.reduce(CGRect.null) { $0.union($1.frame) }
+        return (TextFlow(bounds: bounds, startWord: word), flowLines)
+    }
+
+    /// Two lines of one flow: one above the other, spans that overlap, a gap of at most
+    /// `DragSwitch.flowGap` line heights, and no edge in the picture between them.
+    private func joins(_ a: CGRect, _ b: CGRect, map m: EdgeMap) -> Bool {
+        let (u, l) = a.midY <= b.midY ? (a, b) : (b, a)
+        let h = min(u.height, l.height)
+        let gap = l.minY - u.maxY
+        guard gap > -h / 2, gap <= DragSwitch.flowGap * h,
+              min(u.maxX, l.maxX) > max(u.minX, l.minX) else { return false }
+        // The band between them, over their shared span, clear of the glyphs' own edges.
+        let x0 = Int(max(u.minX, l.minX) - m.rect.minX) + 1, x1 = Int(min(u.maxX, l.maxX) - m.rect.minX) - 1
+        let y0 = Int(u.maxY - m.rect.minY) + 3, y1 = Int(l.minY - m.rect.minY) - 3
+        guard x1 > x0, y1 >= y0 else { return true }
+        var edges = 0
+        for y in max(0, y0)...min(m.h - 1, y1) {
+            for x in max(0, x0)...min(m.w - 1, x1) where m.edge[y * m.w + x] { edges += 1 }
+        }
+        return edges <= max(4, (x1 - x0) / 10)
     }
 
     /// The lines near `p` as runs of text tightened to their ink (`TextLayout.runs`).
