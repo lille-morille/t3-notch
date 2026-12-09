@@ -554,6 +554,8 @@ final class RouteSession {
     private var earlyOutcome: Outcome?
     private var generation = 0
     private weak var store: Store?
+    /// The candidate chats' latest messages are in (`RouteMessages.refresh`).
+    private var messagesReady: Task<Void, Never>?
     /// The chats with this selection's evidence (`RouteSignals`), for the call with the comment.
     private var sentChats: [RouteChat]?
     /// What was found and answered for the selection, for learning and the send log.
@@ -569,7 +571,9 @@ final class RouteSession {
         self.chats = chats
         self.client = DecisionClient(key: key)
         self.store = store
-        let real = chats.filter { !$0.isNew }
+        // The chats' latest messages load while the keys are held (`RouteMessages`).
+        messagesReady = store.routeMessages.refresh(chats, store: store)
+        let real = store.routeMessages.fill(chats).filter { !$0.isNew }
         Routing.log.notice("""
             session lastOpened=\(Routing.short(last), privacy: .public) \
             listed=\(real.first?.key == last, privacy: .public) candidates=\(real.count, privacy: .public) \
@@ -649,7 +653,9 @@ final class RouteSession {
         trace = nil
         shownGuess = nil
         let picture = SendableImage(image)
-        let (client, chats, last, rules) = (self.client, self.chats, lastOpened, Routing.rules)
+        // The latest messages read so far; the ones still loading may come before the call.
+        let chats = store?.routeMessages.fill(self.chats) ?? self.chats
+        let (client, last, rules, ready) = (self.client, lastOpened, Routing.rules, messagesReady)
         let hint = RouteSelection(jpeg: nil, appName: app, windowTitle: window, host: host, path: path, element: element,
                                   pickedBy: pickedBy)
         // The main thread gives only what needs the store: both from small lists. The rest runs
@@ -675,7 +681,20 @@ final class RouteSession {
             s.jpeg = DecisionClient.jpeg(picture.image)
             let jpeg = (ContinuousClock.now - shrinking).seconds
             await MainActor.run { [weak self] in if self?.generation == mine { self?.selection = s } }
-            let found = await signals
+            var found = await signals
+            // Messages that came in meanwhile go to the call, and may link the page.
+            var chats = chats
+            if let ready {
+                _ = await valueOf(ready, within: RouteMessages.wait)
+                if let filled = await MainActor.run(body: { [weak self] in self?.store?.routeMessages.fill(chats) }) {
+                    chats = filled
+                    found.signals.linked = RouteSignals.linked(hint, chats: chats)
+                }
+            }
+            Routing.log.notice("""
+                messages \(chats.filter { !($0.lastMessage ?? "").isEmpty }.count, privacy: .public) \
+                of \(chats.filter { !$0.isNew }.count, privacy: .public) linked=\(found.signals.linked?.count ?? 0, privacy: .public)
+                """)
             let sent = chats.map { c in var c = c; c.evidence = found.evidence(for: c.key); return c }
             let trace = RouteTrace(selection: s, chats: chats, signals: found.signals, lastOpened: last,
                                    hard: found.hard != nil, rules: rules)

@@ -91,6 +91,8 @@ final class Store {
     /// Routing's caches (`RouteSession.chats`, `routeNewChats`), each with what it was made from.
     @ObservationIgnored var routeLatestCache: (revision: Int, keys: [String])?
     @ObservationIgnored var routeChatsCache: (version: Int, lastOpened: String, chats: [RouteChat])?
+    /// Each candidate chat's latest message, which the shell rows no longer carry (`RouteMessages`).
+    @ObservationIgnored let routeMessages = RouteMessages()
     @ObservationIgnored var projectActivityCache: (revision: Int, latest: [String: Double])?
     @ObservationIgnored var rulesNameCache: (rules: String, names: [String: Bool]) = ("", [:])
     /// The new-chat picker's rows, with what they were made from (`newChatPickerRows`).

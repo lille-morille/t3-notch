@@ -169,6 +169,14 @@ speed (`Motion.pace`) from an ear with the dot, with the count and with a title,
   each one is there because the eval kept it. `RouteSignals.quick` is the part with no search: its
   guess (`RouteCaseSignals.localGuess`) shows on the card at once, and a sure guess skips the call.
   `--route-local-guess <cases.json>` prints that guess for each eval case, with no call.
+- `Sources/T3Notch/RouteMessages.swift`: each candidate chat's latest message (`RouteChat.lastMessage`).
+  T3's shell rows carry `latestVisibleMessage: null` (the thread detail owns message bodies), so routing
+  reads it with `orchestration.getThreadProjection` and `fields: ["messages"]`, once per change of the
+  chat's last activity, at the select start; a pick waits at most `RouteMessages.wait` for loads still
+  going. It skips T3's notifications and context chips, as `generate.py` does. Never read it from the
+  shell row alone: without it routing lost 24 of 146 eval cases and the `linked` signal never fired.
+  `--route-messages-live <seconds>` reads them from the real servers, read-only, and prints counts
+  and times (`--route-messages-out <file>` writes ids and texts, mode 600, to compare with the eval).
 - `Sources/T3Notch/RouteLearning.swift`: what routing keeps on this Mac (`RouteLearning`: learned cases,
   the send log, failures) and `RouteCorrection`, which moves a note sent to the wrong chat: `queued-run.cancel`
   while its run is queued, else `run.interrupt` and one fixed notice, then the note again to the right chat.
@@ -544,6 +552,13 @@ cache, not real use: change `--route-quality` (0.71, 0.73, ...) for each latency
 turn, `--route-ab-start warm` to swap), `--route-gap S`, `--route-side N`, `--route-quality Q`, `--route-pad N`
 (made-up chats up to N) and `--route-cases "a|b"`. The provider's time varies by hundreds of ms from minute to
 minute, so compare settings in one run (as `--route-ab` does), not in runs one after the other.
+
+The `route` log also says, per select, what routing decided and what came of it, with ids and counts
+only (no title, note or screen content): `session` (candidates, how many have a message, settled,
+opened and active in the last hour) or `no routing for this select: <why>`; `messages N of M`; for each
+call `pick=lastOpened|<id> p lastOpenedP lastOpenedRank options card=move|suggest|stay|below-suggest`;
+`card moved|suggested|nothing`; `chosen by hand: cycle|list|tab`; `select ended with no send`; the
+`verdict` with its destination; and `landed accepted|chosen|corrected`.
 
 To score routing on your own past selections, run `python3 -I scripts/route-eval/generate.py`, then
 `scripts/route-eval/run.sh`; it prints the difference to the previous run. The cases are private and live
