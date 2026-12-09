@@ -685,7 +685,7 @@ final class ClipController {
         switch picker.dragsText {
         case nil: mode = key ? .box : current
         case false: mode = .box
-        case true: mode = DragSwitch.mode(current: current, start: start, pointer: p, flow: picker.dragFlow?.bounds, boxKey: key)
+        case true: mode = DragSwitch.mode(current: current, start: start, pointer: p, flow: picker.dragFlow, boxKey: key)
         }
         if mode == .box {
             // From text, the box starts outside the start word; with the box key down at the
@@ -1162,19 +1162,13 @@ final class ClipState {
         return screenPicker.selection
     }
 
-    /// The highlight's text line fragments when it is text (`ScreenPicker.textFragments`), laid
-    /// out as a selection draws them. Nil when the highlight is not text: it is drawn as a box.
+    /// Words dragged over, laid out as a text selection draws them: during a drag over text
+    /// and for the pick it gives. Nil before a drag (hover) and for a click: the unit is then
+    /// outlined (`outlines`, or one box).
     var textLines: [CGRect]? {
-        guard hoveredSaved == nil, let h = highlight else { return nil }
-        let raw: [CGRect]?
-        if !(drag != nil && dragBox), let run = screenPicker.textRun, run.bounds.isSame(as: h) {
-            raw = run.lines
-        } else if drag == nil, let s = screenPicker.selection, s.isSame(as: h) {
-            raw = screenPicker.textFragments
-        } else {
-            raw = nil
-        }
-        guard let raw, !raw.isEmpty else { return nil }
+        guard hoveredSaved == nil, let h = highlight, !(drag != nil && dragBox),
+              let raw = screenPicker.textRun?.lines, !raw.isEmpty,
+              raw.reduce(CGRect.null, { $0.union($1) }).isSame(as: h) else { return nil }
         if let cached = textLayout, cached.raw == raw { return cached.laid }
         let laid = TextSelection.fragments(raw)
         textLayout = (raw, laid)
@@ -1182,8 +1176,15 @@ final class ClipState {
     }
     @ObservationIgnored private var textLayout: (raw: [CGRect], laid: [CGRect])?
 
-    /// The text highlight looks selected: during a drag over words and after the click. Before
-    /// that (hover) it is a quieter tint.
+    /// The line boxes of a hovered or clicked unit that wraps (a link over two lines): each
+    /// line is outlined. Nil for one box.
+    var outlines: [CGRect]? {
+        guard hoveredSaved == nil, drag == nil, textLines == nil, let h = highlight,
+              let s = screenPicker.selection, s.isSame(as: h) else { return nil }
+        return screenPicker.lines
+    }
+
+    /// The dragged words look selected: during the drag and after it.
     var textSelected: Bool { drag != nil || phase == .annotate }
 
     /// Whether the page behind the text highlight on `screen` is dark, from the frozen picture
@@ -1298,6 +1299,7 @@ private struct ClipOverlayView: View {
         let highlight = state.highlight.map(local)
         let globalLines = state.textLines
         let textLines = globalLines?.map(local)
+        let outlines = state.outlines?.map(local)
         let selecting = state.phase != .clip
         ZStack(alignment: .topLeading) {
             // Select mode stays on the live screen: the frozen picture has no island in it, so
@@ -1317,6 +1319,13 @@ private struct ClipOverlayView: View {
                         TextFragmentsShape(rects: lines)
                             .blendMode(.destinationOut)
                             .transaction { $0.animation = nil }
+                    } else if let lines = outlines {
+                        ForEach(Array(lines.enumerated()), id: \.offset) { _, l in
+                            RoundedRectangle(cornerRadius: 3, style: .continuous)
+                                .frame(width: l.width, height: l.height)
+                                .offset(x: l.minX, y: l.minY)
+                                .blendMode(.destinationOut)
+                        }
                     } else if let h = highlight {
                         RoundedRectangle(cornerRadius: 6, style: .continuous)
                             .frame(width: h.width, height: h.height)
@@ -1337,12 +1346,23 @@ private struct ClipOverlayView: View {
             // when an element is under it or a drag starts, and back to a dot when nothing is.
             // Select mode keeps the real pointer and outlines in the accent colour, with a
             // tint while the screen is live, so the outline shows on any background.
-            // Text (a word, words dragged over, a line, a paragraph, a link): drawn as a text
-            // selection, one fragment per line (`TextSelection`), not as a box.
+            // Words dragged over: drawn as a text selection, one fragment per line
+            // (`TextSelection`), not as a box. Hover and a click outline the unit: a unit that
+            // wraps (a link) line by line, anything else as one box.
             if state.active, let lines = textLines, let global = globalLines {
                 TextSelectionView(fragments: lines, image: state.screenPicker.picture(for: screenRect), screenSize: screenRect.size,
                                   selected: state.textSelected, dark: state.textOnDark(global, screen: screenRect))
                     .transition(.identity)
+            } else if state.active, let lines = outlines {
+                ForEach(Array(lines.enumerated()), id: \.offset) { _, l in
+                    RoundedRectangle(cornerRadius: 3, style: .continuous)
+                        .fill(Color.accentColor.opacity(0.28))
+                        .overlay(RoundedRectangle(cornerRadius: 3, style: .continuous)
+                            .strokeBorder(Color.accentColor, lineWidth: 1.5))
+                        .frame(width: l.width, height: l.height)
+                        .offset(x: l.minX, y: l.minY)
+                        .allowsHitTesting(false)
+                }
             } else if state.active, let shape = highlight ?? (selecting ? nil : state.pointer.map({ p in
                 let l = local(CGRect(origin: p, size: .zero))
                 return CGRect(x: l.minX - 6, y: l.minY - 6, width: 12, height: 12)
@@ -1359,8 +1379,9 @@ private struct ClipOverlayView: View {
                     .frame(width: shape.width, height: shape.height)
                     .offset(x: shape.minX, y: shape.minY)
                     .allowsHitTesting(false)
-                    // A drag that leaves the text becomes a box in one fast step (`DragSwitch`).
-                    .transition(.opacity.animation(.easeOut(duration: DragSwitch.boxFade)))
+                    // A drag that leaves the text becomes a box in one fast step (`DragSwitch`);
+                    // hover keeps the outline's own animation.
+                    .transition(state.drag != nil ? .opacity.animation(.easeOut(duration: DragSwitch.boxFade)) : .opacity)
             }
             // What the highlight is, just above it (or inside, at the top of the screen).
             if state.active, let h = highlight, let label = state.highlightLabel {

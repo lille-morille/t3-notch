@@ -319,16 +319,11 @@ final class ScreenPicker {
         }
     }
 
-    /// The pick's text line fragments when the pick is text: the words dragged over, the text
-    /// selected in the app, or a level that is text (a word, a line, a paragraph, a link). Nil
-    /// when the pick is not text (an element, a picture part, a dragged region). The overlay
-    /// draws these as a text selection and every other pick as a box.
-    var textFragments: [CGRect]? {
-        if let textRun { return textRun.lines }
-        if region != nil { return nil }
-        if let preset { return preset.frames.first.map { [$0] } }
-        guard let h = selection, let i = index(of: h) else { return nil }
-        return chainLines.indices.contains(i) ? chainLines[i] : nil
+    /// The pick's line boxes when it is a unit that wraps over lines (a link, a mention): the
+    /// overlay outlines these in place of the frame. Words dragged over are a `textRun`.
+    var lines: [CGRect]? {
+        guard textRun == nil, region == nil, preset == nil, let h = selection, let i = index(of: h) else { return nil }
+        return chainParts.indices.contains(i) ? chainParts[i] : nil
     }
 
     /// The text of the level at `frame` (the read text or the link's URL), for `--pick-check`.
@@ -588,8 +583,6 @@ final class ScreenPicker {
     @ObservationIgnored private var chainTexts: [String?] = []
     /// The line boxes of each level that wraps (a link over two lines), nil elsewhere.
     private var chainParts: [[CGRect]?] = []
-    /// The text line fragments of each level that is text, nil elsewhere (`ElementChain.lines`).
-    private var chainLines: [[CGRect]?] = []
     /// The drag over text: where it started, the newest point not yet asked about, whether an
     /// answer is on its way, and the chain where it started (for the pick's context).
     @ObservationIgnored private var dragStart: CGPoint?
@@ -639,20 +632,17 @@ final class ScreenPicker {
     private func setChain(_ result: ElementChain) {
         probe = result
         let labels = result.labels.count == result.frames.count ? result.labels : result.frames.map { _ in nil }
-        var unique: [(CGRect, AXUIElement?, String?, DOMNode?, Bool, String?, [CGRect]?, [CGRect]?)] = []
+        var unique: [(CGRect, AXUIElement?, String?, DOMNode?, Bool, String?, [CGRect]?)] = []
         for (i, r) in result.frames.enumerated().reversed() where !unique.contains(where: { $0.0.isSame(as: r) }) {
-            // A text element whose lines the picture did not give (no screen recording) is
-            // drawn as one line.
-            let lines = result.lines(at: i) ?? (ImageSource.textRoles.contains(result.role(at: i) ?? "") ? [r] : nil)
             unique.append((r, result.elements.indices.contains(i) ? result.elements[i] : nil, labels[i], result.dom(at: i),
-                           result.isPicture(at: i), result.text(at: i), result.parts(at: i), lines))
+                           result.isPicture(at: i), result.text(at: i), result.parts(at: i)))
         }
         unique.reverse()
         // One level above the window: the whole screen it is on.
         if let outer = unique.last?.0,
            let screen = screens.max(by: { area($0.intersection(outer)) < area($1.intersection(outer)) }),
            !unique.contains(where: { $0.0.isSame(as: screen) }) {
-            unique.append((screen, nil, "Screen", nil, false, nil, nil, nil))
+            unique.append((screen, nil, "Screen", nil, false, nil, nil))
         }
         chain = unique.map(\.0)
         chainElements = unique.map(\.1)
@@ -661,7 +651,6 @@ final class ScreenPicker {
         chainPicture = unique.map(\.4)
         chainTexts = unique.map(\.5)
         chainParts = unique.map(\.6)
-        chainLines = unique.map(\.7)
         preferred = result.preferred.flatMap { p in
             result.frames.indices.contains(p) ? chain.firstIndex(where: { $0.isSame(as: result.frames[p]) }) : nil
         }
@@ -788,9 +777,12 @@ private final class ProbeQueue: @unchecked Sendable {
         let chain = sources.reduce(ElementChain()) { $1.refine($0, at: p) }
         guard chain.pid != 0 else { return nil }
         let control = ImageSource.controlRoles.contains(chain.role(at: 0) ?? "") ? chain.frames.first : nil
+        let container = control == nil ? TextContainer.find(chain, at: p) : nil
         let window = chain.window
-        let started = textDrag.begin(at: p, chain: chain, lines: { [image] q in image.textRuns(near: q) },
-                                     flow: { [image] start, known in image.textFlow(from: start, window: window, control: control, known: known) })
+        let started = textDrag.begin(at: p, chain: chain, container: container?.frame, lines: { [image] q in image.textRuns(near: q) },
+                                     flow: { [image] start, known in
+                                         image.textFlow(from: start, window: window, control: control, container: container, known: known)
+                                     })
         return started ? (chain, textDrag.flow) : nil
     }
 

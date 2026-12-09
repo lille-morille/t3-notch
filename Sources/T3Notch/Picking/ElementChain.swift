@@ -43,19 +43,12 @@ struct ElementChain: @unchecked Sendable {
     var texts: [String?] = []
     /// A frame that wraps over lines (a link, a mention): one box per line (nil elsewhere).
     var parts: [[CGRect]?] = []
-    /// A frame that is text (a word, a line, a paragraph, a link): its line fragments, one box
-    /// per line of text, for the overlay to draw as a text selection. Nil for a frame that is
-    /// not text. Only the drawing uses it; what is picked is the frame or its `parts`.
-    var lines: [[CGRect]?] = []
     /// The picture's text was read only roughly so far (the whole screen's pass is still on
     /// its way): ask again in a moment for the finer pick.
     var textPending = false
 
     /// The line boxes of the frame at `i`, when it wraps.
     func parts(at i: Int) -> [CGRect]? { parts.indices.contains(i) ? parts[i] : nil }
-
-    /// The text line fragments of the frame at `i`, when it is text.
-    func lines(at i: Int) -> [CGRect]? { lines.indices.contains(i) ? lines[i] : nil }
 
     /// The text read from the picture at `i`, if any.
     func text(at i: Int) -> String? { texts.indices.contains(i) ? texts[i] : nil }
@@ -84,7 +77,6 @@ struct ElementChain: @unchecked Sendable {
         r.fromPicture = []
         r.texts = []
         r.parts = []
-        r.lines = []
         return r
     }
 }

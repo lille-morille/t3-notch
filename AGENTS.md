@@ -127,10 +127,11 @@ speed (`Motion.pace`) from an ear with the dot, with the count and with a title,
   the hold is off.
 - `Sources/T3Notch/ClipMode.swift`: clip mode (⌘P) and select mode (hold ⌃⌥), and the overlay that draws
   both. What is under the pointer comes from `ScreenPicker` (see "The picker"). `TextSelection.swift`
-  draws a text pick as a text selection, and `SelectLookCheck.swift` is its `--select-look` check.
+  draws words dragged over as a text selection, and `SelectLookCheck.swift` is its `--select-look` check.
 - `Sources/T3Notch/Picking/`: the picker (`ScreenPicker.swift`), its sources (`AXSource.swift`,
   `PageSource.swift`, `ImageSource.swift`), the chain they share (`ElementChain.swift`), screen space and pictures
-  (`ScreenFrames.swift`), text in pictures (`ScreenText.swift`), `--pick-check` (`PickCheck.swift`) and select mode's eval (`SelectCase.swift`,
+  (`ScreenFrames.swift`), text in pictures (`ScreenText.swift`), drags over text (`TextDrag.swift`, `DragSwitch.swift`,
+`TextContainer.swift`), `--pick-check` (`PickCheck.swift`) and select mode's eval (`SelectCase.swift`,
   `SelectViz.swift`, `SelectEval.swift`).
 - `Sources/T3Notch/OwnAccessibility.swift`: an Accessibility call to T3 Notch's own process runs in this process,
   on the thread that makes it, and the app's views and SwiftUI's hosting views stop the app off the main thread
@@ -398,19 +399,18 @@ click moves the pick, so the note and its focus stay. The crop and the context c
 is sent. `T3Notch --select-scroll <dir>` checks it on the `--select-look` window and saves the card before
 and after one scroll.
 
-A pick that is text looks like a macOS text selection, not a box (`TextSelection.swift`). One rule decides:
-the pick has text line fragments (`ScreenPicker.textFragments`) or it does not. The fragments come from
-the words of a drag, the parts of a wrapped unit, the line boxes of a paragraph, or the OCR lines inside an
-Accessibility text element (`ElementChain.lines`). Only the drawing reads them, so they never change what
-is picked. `TextSelection.fragments` gives each line one row, joins rows next to each other halfway between
-them, and adds a little room at the outer edges. Selected (a drag, or the pick after the click) fills the
-rows with `NSColor.selectedTextBackgroundColor` and draws the frozen picture again over the color: darken
-on a light page, lighten on a dark page, chosen by the picture's brightness under the rows. Hover is the
-same color as a light tint. The shape has no animation, so a drag grows word by word at once.
+Hover and a click outline what they pick, text too: one box with radius 6, and a unit that wraps
+over lines (a link, a mention) one outline per line (`ScreenPicker.lines`, the wrapped parts). Only
+words dragged over look like a macOS text selection (`TextSelection.swift`, `ClipState.textLines`):
+during the drag and for the pick it gives. `TextSelection.fragments` gives each line one row, joins
+rows next to each other halfway between them, and adds a little room at the outer edges. The rows
+are filled with `NSColor.selectedTextBackgroundColor` and the frozen picture is drawn again over the
+color: darken on a light page, lighten on a dark page, chosen by the picture's brightness under the
+rows. The shape has no animation, so a drag grows word by word at once.
 `T3Notch --select-look <dir>` opens a test window with a light and a dark page (text it draws itself, so
-the text comes from OCR), hovers, drags and clicks on it, saves a shot of each step, prints the fragments
-and quits.
-
+the text comes from OCR), hovers a paragraph, a word, a line, a link and a code span, drags and clicks
+on it, saves a shot of each step, prints the look of each (text selection, outline per line or
+outline box) and quits.
 To test it, run `T3Notch --select --select-dry`. `--select` shows select mode 1.5 s after launch, as if the keys
 were held. `--select-dry` makes ⏎ put the selection and the comment in the island and send nothing, and saves the
 picture to `$TMPDIR/t3notch-select-check/last.png`, so a check can look at it. The island is in the picture
@@ -491,16 +491,25 @@ the other and prints the words, one box per line, and their text.
 A drag in select mode selects words or a box (`Picking/DragSwitch.swift`, the one place that
 decides, with every number in it). A press that moves less than 5 pt is a click. A drag that starts on
 text selects words in the text flow: the text block under the press and the blocks joined to it
-(`ImageSource.textFlow`: spans that overlap, a gap of at most two line heights, no edge in the picture
-between them, all in one window; a control or a pill is a flow of its own), or the Accessibility text
-element that holds the press. The words stay in the flow, and a pointer outside it counts as its nearest
-edge. More than 28 pt above or below or 44 pt beside the flow, the drag becomes a box that starts just
-outside the start word. Back within 12 and 20 pt, it is text again. The box key forces a box: Option,
-or ⌘ while a ⌃⌥ hold keeps Option down. Pressed at the press, the box starts at the press.
-`T3Notch --drag-switch <dir>` checks the rule's numbers, then drags over a test window (two paragraphs,
-a card with a divider, three buttons) as the event tap gets the events, prints PASS or FAIL per case,
-saves both states of one drag (`switch-text.png`, `switch-box.png`) and quits.
-
+(`ImageSource.textFlow`: spans overlap, a gap of at most three line heights, no edge in the picture
+between them, all in one window; a control or a pill is a flow of its own), and all the text of the
+Accessibility container around the press that holds only text (`TextContainer`: the largest
+ancestor of paragraphs, headings, list items, links, code spans and list markers in one column,
+with no control, image or field; a chat message, an article body, a list). List markers are not
+part of the words. A Cocoa text element whose ranges answer the point is the flow when no
+container holds more than it. The words stay in the flow, and a pointer outside it counts as its
+nearest edge. Prose (a flow of more than one line) becomes a box more than 72 pt above or below or
+120 pt beside the flow, and text again back within 36 and 60 pt. A small flow (a control, a
+one-line title) keeps tight margins: 28 and 44 pt out, 12 and 20 pt back, so a drag over the next
+buttons or down over a card is a box soon. The box starts just outside the start word. The box
+key forces a box: Option, or ⌘ while a ⌃⌥ hold keeps Option down. Pressed at the press, the box
+starts at the press.
+`T3Notch --drag-switch <dir>` checks the rule's numbers, then drags over two test windows as the event
+tap gets the events: a page drawn as a picture (two paragraphs, a card with a divider, three
+buttons) and a chat message with an Accessibility tree (a paragraph, a one-line paragraph, a list of
+three items, a Copy button beside it). It prints PASS or FAIL per case, with the distance where the
+card title and the button drags became a box, saves `switch-text.png` (60 pt past the text, still
+text), `switch-box.png` and `flow-message.png`, and quits.
 Select mode's eval (`Picking/SelectCase.swift`, `SelectViz.swift`, `SelectEval.swift`) replays the picker on
 frozen screens. Cases hold real screen content, so they live in `~/.local/share/t3-notch/select-eval/`
 (mode 700/600), never in the repo. Synthetic cases hold made-up text only, so they live in the repo, in
