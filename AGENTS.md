@@ -112,8 +112,8 @@ speed (`Motion.pace`) from an ear with the dot, with the count and with a title,
   fails if the window or the list moves, saves pictures to `<dir>` and quits; `--settings-hold S`
   keeps the window open S seconds after, for an Accessibility check from another process.
   The Routing tab holds routing's switch, key, endpoint, model and rules, and a line on what the model
-  reads (`RoutingPage`). Routing has no switch for what only makes it better: each chat's last message
-  always goes (`--route-without message` leaves it out in an eval).
+  reads (`RoutingPage`). Routing has no switch for what only makes it better: each chat's last three
+  messages always go (`--route-without message,messages` leaves them out in an eval).
 - `Sources/T3Notch/Permissions.swift` and `PermissionGuide.swift`: Screen Recording and Accessibility. A
   request resets the app's own TCC entry first (a grant made under another signature shows on but never
   matches), then asks again; the guide card sits by System Settings until both are on. Check the card with
@@ -170,14 +170,18 @@ speed (`Motion.pace`) from an ear with the dot, with the count and with a title,
   each one is there because the eval kept it. `RouteSignals.quick` is the part with no search: its
   guess (`RouteCaseSignals.localGuess`) shows on the card at once, and a sure guess skips the call.
   `--route-local-guess <cases.json>` prints that guess for each eval case, with no call.
-- `Sources/T3Notch/RouteMessages.swift`: each candidate chat's latest message (`RouteChat.lastMessage`).
+- `Sources/T3Notch/RouteMessages.swift`: each candidate chat's last three messages (`RouteChat.lastMessage`,
+  `earlierMessages`) and the `host:port` addresses its messages named (`hosts`, for the `host` signal:
+  one chat naming the page's address is a sure local guess; the list itself is not sent).
   T3's shell rows carry `latestVisibleMessage: null` (the thread detail owns message bodies), so routing
   reads it with `orchestration.getThreadProjection` and `fields: ["messages"]`, once per change of the
   chat's last activity, at the select start; a pick waits at most `RouteMessages.wait` for loads still
-  going. It skips T3's notifications and context chips, as `generate.py` does. Never read it from the
+  going. T3 sends the messages of the last 10 user turns or fewer. It skips T3's notifications and
+  context chips, as `generate.py` does. Never read it from the
   shell row alone: without it routing lost 24 of 146 eval cases and the `linked` signal never fired.
   `--route-messages-live <seconds>` reads them from the real servers, read-only, and prints counts
-  and times (`--route-messages-out <file>` writes ids and texts, mode 600, to compare with the eval).
+  and times (`--route-messages-out <file>` writes ids, texts and addresses, mode 600, to compare with
+  the eval).
 - `Sources/T3Notch/RouteLearning.swift`: what routing keeps on this Mac (`RouteLearning`: learned cases,
   the send log, failures) and `RouteCorrection`, which moves a note sent to the wrong chat: `queued-run.cancel`
   while its run is queued, else `run.interrupt` and one fixed notice, then the note again to the right chat.
@@ -191,8 +195,8 @@ speed (`Motion.pace`) from an ear with the dot, with the count and with a title,
   messages: use throwaway chats in a scratch project and archive them after. `--busy` sends a long task
   first, so the note queues and the correction takes it back.
 - `Sources/T3Notch/RouteCheck.swift`: `--route-check`, `--store-route-key` and `--has-route-key`.
-  `RouteEval.swift` holds its eval options (`--route-out`, `--route-without`, `--route-instructions`,
-  `--route-only`, `--route-signals`). `--route-instructions` replaces the built-in instruction
+  `RouteEval.swift` holds its eval options (`--route-out`, `--route-without`, `--route-with`,
+  `--route-instructions`, `--route-only`, `--route-signals`). `--route-instructions` replaces the built-in instruction
   (`DecisionClient.builtIn`); the rules still go after it.
 - `Sources/T3Notch/RouteIdleCheck.swift`: `--route-idle-check <chats>` (3000 is a Mac with a linked
   server) runs 20 selects on that many fake chats, with no T3, window, Keychain key or call that leaves the
@@ -210,7 +214,12 @@ speed (`Motion.pace`) from an ear with the dot, with the count and with a title,
   [--select-route-delay s]` runs select mode on fake chats with a forced answer after the click.
   `--select-route-tab` added to `--select --select-dry --select-route suggested` opens the card with no
   click, writes a note, takes the suggestion with ⇥ and ⏎ through the event queue, and exits 0 on a pass.
-  It works on a locked screen. `--select-new-chat [--select-shot <folder>]` added to the same flags feeds
+  It works on a locked screen. `--select-route-typing` added to the same flags types a 60-character note
+  one key at a time while six routing answers come through `Routing.hold`, then takes the other chat with
+  ⇥ and sends a sure answer. On each display frame it reads the card's parts as laid out
+  (`measuredForCheck`): nothing but the typed text may move (the row has fixed slots for the name, the
+  chip and the hint while routing runs), weaker answers must leave the card as it is, and ⇥ is final.
+  Run it after a change to the card or to how answers reach it. `--select-new-chat [--select-shot <folder>]` added to the same flags feeds
   ⌘N to the card's key tap from the note field and from the chat list, runs the projects' keys, picks a
   project with ⏎, and checks that the card stays open with the note, the selection and a "New chat in"
   route; with `--select-shot` it saves the picker and the card as PNG files. A chat chosen in select mode is reported to T3 only when the mode ends
@@ -603,8 +612,10 @@ The `route` log also says, per select, what routing decided and what came of it,
 only (no title, note or screen content): `session` (candidates, how many have a message, settled,
 opened and active in the last hour) or `no routing for this select: <why>`; `messages N of M`; for each
 call `pick=lastOpened|<id> p lastOpenedP lastOpenedRank options card=move|suggest|stay|below-suggest`;
-`card moved|suggested|nothing`; `chosen by hand: cycle|list|tab`; `select ended with no send`; the
-`verdict` with its destination; and `landed accepted|chosen|corrected`.
+`card moved|suggested|nothing`; `card held pick= over pick=` when a later answer did not beat the
+shown one by `Routing.holdMargin` (`Routing.hold`: the card keeps it, and the selection lands there);
+`chosen by hand: cycle|list|tab`; `select ended with no send`; the `verdict` with its destination; and
+`landed accepted|chosen|corrected`.
 
 To score routing on your own past selections, run `python3 -I scripts/route-eval/generate.py`, then
 `scripts/route-eval/run.sh`; it prints the difference to the previous run. The cases are private and live

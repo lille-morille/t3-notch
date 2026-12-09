@@ -121,6 +121,27 @@ enum RouteSignals {
     }
 
     /// The chats (keys) whose user or agent messages of the last 2 days contain `query`, by
+    /// The chats whose messages of the last 2 days named the page's `host:port` address
+    /// (`RouteMessages.hosts`, by chat key): the same port, and the same host, a local host on either side,
+    /// or a short name for the page's dotted host (`fry` for `fry.example.ts.net`). As
+    /// `same_address` in generate.py.
+    static func hosted(_ s: RouteSelection, hosts: [String: [String]]) -> [String] {
+        guard let page = s.host?.lowercased(), port(of: page) != nil else { return [] }
+        return hosts.filter { $0.value.contains { sameAddress(page, $0) } }.map(\.key).sorted()
+    }
+
+    static func sameAddress(_ page: String, _ mention: String) -> Bool {
+        func split(_ a: String) -> (String, String) {
+            guard let i = a.lastIndex(of: ":") else { return ("", "") }
+            return (String(a[..<i]), String(a[a.index(after: i)...]))
+        }
+        let (ph, pp) = split(page.lowercased()), (mh, mp) = split(mention.lowercased())
+        guard !pp.isEmpty, pp == mp else { return false }
+        let local: Set<String> = ["localhost", "127.0.0.1", "0.0.0.0"]
+        let short = { (h: String) in String(h.split(separator: ".").first ?? "") }
+        return ph == mh || local.contains(ph) || local.contains(mh) || short(ph) == mh || short(mh) == ph
+    }
+
     /// `orchestration.searchThreads` on each environment the chats are on.
     private static func search(_ query: String, pattern: NSRegularExpression?, keys: Set<String>,
                                servers: [String: RPCClient]) async -> [String] {

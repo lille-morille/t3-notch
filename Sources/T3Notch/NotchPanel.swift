@@ -1920,6 +1920,7 @@ final class PanelController {
             self?.route?.chooseManually("tab", chat: id)
             self?.store.focusedThreadId = id
         }
+        select.routing = route != nil || SelectRouteCheck.kind != nil
         // `--select-route`: a forced answer for the card, with no key and no T3.
         if let forced = SelectRouteCheck.kind {
             SelectRouteCheck.arm(forced, select: &select, panel: self) { [weak self] r in self?.clipper?.showRoute(r) }

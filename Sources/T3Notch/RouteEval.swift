@@ -57,9 +57,9 @@ struct RouteRecord: Encodable {
     }
 }
 
-/// What `--route-check` changes for an eval variant: `--route-without element,path,folder,port,message,settledMessage`
+/// What `--route-check` changes for an eval variant: `--route-without element,path,folder,port,message,settledMessage,messages`
 /// leaves those out (`message`: each chat's last message, which the app always sends; `settledMessage`: a
-/// settled chat's last message), `--route-instructions <file>` replaces the question's instructions, and
+/// settled chat's last message; `messages`: the two before it, which the app sends too), `--route-instructions <file>` replaces the question's instructions, and
 /// `--route-only <tag>` runs only the cases with that tag, and `--route-skip <tag>` leaves them out.
 struct RouteVariant {
     var without: Set<String> = []
@@ -69,6 +69,10 @@ struct RouteVariant {
     /// `--route-signals port,file,t3window,lastPick,...` (`RouteCaseSignals.all`): the case signals
     /// to send as evidence.
     var signals: Set<String> = []
+    /// `--route-with hosts,served,ocr`: case facts the app does not send (the addresses a chat's
+    /// messages named, the ports its commands named, the text on the screen). Each was tried and did not earn its cost: see
+    /// scripts/route-eval/README.md.
+    var with: Set<String> = []
 
     init() {}
 
@@ -79,6 +83,7 @@ struct RouteVariant {
         only = value("--route-only")
         skip = value("--route-skip")
         signals = Set((value("--route-signals") ?? "").split(separator: ",").map(String.init))
+        with = Set((value("--route-with") ?? "").split(separator: ",").map(String.init))
     }
 
     func runs(_ tags: [String]?) -> Bool {
@@ -101,6 +106,9 @@ struct RouteCaseSignals: Codable, Sendable {
     var corrected: Pick?
     /// The chats whose latest message, less than an hour old, links to the selected page.
     var linked: [String]?
+    /// The chats whose messages of the last 2 days named the page's `host:port` address
+    /// (`RouteSignals.hosted`). No evidence line: the chat line lists its addresses.
+    var host: [String]?
 
     /// Every signal the eval knows (`--route-signals`).
     static let all: Set<String> = ["port", "file", "t3window", "lastPick", "corrected", "linked"]
@@ -121,10 +129,14 @@ struct RouteCaseSignals: Codable, Sendable {
     /// The chat the signals name before the model is asked, for the card at once, and whether it
     /// is sure enough to skip the call. Sure: the T3 Code window's chat, or a fresh link or last
     /// selection that no other signal contradicts (right in 24 of 24 eval cases, above the
-    /// model's sure answers at 0.94). A correction or a lone port is a guess the model checks.
+    /// model's sure answers at 0.94), or the one chat that named the page's address (`host`). A correction or a lone port is a guess the model checks.
     /// Before the searches are back (`port` and `file` nil), it is the guess for the card only.
     func localGuess() -> (key: String, sure: Bool)? {
         if let t = t3window, t.count == 1 { return (t[0], true) }
+        // One chat named the page's address: its agent started or showed that server. Right in
+        // every eval case where it fired, as a hard rule before the model (6 of 6 with 2 days of
+        // messages, 2 of 2 with the turns T3 sends).
+        if let h = host, h.count == 1 { return (h[0], true) }
         let fresh = Set(linked ?? [])
         var last = lastPick?.chats.first
         if let l = last, !fresh.isEmpty, !fresh.contains(l) { last = nil }
