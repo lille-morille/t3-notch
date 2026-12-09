@@ -50,6 +50,7 @@ final class ImageSource: ChainSource, @unchecked Sendable {
         r.elements = parts.map { _ in nil } + chain.elements
         r.labels = parts.map { _ in "Area" } + (chain.labels.count == n ? chain.labels : chain.frames.map { _ in nil })
         r.dom = parts.map { _ in nil } + (0..<n).map { chain.dom(at: $0) }
+        r.roles = parts.map { _ in nil } + (0..<n).map { chain.role(at: $0) }
         r.fromPicture = parts.map { _ in true } + chain.frames.map { _ in false }
         // The first part with both sides at least 14 pt: about a control or a line of text.
         r.preferred = parts.firstIndex { min($0.width, $0.height) >= 14 } ?? parts.count - 1
@@ -59,12 +60,10 @@ final class ImageSource: ChainSource, @unchecked Sendable {
     /// The pick stops at something the picture can split: no element, a large one, or an
     /// image or unknown element.
     private func isCoarse(_ chain: ElementChain) -> Bool {
-        guard chain.axHit, let element = chain.elements.first ?? nil else { return true }
+        guard chain.axHit, (chain.elements.first ?? nil) != nil || chain.role(at: 0) != nil else { return true }
         let f = chain.frames[0]
         if f.width * f.height >= 150 * 100 { return true }
-        var role: CFTypeRef?
-        AXUIElementCopyAttributeValue(element, kAXRoleAttribute as CFString, &role)
-        return ["AXImage", "AXUnknown", "AXLayoutArea"].contains(role as? String ?? "")
+        return ["AXImage", "AXUnknown", "AXLayoutArea"].contains(chain.role(at: 0) ?? "")
     }
 
     // MARK: The picture

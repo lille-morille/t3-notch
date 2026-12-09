@@ -318,6 +318,10 @@ MainActor.assumeIsolated { SelectRouteCheck.renderIfAsked() }
 
 // `--pick-check x,y ...` prints what the picker finds at each point and quits (see PickCheck.swift).
 MainActor.assumeIsolated { PickCheck.runIfAsked() }
+// `--select-case <dir>` saves the screen as a select eval case, `--select-viz <dir>` draws what each
+// source finds on a case, and quit (see Picking/SelectCase.swift, SelectViz.swift).
+MainActor.assumeIsolated { SelectCaseCapture.runIfAsked() }
+MainActor.assumeIsolated { SelectViz.runIfAsked() }
 
 // `--new-chat-payload` and `--picker-check` print what a new chat would get and quit (see NewChatCheck.swift).
 MainActor.assumeIsolated { NewChatCheck.runIfAsked() }

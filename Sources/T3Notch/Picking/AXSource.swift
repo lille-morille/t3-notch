@@ -260,12 +260,13 @@ final class AXSource: ChainSource, @unchecked Sendable {
             }
         }
         var labels = info.map(\.label)
+        var roles = info.map(\.role)
         let preferred = Self.preferredIndex(info, frames: frames, window: window)
         if frames.last.map({ !$0.isSame(as: window) }) ?? true {
-            frames.append(window); elements.append(nil); labels.append("Window")
+            frames.append(window); elements.append(nil); labels.append("Window"); roles.append(nil)
         }
         var result = ElementChain(pid: pid, windowID: windowID, window: window, frames: frames, elements: elements,
-                                  labels: labels, preferred: preferred)
+                                  labels: labels, roles: roles, preferred: preferred)
         result.outerFrames = outer
         if let (e, f) = webArea {
             result.webAreaElement = e
