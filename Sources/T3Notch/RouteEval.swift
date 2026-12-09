@@ -57,8 +57,9 @@ struct RouteRecord: Encodable {
     }
 }
 
-/// What `--route-check` changes for an eval variant: `--route-without element,path,folder,port,message`
-/// leaves those out (`message`: each chat's last message, which the app always sends), `--route-instructions <file>` replaces the question's instructions, and
+/// What `--route-check` changes for an eval variant: `--route-without element,path,folder,port,message,settledMessage`
+/// leaves those out (`message`: each chat's last message, which the app always sends; `settledMessage`: a
+/// settled chat's last message), `--route-instructions <file>` replaces the question's instructions, and
 /// `--route-only <tag>` runs only the cases with that tag, and `--route-skip <tag>` leaves them out.
 struct RouteVariant {
     var without: Set<String> = []

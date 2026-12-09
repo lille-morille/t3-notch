@@ -455,14 +455,20 @@ def main():
         return best
 
     def last_message(thread_id, at):
-        row = db.execute("select payload_json from orchestration_v2_projection_messages where thread_id=? and "
-                         "created_at<? and streaming=0 and role in ('user','assistant') order by created_at desc limit 1",
-                         (thread_id, datetime.fromtimestamp(at / 1000, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z")
-                         ).fetchone()
-        if not row:
-            return None
-        text = strip_chips(json.loads(row["payload_json"]).get("text") or "")
-        return text[:LAST_MESSAGE_CHARS] or None
+        """The chat's latest finished message of the user or the agent before `at`, as the app
+        reads it (`RouteMessages.latest`): T3's notifications are not the user's or agent's words."""
+        rows = db.execute("select payload_json from orchestration_v2_projection_messages where thread_id=? and "
+                          "created_at<? and streaming=0 and role in ('user','assistant') order by created_at desc limit 20",
+                          (thread_id, datetime.fromtimestamp(at / 1000, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z")
+                          ).fetchall()
+        for row in rows:
+            payload = json.loads(row["payload_json"])
+            if payload.get("notification"):
+                continue
+            text = strip_chips(payload.get("text") or "")
+            if text:
+                return text[:LAST_MESSAGE_CHARS]
+        return None
 
     def chat_list(at, right_id):
         """The chats that existed just before `at`, with what was true of them then, most recent
