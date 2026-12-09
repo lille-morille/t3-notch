@@ -352,6 +352,16 @@ final class Store {
             || newChatProject(key).flatMap { rpc(for: $0["environmentId"].string)?.isOpen } == true
     }
 
+    /// Select mode runs. T3 comes to the front when it shows a chat, so a chat chosen there (⇥ on
+    /// routing's chip, the card's list) would take the keyboard from the comment card, and the
+    /// card would close with the note. The chat is reported to T3 when select mode ends.
+    var holdsT3Opens = false {
+        didSet { if !holdsT3Opens, openWaits { openWaits = false; reportOpenToT3() } }
+    }
+    private var openWaits = false
+    /// `--select-route-tab`: the chat reported to T3 as opened, also on fake chats.
+    var onReportOpenForCheck: ((String) -> Void)?
+
     /// True while `focusLastOpened` sets the focused chat.
     private var followingT3 = false
     private var openReport: Task<Void, Never>?
@@ -365,12 +375,14 @@ final class Store {
     /// mode reports only the chat it stops on. A failure is silent and is not sent again.
     private func reportOpenToT3() {
         openReport?.cancel()
-        guard !Store.demo, !Store.readOnly, let id = focusedThreadId else { return }
+        guard !Store.readOnly, let id = focusedThreadId else { return }
         openReport = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(600))
+            guard !Task.isCancelled, let self, self.targetThreadId == id else { return }
+            if self.holdsT3Opens { self.openWaits = true; return }
+            self.onReportOpenForCheck?(id)
             // The chat's own server hears of it: a linked environment for a chat that lives there.
-            guard !Task.isCancelled, let self, self.targetThreadId == id, let thread = self.threads[id],
-                  let target = self.target else { return }
+            guard !Store.demo, let thread = self.threads[id], let target = self.target else { return }
             // `visitedAt` is the read mark. Send back the one T3 has, so the chat stays unread
             // or read as it was. A chat with none gets the mark T3 itself sets on an open.
             let visitedAt = thread["lastVisitedAt"].string ?? thread["updatedAt"].string
