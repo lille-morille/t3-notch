@@ -111,21 +111,8 @@ struct ThreadRow: View {
         }
     }
 
-    /// T3's sidebar statuses and colours (`resolveThreadStatusPill` in
-    /// `apps/web/src/components/Sidebar.logic.ts`): a question is "Awaiting Input" in indigo,
-    /// an approval "Pending Approval" in amber.
-    var status: (String, Color)? {
-        if let request = thread["pendingRuntimeRequest"].object {
-            return request["kind"]?.string == "user_input" ? ("Awaiting Input", Self.indigo) : ("Pending Approval", Self.amber)
-        }
-        switch thread["activityRunStatus"].string ?? thread["status"].string {
-        case "preparing", "starting": return ("Setting up", .blue)
-        case "running", "queued": return ("Working", .blue)
-        case "waiting": return ("Waiting", .secondary)
-        case "failed": return ("Failed", .red)
-        default: return nil
-        }
-    }
+    /// The chat's state in T3's words and colours (`Store.chatState`, the one rule).
+    var status: (String, Color)? { Store.chatState(thread)?.label }
 
     /// T3's dark-theme indigo-300 and amber-300.
     static let indigo = Color(red: 0.65, green: 0.71, blue: 0.99)
@@ -172,5 +159,21 @@ struct ThreadRow: View {
         if seconds < 3600 { return "\(seconds / 60)m" }
         if seconds < 86_400 { return "\(seconds / 3600)h" }
         return "\(seconds / 86_400)d"
+    }
+}
+
+extension Store.ChatState {
+    /// The row's words and colour, as T3's sidebar.
+    var label: (String, Color) {
+        switch self {
+        case .approval: ("Pending Approval", ThreadRow.amber)
+        case .input: ("Awaiting Input", ThreadRow.indigo)
+        case .request: ("Guest Request", .secondary)
+        case .waiting: ("Waiting", .secondary)
+        case .preparing: ("Setting up", .blue)
+        case .working: ("Working", .blue)
+        case .limited: ("Limited", .orange)
+        case .failed: ("Failed", .red)
+        }
     }
 }
