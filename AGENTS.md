@@ -130,6 +130,19 @@ speed (`Motion.pace`) from an ear with the dot, with the count and with a title,
 - `Sources/T3Notch/Picking/`: the picker (`ScreenPicker.swift`), its sources (`AXSource.swift`,
   `PageSource.swift`, `ImageSource.swift`), the chain they share (`ElementChain.swift`), screen space and pictures
   (`ScreenFrames.swift`), and `--pick-check` (`PickCheck.swift`).
+- `Sources/T3Notch/OwnAccessibility.swift`: an Accessibility call to T3 Notch's own process runs in this process,
+  on the thread that makes it, and the app's views and SwiftUI's hosting views stop the app off the main thread
+  (EXC_BREAKPOINT in `_dispatch_assert_queue_fail`). So every Accessibility call from a background queue that can
+  reach the app's own windows goes through `OwnAccessibility.run`: select mode's sources, the pick reader, the
+  selection read and the new-chat front window read. An accessibility override in a view of the app is
+  `nonisolated` and touches the view's state only on the main thread (`EarHitView`, `NotchApplication`).
+  `--ax-thread-check <dir>` calls the app's accessibility API from a background thread at every view of every
+  window, with the island closed and open; run it after a change to a view's accessibility or to an AX call.
+- `Sources/T3Notch/CrashReports.swift`: at start the app logs a line (category `crash`) for each crash report
+  of its bundle id since the last start: the file, the exception and the top frame in the app (`log show
+  --predicate 'category == "crash"' --last 1d`). `scripts/crash-reports.sh [host] [count]` prints the crashing
+  thread of the newest reports of a Mac over ssh; `--crash-reports <dir>` prints the lines for a folder of
+  reports. Nothing leaves the Mac.
 - `Sources/T3Notch/SelectTrigger.swift`: reports while the select keys are held in any app. They are ⌃⌥ by
   default; the settings window records others (two or more of ⌃⌥⇧⌘, `Settings.selectHoldKeys`).
 - `Sources/T3Notch/SelectMode.swift`: select mode's event tap and comment field. The

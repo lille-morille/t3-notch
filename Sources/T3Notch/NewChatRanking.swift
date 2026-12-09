@@ -217,12 +217,14 @@ final class NewChatRouting {
         DispatchQueue.global(qos: .userInitiated).async {
             let element = AXUIElementCreateApplication(pid)
             AXUIElementSetMessagingTimeout(element, 0.3)
-            var window: CFTypeRef?, value: CFTypeRef?
-            var title = ""
-            if AXUIElementCopyAttributeValue(element, kAXFocusedWindowAttribute as CFString, &window) == .success,
-               let window, CFGetTypeID(window) == AXUIElementGetTypeID(),
-               AXUIElementCopyAttributeValue(window as! AXUIElement, kAXTitleAttribute as CFString, &value) == .success {
-                title = value as? String ?? ""
+            // T3 Notch in front (its settings window): its own elements, on the main thread.
+            let title = OwnAccessibility.run(pid: pid) { () -> String in
+                var window: CFTypeRef?, value: CFTypeRef?
+                guard AXUIElementCopyAttributeValue(element, kAXFocusedWindowAttribute as CFString, &window) == .success,
+                      let window, CFGetTypeID(window) == AXUIElementGetTypeID(),
+                      AXUIElementCopyAttributeValue(window as! AXUIElement, kAXTitleAttribute as CFString, &value) == .success
+                else { return "" }
+                return value as? String ?? ""
             }
             let read = title
             Task { @MainActor in then(name, read) }

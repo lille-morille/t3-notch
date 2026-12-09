@@ -110,10 +110,21 @@ enum Motion {
 /// overlay over the screen, so a pick on the island found nothing inside it. A point on the
 /// open island goes to the island's own window: its text, its buttons, and the elements of a
 /// page in it.
+///
+/// An Accessibility call from inside the app runs on the thread that makes it, so this may run
+/// off the main thread: it answers on the main thread (`OwnAccessibility`).
 final class NotchApplication: NSApplication {
     weak var island: NSWindow?
 
-    override func accessibilityHitTest(_ point: NSPoint) -> Any? {
+    nonisolated override func accessibilityHitTest(_ point: NSPoint) -> Any? {
+        nonisolated(unsafe) var hit: Any?
+        OwnAccessibility.run(true) {
+            MainActor.assumeIsolated { hit = self.hitOnMain(point) }
+        }
+        return hit
+    }
+
+    private func hitOnMain(_ point: NSPoint) -> Any? {
         if let island, let primary = NSScreen.screens.first, let open = IslandWindow.current,
            open.rect.contains(CGPoint(x: point.x, y: primary.frame.maxY - point.y)),
            let hit = island.accessibilityHitTest(point) {
