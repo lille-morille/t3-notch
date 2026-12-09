@@ -39,6 +39,14 @@ struct ElementChain: @unchecked Sendable {
     var treeBuilding = false
     /// Which frames are parts of the picture (`ImageSource`), not elements.
     var fromPicture: [Bool] = []
+    /// The text of each frame that was read from the picture (nil elsewhere).
+    var texts: [String?] = []
+    /// The picture's text was read only roughly so far (the whole screen's pass is still on
+    /// its way): ask again in a moment for the finer pick.
+    var textPending = false
+
+    /// The text read from the picture at `i`, if any.
+    func text(at i: Int) -> String? { texts.indices.contains(i) ? texts[i] : nil }
 
     /// Whether the frame at `i` is a part of the picture.
     func isPicture(at i: Int) -> Bool { fromPicture.indices.contains(i) && fromPicture[i] }
@@ -62,6 +70,7 @@ struct ElementChain: @unchecked Sendable {
         r.roles = page.frames.map { _ in nil } + (roles.count == frames.count ? Array(roles[start...]) : frames[start...].map { _ in nil })
         r.preferred = page.preferred ?? 0
         r.fromPicture = []
+        r.texts = []
         return r
     }
 }

@@ -157,6 +157,7 @@ enum SelectViz {
         switch s {
         case .ax: .systemGreen
         case .vision: .systemRed
+        case .ocr: .systemGreen
         case .dom: .systemBlue
         case .text: .systemPurple
         case .region: .systemOrange

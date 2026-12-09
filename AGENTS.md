@@ -129,7 +129,7 @@ speed (`Motion.pace`) from an ear with the dot, with the count and with a title,
   both. What is under the pointer comes from `ScreenPicker` (see "The picker").
 - `Sources/T3Notch/Picking/`: the picker (`ScreenPicker.swift`), its sources (`AXSource.swift`,
   `PageSource.swift`, `ImageSource.swift`), the chain they share (`ElementChain.swift`), screen space and pictures
-  (`ScreenFrames.swift`), `--pick-check` (`PickCheck.swift`) and select mode's eval (`SelectCase.swift`,
+  (`ScreenFrames.swift`), text in pictures (`ScreenText.swift`), `--pick-check` (`PickCheck.swift`) and select mode's eval (`SelectCase.swift`,
   `SelectViz.swift`, `SelectEval.swift`).
 - `Sources/T3Notch/SelectTrigger.swift`: reports while the select keys are held in any app. They are ⌃⌥ by
   default; the settings window records others (two or more of ⌃⌥⇧⌘, `Settings.selectHoldKeys`).
@@ -389,9 +389,16 @@ returns a better one. Their order, timeouts, the tree switches and the merge liv
   Chromium Embedded Framework (Spotify) reject that and take `AXEnhancedUserInterface`. The picker turns
   that on at the first probe in such an app, asks again while the tree builds (up to about 1 s), and turns
   it off at `end()` if it was off before.
-- Where the tree stops at something coarse (no element, one of 150x100 pt or more, an image), `ImageSource`
-  adds parts of the picture taken at the start: the edges near the point joined at six distances, and the
-  flat area of one color. They are `vision` picks. The sent record says `picked_by` (`ax`, `dom`, `vision` or `region`), and
+- Text that Accessibility knows wins as the whole element at any size. A long paragraph is one unit.
+- Where the tree stops at something coarse (no element, a container of 150x100 pt or more, an image),
+  `ImageSource` reads the text in the picture with Vision (`ScreenText.swift`). Text under the pointer gives
+  the word, the line and the paragraph or pill around it. These are `ocr` picks, and they carry the text.
+  Only where there is no text does it add parts of the picture: the edges near the point joined at six
+  distances, and the flat area of one color. A part whose edge cuts a word is dropped. These are `vision` picks.
+  The accurate pass over the whole screen runs off the main thread when select mode starts (120 to 210 ms on
+  fry). Until it ends, a fast pass reads a 300 pt band of the screen's width around the pointer (11 to 15 ms),
+  and the picker asks again when the full text is in. The sent record says `picked_by` (`ax`, `dom`, `ocr`,
+  `vision` or `region`), and
   routing keeps it as `pickedBy` in its eval cases (`PickFacts` → `RouteSelection`). Scored on 322
   Accessibility boxes in seven apps: 51% at the first level picked, 72% within the levels, 1.3 ms a pick.
   Vision's subject, saliency and rectangle requests found 0 to 12%. SAM 2.1 tiny (Core ML, Apache-2.0)

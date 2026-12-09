@@ -18,6 +18,9 @@ enum PickSource: String, Sendable {
     case window
     /// A part of the screen's picture (its edges and flat areas), where no element was found.
     case vision
+    /// Text read from the screen's picture (a word, a line, a paragraph, a pill around it),
+    /// where no element holds it.
+    case ocr
 }
 
 /// What the picker has picked: where it is, what it is called, and how it was found.
@@ -181,14 +184,14 @@ final class ScreenPicker {
     /// says whether the pick is another element now.
     func point(at p: CGPoint, accept: @escaping @MainActor () -> Bool, changed: @escaping @MainActor (Bool) -> Void) {
         lastPoint = p
-        queue.probe(at: p) { [weak self] result in
+        queue.probe(at: p, hover: true) { [weak self] result in
             guard let self, accept() else { return }
             let before = self.selection
             self.setChain(result)
             changed(self.selection.map { now in before.map { !$0.isSame(as: now) } ?? true } ?? false)
-            // The app builds its element tree now (up to about 1 s): a still pointer gets the
-            // finer pick as it comes.
-            if result.treeBuilding {
+            // The app builds its element tree now (up to about 1 s), or the screen's text is
+            // still being read (about 0.2 s): a still pointer gets the finer pick as it comes.
+            if result.treeBuilding || result.textPending {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
                     guard let self, let last = self.lastPoint, accept() else { return }
                     self.point(at: last, accept: accept, changed: changed)
@@ -450,6 +453,8 @@ final class ScreenPicker {
     @ObservationIgnored private var chainDOM: [DOMNode?] = []
     /// Which levels are parts of the picture, not elements.
     @ObservationIgnored private var chainPicture: [Bool] = []
+    /// The text read from the picture at each level (nil where none was read).
+    @ObservationIgnored private var chainTexts: [String?] = []
     private var chainLabels: [String?] = []
     /// The chain index of the answer's preferred element, if any.
     private var preferred: Int?
@@ -484,30 +489,33 @@ final class ScreenPicker {
     private func source(at i: Int) -> PickSource {
         if chainDOM.indices.contains(i), chainDOM[i] != nil { return .dom }
         if chainElements.indices.contains(i), chainElements[i] != nil { return .ax }
-        if chainPicture.indices.contains(i), chainPicture[i] { return .vision }
+        if chainPicture.indices.contains(i), chainPicture[i] {
+            return chainTexts.indices.contains(i) && chainTexts[i] != nil ? .ocr : .vision
+        }
         return .window
     }
 
     private func setChain(_ result: ElementChain) {
         probe = result
         let labels = result.labels.count == result.frames.count ? result.labels : result.frames.map { _ in nil }
-        var unique: [(CGRect, AXUIElement?, String?, DOMNode?, Bool)] = []
+        var unique: [(CGRect, AXUIElement?, String?, DOMNode?, Bool, String?)] = []
         for (i, r) in result.frames.enumerated().reversed() where !unique.contains(where: { $0.0.isSame(as: r) }) {
             unique.append((r, result.elements.indices.contains(i) ? result.elements[i] : nil, labels[i], result.dom(at: i),
-                           result.isPicture(at: i)))
+                           result.isPicture(at: i), result.text(at: i)))
         }
         unique.reverse()
         // One level above the window: the whole screen it is on.
         if let outer = unique.last?.0,
            let screen = screens.max(by: { area($0.intersection(outer)) < area($1.intersection(outer)) }),
            !unique.contains(where: { $0.0.isSame(as: screen) }) {
-            unique.append((screen, nil, "Screen", nil, false))
+            unique.append((screen, nil, "Screen", nil, false, nil))
         }
         chain = unique.map(\.0)
         chainElements = unique.map(\.1)
         chainLabels = unique.map(\.2)
         chainDOM = unique.map(\.3)
         chainPicture = unique.map(\.4)
+        chainTexts = unique.map(\.5)
         preferred = result.preferred.flatMap { p in
             result.frames.indices.contains(p) ? chain.firstIndex(where: { $0.isSame(as: result.frames[p]) }) : nil
         }
@@ -591,10 +599,25 @@ private final class ProbeQueue: @unchecked Sendable {
     let page = PageSource()
     let image = ImageSource()
     private lazy var sources: [ChainSource] = [WindowSource(), ax, page, image]
+    /// The newest point and its answer's callback, to ask again when the screen's text is read.
+    private var last: (CGPoint, @MainActor (ElementChain) -> Void)?
 
-    func probe(at point: CGPoint, _ done: @escaping @MainActor (ElementChain) -> Void) {
+    init() {
+        image.onText = { [weak self] in
+            guard let self else { return }
+            self.lock.lock()
+            let again = self.last
+            self.lock.unlock()
+            if let (p, done) = again { self.probe(at: p, hover: true, done) }
+        }
+    }
+
+    /// Probes `point`. With `hover`, it probes the newest such point again when the screen's
+    /// text is read.
+    func probe(at point: CGPoint, hover: Bool = false, _ done: @escaping @MainActor (ElementChain) -> Void) {
         lock.lock()
         next = (point, done) // replaces any point not yet probed
+        last = hover ? (point, done) : nil
         let start = !running
         running = true
         lock.unlock()

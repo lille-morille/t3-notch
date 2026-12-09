@@ -30,6 +30,10 @@ enum SelectEval {
             setExpect(URL(fileURLWithPath: args[i + 1]), specs: Array(args[(i + 2)...]).filter { $0.contains("=") })
             exit(0)
         }
+        if let i = args.firstIndex(of: "--select-ocr-time"), args.indices.contains(i + 1) {
+            ocrTime(URL(fileURLWithPath: args[i + 1]))
+            exit(0)
+        }
         guard let i = args.firstIndex(of: "--select-eval") else { return }
         var dirs = args[(i + 1)...].prefix { !$0.hasPrefix("--") }.map { URL(fileURLWithPath: $0) }
         if dirs.isEmpty {
@@ -44,7 +48,9 @@ enum SelectEval {
         exit(0)
     }
 
-    enum Logic: String { case today, new }
+    /// `today`: the picker as it is, after the screen's text is read. `fast`: its first answer,
+    /// with only the fast pass of the text around the pointer.
+    enum Logic: String { case today, fast }
 
     struct Row {
         var caseName: String
@@ -102,6 +108,8 @@ enum SelectEval {
         init(_ c: SelectCase, image: CGImage, logic: Logic) {
             self.c = c
             self.logic = logic
+            images.waitsForText = true
+            images.fastOnly = logic == .fast
             images.use([FrozenScreen(rect: c.screen.rect, image: image)])
         }
         func at(_ pt: SelectCase.Point) -> ReplayedPick.Level? {
@@ -115,24 +123,15 @@ enum SelectEval {
         case .dom: "page"
         case .vision: "segmentation"
         case .window: "fallback"
-        case .text: "OCR"
+        case .ocr: "OCR"
+        case .text: "selected text"
         case .region: "region"
         }
     }
 
-    static func area(_ r: CGRect) -> Double { r.isNull || r.isEmpty ? 0 : Double(r.width * r.height) }
-
-    static func iou(_ a: CGRect, _ b: CGRect) -> Double {
-        let i = area(a.intersection(b))
-        let u = area(a) + area(b) - i
-        return u > 0 ? i / u : 0
-    }
-
-    /// The box's edge runs through the word's ink: it holds some of it (more than 1.5 pt in from
-    /// its edge), not all of it (with 1.5 pt to spare).
-    static func cuts(_ box: CGRect, _ word: CGRect) -> Bool {
-        word.intersects(box.insetBy(dx: 1.5, dy: 1.5)) && !box.insetBy(dx: -1.5, dy: -1.5).contains(word)
-    }
+    static func area(_ r: CGRect) -> Double { SelectGeometry.area(r) }
+    static func iou(_ a: CGRect, _ b: CGRect) -> Double { SelectGeometry.iou(a, b) }
+    static func cuts(_ box: CGRect, _ word: CGRect) -> Bool { SelectGeometry.cuts(box, word) }
 
     static func table(_ rows: [Row], logic: Logic) -> String {
         func pad(_ s: String, _ n: Int) -> String { s.count >= n ? String(s.prefix(n)) : s + String(repeating: " ", count: n - s.count) }
@@ -155,6 +154,47 @@ enum SelectEval {
         out.append("score: \(pass)/\(rows.count) pass, mean IoU \(String(format: "%.2f", mean)) (\(counts)); "
             + "replay median \(String(format: "%.1f", ms.isEmpty ? 0 : ms[ms.count / 2])) ms, max \(String(format: "%.1f", ms.last ?? 0)) ms")
         return out.joined(separator: "\n")
+    }
+
+    // MARK: Timing
+
+    /// `--select-ocr-time <case dir>`: Vision's text recognition on the whole screen, on a
+    /// 600x300 pt region and on a 300 pt band of the screen's width around each named point,
+    /// fast and accurate, median of three runs.
+    static func ocrTime(_ dir: URL) {
+        guard let c = try? SelectCase.load(dir), let image = c.picture(in: dir) else { print("select-ocr-time: cannot load"); return }
+        let screen = c.screen.rect
+        func ms(_ work: () -> Int) -> (Double, Int) {
+            var times: [Double] = [], n = 0
+            for _ in 0..<3 {
+                let start = ContinuousClock.now
+                n = work()
+                times.append((ContinuousClock.now - start).seconds * 1000)
+            }
+            return (times.sorted()[1], n)
+        }
+        _ = ScreenText.lines(in: image, screen: screen, fast: true) // load the models
+        for fast in [true, false] {
+            let (t, n) = ms { ScreenText.lines(in: image, screen: screen, fast: fast).count }
+            print("ocr \(fast ? "fast" : "accurate") full screen \(Int(screen.width))x\(Int(screen.height)): \(Int(t)) ms, \(n) lines")
+        }
+        let named = c.points.filter { !$0.name.hasPrefix("g") || !$0.name.contains(",") }.prefix(8)
+        for fast in [true, false] {
+            var all: [Double] = []
+            for pt in named {
+                let region = CGRect(x: pt.x - 300, y: pt.y - 150, width: 600, height: 300)
+                all.append(ms { ScreenText.lines(in: image, screen: screen, fast: fast, region: region).count }.0)
+            }
+            all.sort()
+            print("ocr \(fast ? "fast" : "accurate") region 600x300 at \(all.count) points: median \(Int(all[all.count / 2])) ms, max \(Int(all.last ?? 0)) ms")
+            var band: [Double] = []
+            for pt in named {
+                let region = CGRect(x: screen.minX, y: pt.y - 150, width: screen.width, height: 300)
+                band.append(ms { ScreenText.lines(in: image, screen: screen, fast: fast, region: region).count }.0)
+            }
+            band.sort()
+            print("ocr \(fast ? "fast" : "accurate") band \(Int(screen.width))x300 at \(band.count) points: median \(Int(band[band.count / 2])) ms, max \(Int(band.last ?? 0)) ms")
+        }
     }
 
     // MARK: Writing expected boxes

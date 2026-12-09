@@ -1,17 +1,22 @@
 import AppKit
 import ApplicationServices
 
-/// Parts of the screen's picture under the point, for what the element tree does not show: a
-/// canvas, a video, a page whose tree is off, text in an image, an app with no tree. It runs
-/// last and adds levels only inside a coarse pick: no element, an element of 150x100 pt or more,
-/// or an image or unknown element. It never replaces an element or a page element.
+/// The screen's picture under the point, for what the element tree does not show: a canvas, a
+/// video, a page whose tree is off, text in an image, an app with no tree. It runs last and adds
+/// levels only inside a coarse pick: no element (a large window), a large container (a group, a
+/// scroll area, a web area of 150x100 pt or more), or an unknown element. Text that
+/// Accessibility knows (static text, a link, a button, a menu bar item) is never coarse, whatever
+/// its size. It never replaces an element or a page element.
 ///
-/// A part is the box of the edges near the point, where edges up to 1, 2, 3, 4, 6 or 9 pt
-/// apart count as one part (a glyph, a word, a line, a block), or the flat area of one color
-/// around the point (a button's or a card's background). Scored on 322 Accessibility boxes in
-/// seven apps on fry: 51% found at the first level picked (overlap of at least half), 72%
-/// within its levels, 1.3 ms a pick (median), 5 to 15 ms a screen once. Vision's subject,
-/// saliency and rectangle requests found 0 to 12%; see the picker notes in AGENTS.md.
+/// Text first: Vision reads the picture's text (the whole screen once, in the background, when
+/// picking begins; a fast pass over the region around the pointer until then). On text, the
+/// levels are the word, the line, the paragraph and a pill or button drawn around a line, and the
+/// paragraph (or the pill) wins. Elsewhere the levels are the picture's parts: the box of the
+/// edges near the point, where edges up to 1, 2, 3, 4, 6 or 9 pt apart count as one part, or
+/// the flat area of one color around the point. A part whose edge runs through a word is never
+/// offered. An image element keeps the pick; the text in it comes as smaller levels.
+///
+/// Scored by `--select-eval` (see `SelectEval.swift`).
 final class ImageSource: ChainSource, @unchecked Sendable {
     /// One screen's picture at one pixel per point: colors and where the color steps.
     private struct EdgeMap {
@@ -24,52 +29,285 @@ final class ImageSource: ChainSource, @unchecked Sendable {
 
     private var screens: [FrozenScreen] = []
     private var maps: [Int: EdgeMap] = [:]
+    private var inks: [Int: InkMap] = [:]
     /// A visit mark per pixel, so a search needs no set. Sized for the largest screen.
     private var seen: [UInt32] = []
     private var mark: UInt32 = 0
 
-    /// The pictures to cut parts from (taken when picking began).
+    // Text. `fullText` and `generation` are shared with the text queue, under `textLock`; the
+    // rest is used on the probe queue only.
+    private let textQueue = DispatchQueue(label: "t3notch.screen-text", qos: .userInitiated)
+    private let textLock = NSLock()
+    private var fullText: [Int: [ScreenText.Line]] = [:]
+    private var generation = 0
+    private var regionText: [(screen: Int, region: CGRect, lines: [ScreenText.Line])] = []
+    /// Waits for the whole screen's text before a pick (the eval: the same answer each run).
+    var waitsForText = false
+    /// Reads only the fast pass around the pointer (the eval of the first answer).
+    var fastOnly = false
+    /// Comes on the text queue when a screen's text is read, so a pending pick can ask again.
+    var onText: (@Sendable () -> Void)?
+
+    /// The pictures to cut parts from (taken when picking began). Their text is read at once,
+    /// off the probe queue.
     func use(_ screens: [FrozenScreen]) {
         self.screens = screens
         maps = [:]
+        inks = [:]
+        regionText = []
+        textLock.lock()
+        generation += 1
+        let g = generation
+        fullText = [:]
+        textLock.unlock()
+        guard !fastOnly else { return }
+        for (i, screen) in screens.enumerated() {
+            guard let image = screen.image else { continue }
+            textQueue.async { [weak self] in
+                let lines = ScreenText.lines(in: image, screen: screen.rect)
+                guard let self else { return }
+                self.textLock.lock()
+                let current = self.generation == g
+                if current { self.fullText[i] = lines }
+                self.textLock.unlock()
+                if current { self.onText?() }
+            }
+        }
     }
 
     func refine(_ chain: ElementChain, at p: CGPoint) -> ElementChain {
-        guard chain.pid != 0, !chain.frames.isEmpty, !chain.dom.contains(where: { $0 != nil }) else { return chain }
-        let outer = chain.frames[0]
-        guard isCoarse(chain) else { return chain }
-        guard let map = map(at: p) else { return chain }
-        let local = CGPoint(x: p.x - map.rect.minX, y: p.y - map.rect.minY)
-        let parts = self.parts(in: map, at: local)
-            .map { $0.offsetBy(dx: map.rect.minX, dy: map.rect.minY) }
-            .filter { outer.insetBy(dx: -1, dy: -1).contains($0) && area($0) < area(outer) * 0.6 }
-        guard !parts.isEmpty else { return chain }
+        guard chain.pid != 0, !chain.frames.isEmpty, !chain.dom.contains(where: { $0 != nil }),
+              let i = screens.firstIndex(where: { $0.rect.contains(p) }), let map = map(at: i) else { return chain }
+        switch kind(of: chain) {
+        case .element: return pillAround(chain, map: map)
+        case .image: return textInImage(chain, at: p, screen: i)
+        case .coarse: return coarse(chain, at: p, screen: i, map: map)
+        }
+    }
+
+    private enum Kind { case element, image, coarse }
+
+    /// Roles that hold other elements and no text of their own.
+    static let containerRoles: Set<String> = [
+        "AXGroup", "AXScrollArea", "AXWebArea", "AXSplitGroup", "AXList", "AXOutline", "AXTable", "AXBrowser",
+        "AXWindow", "AXLayoutItem", "AXMenuBar", "AXTabGroup", "AXSheet", "AXDrawer",
+    ]
+
+    /// Whether the pick stops at something the picture can split.
+    private func kind(of chain: ElementChain) -> Kind {
+        let f = chain.frames[0]
+        let large = f.width * f.height >= 150 * 100
+        let role = chain.role(at: 0)
+        guard chain.axHit, (chain.elements.first ?? nil) != nil || role != nil else {
+            // No element: the window. A small one (a status item, T3 Notch's ear) is the unit.
+            return large ? .coarse : .element
+        }
+        switch role ?? "" {
+        case "AXImage": return .image
+        case "AXUnknown", "AXLayoutArea": return .coarse
+        case let r where Self.containerRoles.contains(r): return large ? .coarse : .element
+        default: return .element
+        }
+    }
+
+    // MARK: Text
+
+    /// The text near `p`: the whole screen's, once read, else a fast pass over a band of the
+    /// screen around the pointer (and the answer is pending). The band spans the screen's width,
+    /// so no line is cut short at its sides; lines it cuts at its top or bottom are left out.
+    private func text(near p: CGPoint, screen i: Int) -> (lines: [ScreenText.Line], pending: Bool) {
+        let screen = screens[i].rect
+        let region = CGRect(x: screen.minX, y: p.y - 150, width: screen.width, height: 300)
+        if waitsForText, !fastOnly { textQueue.sync {} }
+        textLock.lock()
+        let full = fullText[i]
+        textLock.unlock()
+        if let full { return (full.filter { $0.frame.intersects(region) }, false) }
+        if let known = regionText.first(where: { $0.screen == i && $0.region.insetBy(dx: 0, dy: 70).contains(p) }) {
+            return (known.lines, !fastOnly)
+        }
+        guard let image = screens[i].image else { return ([], false) }
+        let band = region.intersection(screen)
+        let lines = ScreenText.lines(in: image, screen: screen, fast: true, region: band)
+            .filter { $0.frame.minY > band.minY + 1 || band.minY <= screen.minY }
+            .filter { $0.frame.maxY < band.maxY - 1 || band.maxY >= screen.maxY }
+        regionText.append((i, band, lines))
+        return (lines, !fastOnly)
+    }
+
+    private func ink(_ i: Int) -> InkMap? {
+        if let known = inks[i] { return known }
+        guard let image = screens[i].image, let made = InkMap(image, screen: screens[i].rect) else { return nil }
+        inks[i] = made
+        return made
+    }
+
+    /// The lines near `p` as runs of text tightened to their ink (`TextLayout.runs`).
+    private func runs(_ lines: [ScreenText.Line], screen i: Int) -> [ScreenText.Line] {
+        TextLayout.runs(lines, ink: ink(i))
+    }
+
+    /// The text unit under `p` in a coarse pick: the word, the line, the paragraph and a pill
+    /// around the line, smallest first, and the one that wins. Nil when no text is under `p`.
+    private func textLevels(at p: CGPoint, lines: [ScreenText.Line], within outer: CGRect, screen i: Int,
+                            map: EdgeMap) -> (levels: [(CGRect, String)], preferred: Int)? {
+        let inside = runs(lines.filter { outer.insetBy(dx: -2, dy: -2).contains($0.frame) }, screen: i)
+        guard let k = TextLayout.line(at: p, in: inside) else { return nil }
+        let line = inside[k]
+        let boxes = line.words
+        var levels: [(CGRect, String)] = []
+        if let w = TextLayout.word(at: p, in: line), boxes.indices.contains(w), boxes.count > 1 {
+            levels.append((boxes[w].insetBy(dx: -1, dy: -1), line.wordTexts.indices.contains(w) ? line.wordTexts[w] : line.text))
+        }
+        func box(of l: ScreenText.Line) -> CGRect { l.frame.insetBy(dx: -1, dy: -1) }
+        let lineBox = box(of: line)
+        levels.append((lineBox, line.text))
+        var preferred = levels.count - 1
+        let para = TextLayout.paragraph(around: k, in: inside) { self.inkColor(in: $0, map: map) }
+        if para.count > 1 {
+            levels.append((para.map { box(of: inside[$0]) }.reduce(CGRect.null) { $0.union($1) },
+                           para.map { inside[$0].text }.joined(separator: " ")))
+            preferred = levels.count - 1
+        } else if let pill = pill(around: lineBox, map: map), outer.insetBy(dx: -1, dy: -1).contains(pill) {
+            levels.append((pill, line.text))
+            preferred = levels.count - 1
+        }
+        return (levels, preferred)
+    }
+
+    /// The average color of the ink in `r`, at one pixel per point: the pixels most unlike the
+    /// background (the most common color along the box's edge), so thin and bold glyphs of
+    /// one color match.
+    private func inkColor(in r: CGRect, map m: EdgeMap) -> [Int]? {
+        let x0 = max(0, Int(r.minX - m.rect.minX)), x1 = min(m.w - 1, Int(r.maxX - m.rect.minX))
+        let y0 = max(0, Int(r.minY - m.rect.minY)), y1 = min(m.h - 1, Int(r.maxY - m.rect.minY))
+        guard x1 > x0, y1 > y0 else { return nil }
+        func color(_ x: Int, _ y: Int) -> [Int] { let j = (y * m.w + x) * 4; return [Int(m.rgb[j]), Int(m.rgb[j + 1]), Int(m.rgb[j + 2])] }
+        var counts: [Int: Int] = [:]
+        func key(_ c: [Int]) -> Int { (c[0] >> 4) << 8 | (c[1] >> 4) << 4 | (c[2] >> 4) }
+        for x in x0...x1 { counts[key(color(x, y0)), default: 0] += 1; counts[key(color(x, y1)), default: 0] += 1 }
+        for y in y0...y1 { counts[key(color(x0, y)), default: 0] += 1; counts[key(color(x1, y)), default: 0] += 1 }
+        guard let k = counts.max(by: { $0.value < $1.value })?.key else { return nil }
+        let bg = [(k >> 8 & 15) * 16 + 8, (k >> 4 & 15) * 16 + 8, (k & 15) * 16 + 8]
+        var far = 0
+        var pixels: [([Int], Int)] = []
+        for y in y0...y1 {
+            for x in x0...x1 {
+                let c = color(x, y)
+                let d = zip(c, bg).map { abs($0 - $1) }.reduce(0, +)
+                far = max(far, d)
+                pixels.append((c, d))
+            }
+        }
+        guard far > 60 else { return nil }
+        var sum = [0, 0, 0], n = 0
+        for (c, d) in pixels where d * 10 >= far * 7 {
+            for i in 0..<3 { sum[i] += c[i] }
+            n += 1
+        }
+        return n > 0 ? sum.map { $0 / n } : nil
+    }
+
+    /// A pill or button drawn around `r` (a line of text, an element's text): the flat area
+    /// beside the text, when it also reaches the other side, holds the text and stays near it.
+    private func pill(around r: CGRect, map m: EdgeMap) -> CGRect? {
+        guard r.height <= 40 else { return nil }
+        let dx = max(16, min(48, r.height * 2.5)), dy = min(16, max(10, r.height))
+        let l = r.offsetBy(dx: -m.rect.minX, dy: -m.rect.minY)
+        let limit = (x0: max(0, Int(l.minX - dx)), y0: max(0, Int(l.minY - dy)),
+                     x1: min(m.w - 1, Int(l.maxX + dx)), y1: min(m.h - 1, Int(l.maxY + dy)))
+        let sx = Int(l.minX) - 3, sy = Int(l.midY), ex = Int(l.maxX) + 3
+        guard sx >= limit.x0, ex <= limit.x1 else { return nil }
+        let (box, count) = flood(m, sx, sy, limit: limit)
+        // It runs into the search's edge: the text sits on a panel or the page, not a pill.
+        guard Int(box.minX) > limit.x0, Int(box.maxX) - 1 < limit.x1, Int(box.minY) > limit.y0 || limit.y0 == 0,
+              Int(box.maxY) - 1 < limit.y1 || limit.y1 == m.h - 1,
+              box.contains(CGPoint(x: ex, y: sy)), box.insetBy(dx: -1, dy: -1).contains(l),
+              Double(count) >= 0.5 * Double(box.width * box.height - l.width * l.height) else { return nil }
+        return box.offsetBy(dx: m.rect.minX, dy: m.rect.minY)
+    }
+
+    /// An element's text drawn on a pill or button: the ancestor that is the pill wins.
+    private func pillAround(_ chain: ElementChain, map: EdgeMap) -> ElementChain {
+        guard chain.role(at: 0) == "AXStaticText", (chain.preferred ?? 0) == 0, chain.frames.count > 1,
+              let pill = pill(around: chain.frames[0], map: map),
+              let i = chain.frames.indices.dropFirst().first(where: { SelectGeometry.iou(chain.frames[$0], pill) >= 0.6 })
+        else { return chain }
         var r = chain
-        let n = chain.frames.count
-        r.frames = parts + chain.frames
-        r.elements = parts.map { _ in nil } + chain.elements
-        r.labels = parts.map { _ in "Area" } + (chain.labels.count == n ? chain.labels : chain.frames.map { _ in nil })
-        r.dom = parts.map { _ in nil } + (0..<n).map { chain.dom(at: $0) }
-        r.roles = parts.map { _ in nil } + (0..<n).map { chain.role(at: $0) }
-        r.fromPicture = parts.map { _ in true } + chain.frames.map { _ in false }
-        // The first part with both sides at least 14 pt: about a control or a line of text.
-        r.preferred = parts.firstIndex { min($0.width, $0.height) >= 14 } ?? parts.count - 1
+        r.preferred = i
         return r
     }
 
-    /// The pick stops at something the picture can split: no element, a large one, or an
-    /// image or unknown element.
-    private func isCoarse(_ chain: ElementChain) -> Bool {
-        guard chain.axHit, (chain.elements.first ?? nil) != nil || chain.role(at: 0) != nil else { return true }
-        let f = chain.frames[0]
-        if f.width * f.height >= 150 * 100 { return true }
-        return ["AXImage", "AXUnknown", "AXLayoutArea"].contains(chain.role(at: 0) ?? "")
+    /// An image element keeps the pick; the line and the word under the pointer come as levels
+    /// inside it.
+    private func textInImage(_ chain: ElementChain, at p: CGPoint, screen i: Int) -> ElementChain {
+        let (lines, pending) = text(near: p, screen: i)
+        let outer = chain.frames[0]
+        let inside = runs(lines.filter { outer.insetBy(dx: -2, dy: -2).contains($0.frame) }, screen: i)
+        var r = chain
+        r.textPending = pending
+        guard let k = TextLayout.line(at: p, in: inside) else { return r }
+        let line = inside[k]
+        let boxes = line.words
+        var levels: [(CGRect, String)] = []
+        if let w = TextLayout.word(at: p, in: line), boxes.indices.contains(w), boxes.count > 1 {
+            levels.append((boxes[w].insetBy(dx: -1, dy: -1), line.wordTexts.indices.contains(w) ? line.wordTexts[w] : line.text))
+        }
+        levels.append(((boxes.isEmpty ? line.frame : boxes.reduce(CGRect.null) { $0.union($1) }).insetBy(dx: -1, dy: -1), line.text))
+        r = adding(levels, picture: true, to: chain, preferred: levels.count + (chain.preferred ?? 0))
+        r.textPending = pending
+        return r
+    }
+
+    /// A coarse pick: the text unit under the pointer, else the picture's parts that cut no word.
+    private func coarse(_ chain: ElementChain, at p: CGPoint, screen i: Int, map: EdgeMap) -> ElementChain {
+        let outer = chain.frames[0]
+        let (lines, pending) = text(near: p, screen: i)
+        if let text = textLevels(at: p, lines: lines, within: outer, screen: i, map: map) {
+            var r = adding(text.levels, picture: true, to: chain, preferred: text.preferred)
+            r.textPending = pending
+            return r
+        }
+        let words = runs(lines.filter { $0.frame.insetBy(dx: -40, dy: -40).contains(p) }, screen: i).flatMap(\.words)
+        let local = CGPoint(x: p.x - map.rect.minX, y: p.y - map.rect.minY)
+        let parts = self.parts(in: map, at: local)
+            .map { $0.offsetBy(dx: map.rect.minX, dy: map.rect.minY) }
+            .filter { part in
+                outer.insetBy(dx: -1, dy: -1).contains(part) && area(part) < area(outer) * 0.6
+                    && !words.contains { SelectGeometry.cuts(part, $0) }
+            }
+        var r = chain
+        r.textPending = pending
+        guard !parts.isEmpty else { return r }
+        // The first part with both sides at least 14 pt: about a control.
+        r = adding(parts.map { ($0, "Area") }, picture: false, to: chain,
+                   preferred: parts.firstIndex { min($0.width, $0.height) >= 14 } ?? parts.count - 1)
+        r.textPending = pending
+        return r
+    }
+
+    /// `chain` with `levels` (smallest first) put in front. `picture` marks them as read text.
+    private func adding(_ levels: [(CGRect, String)], picture text: Bool, to chain: ElementChain, preferred: Int) -> ElementChain {
+        var r = chain
+        let n = chain.frames.count
+        r.frames = levels.map(\.0) + chain.frames
+        r.elements = levels.map { _ in nil } + chain.elements
+        let label: (String) -> String = { s in
+            let t = s.count > 40 ? String(s.prefix(39)) + "…" : s
+            return text ? "Text · \(t)" : t
+        }
+        r.labels = levels.map { label($0.1) } + (chain.labels.count == n ? chain.labels : chain.frames.map { _ in nil })
+        r.dom = levels.map { _ in nil } + (0..<n).map { chain.dom(at: $0) }
+        r.roles = levels.map { _ in nil } + (0..<n).map { chain.role(at: $0) }
+        r.texts = levels.map { text ? $0.1 : nil } + (0..<n).map { chain.text(at: $0) }
+        r.fromPicture = levels.map { _ in true } + (0..<n).map { chain.isPicture(at: $0) }
+        r.preferred = preferred
+        return r
     }
 
     // MARK: The picture
 
-    private func map(at p: CGPoint) -> EdgeMap? {
-        guard let i = screens.firstIndex(where: { $0.rect.contains(p) }) else { return nil }
+    private func map(at i: Int) -> EdgeMap? {
         if let known = maps[i] { return known }
         guard let image = screens[i].image, let made = Self.edgeMap(image, rect: screens[i].rect) else { return nil }
         maps[i] = made
@@ -120,7 +358,7 @@ final class ImageSource: ChainSource, @unchecked Sendable {
         for reach in [1, 2, 3, 4, 6, 9] {
             if let r = component(m, x, y, reach: reach, limit: limit) { found.append(r) }
         }
-        let flat = flood(m, x, y, limit: limit)
+        let flat = flood(m, x, y, limit: limit).box
         // A flat area as large as the search is the background, not a part.
         if flat.width < CGFloat(limit.x1 - limit.x0), flat.height < CGFloat(limit.y1 - limit.y0) { found.append(flat) }
         var out: [CGRect] = []
@@ -176,8 +414,8 @@ final class ImageSource: ChainSource, @unchecked Sendable {
         return CGRect(x: x0, y: y0, width: x1 - x0 + 1, height: y1 - y0 + 1)
     }
 
-    /// The box of the area of about the same color as `(x, y)`.
-    private func flood(_ m: EdgeMap, _ x: Int, _ y: Int, limit: (x0: Int, y0: Int, x1: Int, y1: Int)) -> CGRect {
+    /// The box of the area of about the same color as `(x, y)`, and its size in pixels.
+    private func flood(_ m: EdgeMap, _ x: Int, _ y: Int, limit: (x0: Int, y0: Int, x1: Int, y1: Int)) -> (box: CGRect, count: Int) {
         let s = y * m.w + x
         let r0 = Int(m.rgb[s * 4]), g0 = Int(m.rgb[s * 4 + 1]), b0 = Int(m.rgb[s * 4 + 2])
         let stamp = nextMark()
@@ -200,7 +438,7 @@ final class ImageSource: ChainSource, @unchecked Sendable {
                 }
             }
         }
-        return CGRect(x: x0, y: y0, width: x1 - x0 + 1, height: y1 - y0 + 1)
+        return (CGRect(x: x0, y: y0, width: x1 - x0 + 1, height: y1 - y0 + 1), visited)
     }
 
     private func area(_ r: CGRect) -> CGFloat { r.isNull ? 0 : r.width * r.height }

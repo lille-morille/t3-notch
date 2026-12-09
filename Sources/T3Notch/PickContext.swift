@@ -594,8 +594,9 @@ extension PickContext {
                 o["dom"] = .object(d)
             }
         } else {
-            o["element"] = pickedBy == PickSource.vision.rawValue
-                ? "a part of the screen picture, no element" : "dragged rectangle, no element"
+            o["element"] = pickedBy == PickSource.vision.rawValue ? "a part of the screen picture, no element"
+                : pickedBy == PickSource.ocr.rawValue ? "text read from the screen picture, no element"
+                : "dragged rectangle, no element"
         }
         if let pickedBy { o["picked_by"] = .string(pickedBy) }
         let c = clipFrame.offsetBy(dx: -windowFrame.minX, dy: -windowFrame.minY)

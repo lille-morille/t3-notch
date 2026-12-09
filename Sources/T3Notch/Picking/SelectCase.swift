@@ -1,6 +1,5 @@
 import AppKit
 import ApplicationServices
-import Vision
 
 // Select mode's eval cases: a frozen screen, what Accessibility said at some points, and what
 // the pick there should be. The picker's logic runs on a case with no live screen, so a case
@@ -116,116 +115,10 @@ enum SelectReplay {
         let r = image.refine(chain, at: point.p)
         let levels = r.frames.indices.map { i in
             ReplayedPick.Level(frame: r.frames[i],
-                               source: r.isPicture(at: i) ? .vision : r.role(at: i) != nil ? .ax : .window,
+                               source: r.isPicture(at: i) ? (r.text(at: i) != nil ? .ocr : .vision) : r.role(at: i) != nil ? .ax : .window,
                                label: r.labels.indices.contains(i) ? r.labels[i] : nil)
         }
         return ReplayedPick(levels: levels, winner: min(max(r.preferred ?? 0, 0), max(levels.count - 1, 0)))
-    }
-}
-
-// MARK: - Text in the picture
-
-/// Vision's text recognition, run on this Mac only.
-enum ScreenText {
-    struct Line { let frame: CGRect; let text: String; let words: [CGRect] }
-
-    /// The text lines in `image` (which shows `screen`), with a box per word, in global points.
-    static func lines(in image: CGImage, screen: CGRect, fast: Bool = false, region: CGRect? = nil) -> [Line] {
-        let request = VNRecognizeTextRequest()
-        request.recognitionLevel = fast ? .fast : .accurate
-        request.usesLanguageCorrection = false
-        if let region {
-            // Vision's region is normalized, origin bottom-left.
-            let r = region.intersection(screen)
-            request.regionOfInterest = CGRect(x: (r.minX - screen.minX) / screen.width,
-                                              y: 1 - (r.maxY - screen.minY) / screen.height,
-                                              width: r.width / screen.width, height: r.height / screen.height)
-        }
-        try? VNImageRequestHandler(cgImage: image, options: [:]).perform([request])
-        func toScreen(_ n: CGRect) -> CGRect {
-            CGRect(x: screen.minX + n.minX * screen.width, y: screen.minY + (1 - n.maxY) * screen.height,
-                   width: n.width * screen.width, height: n.height * screen.height)
-        }
-        return (request.results ?? []).compactMap { obs in
-            guard let top = obs.topCandidates(1).first else { return nil }
-            let s = top.string
-            var words: [CGRect] = []
-            var i = s.startIndex
-            while i < s.endIndex {
-                guard let start = s[i...].firstIndex(where: { !$0.isWhitespace }) else { break }
-                let end = s[start...].firstIndex(where: \.isWhitespace) ?? s.endIndex
-                if let b = try? top.boundingBox(for: start..<end)?.boundingBox { words.append(toScreen(b)) }
-                i = end
-            }
-            return Line(frame: toScreen(obs.boundingBox), text: s, words: words)
-        }
-    }
-}
-
-/// The screen's picture in gray at full resolution, to find the ink in a box: the pixels that
-/// differ from the box's background (its most common gray along the edge).
-struct InkMap {
-    let gray: [UInt8]
-    let w: Int, h: Int
-    let scale: CGFloat
-    let screen: CGRect
-
-    init?(_ image: CGImage, screen: CGRect) {
-        let w = image.width, h = image.height
-        guard w > 0, h > 0, screen.width > 0 else { return nil }
-        self.w = w; self.h = h
-        scale = CGFloat(w) / screen.width
-        self.screen = screen
-        var px = [UInt8](repeating: 0, count: w * h)
-        let ok = px.withUnsafeMutableBytes { buf -> Bool in
-            guard let ctx = CGContext(data: buf.baseAddress, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w,
-                                      space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return false }
-            ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
-            return true
-        }
-        guard ok else { return nil }
-        gray = px
-    }
-
-    /// The box of the ink inside `r` (grown by 2 pt), in global points, or nil when there is none.
-    func tight(_ r: CGRect) -> CGRect? {
-        let g = r.insetBy(dx: -2, dy: -2)
-        let x0 = max(0, Int(((g.minX - screen.minX) * scale).rounded(.down))), x1 = min(w - 1, Int(((g.maxX - screen.minX) * scale).rounded(.up)))
-        let y0 = max(0, Int(((g.minY - screen.minY) * scale).rounded(.down))), y1 = min(h - 1, Int(((g.maxY - screen.minY) * scale).rounded(.up)))
-        guard x1 > x0 + 1, y1 > y0 + 1 else { return nil }
-        var counts = [Int](repeating: 0, count: 32)
-        for x in x0...x1 { counts[Int(gray[y0 * w + x]) / 8] += 1; counts[Int(gray[y1 * w + x]) / 8] += 1 }
-        for y in y0...y1 { counts[Int(gray[y * w + x0]) / 8] += 1; counts[Int(gray[y * w + x1]) / 8] += 1 }
-        let bg = (counts.indices.max { counts[$0] < counts[$1] } ?? 0) * 8 + 4
-        var bx0 = Int.max, bx1 = -1, by0 = Int.max, by1 = -1
-        for y in y0...y1 {
-            for x in x0...x1 where abs(Int(gray[y * w + x]) - bg) > 48 {
-                bx0 = min(bx0, x); bx1 = max(bx1, x); by0 = min(by0, y); by1 = max(by1, y)
-            }
-        }
-        guard bx1 >= bx0, by1 >= by0 else { return nil }
-        // Vision's word box often takes in a glyph of the next word: split the ink at gaps as
-        // wide as a space (a fifth of the ink's height) and keep the widest group.
-        func inked(_ x: Int) -> Bool { (by0...by1).contains { abs(Int(gray[$0 * w + x]) - bg) > 48 } }
-        let space = max(2, (by1 - by0 + 1) / 5)
-        var groups: [(Int, Int)] = []
-        var start: Int?, last = bx0, gap = 0
-        for x in bx0...bx1 {
-            if inked(x) {
-                if start == nil { start = x } else if gap >= space { groups.append((start!, last)); start = x }
-                last = x; gap = 0
-            } else { gap += 1 }
-        }
-        if let start { groups.append((start, last)) }
-        if let widest = groups.max(by: { $0.1 - $0.0 < $1.1 - $1.0 }) {
-            bx0 = widest.0; bx1 = widest.1
-            by0 = Int.max; by1 = -1
-            for y in y0...y1 {
-                for x in bx0...bx1 where abs(Int(gray[y * w + x]) - bg) > 48 { by0 = min(by0, y); by1 = max(by1, y) }
-            }
-        }
-        return CGRect(x: screen.minX + CGFloat(bx0) / scale, y: screen.minY + CGFloat(by0) / scale,
-                      width: CGFloat(bx1 - bx0 + 1) / scale, height: CGFloat(by1 - by0 + 1) / scale)
     }
 }
 
