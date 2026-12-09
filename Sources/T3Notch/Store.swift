@@ -588,6 +588,44 @@ if doneElsewhere.count >= 2 { return DotCause(words: "\(doneElsewhere.count) cha
         threads[key]?["pendingRuntimeRequest"]["kind"].string == "user_input" ? "Question" : "Approve"
     }
 
+    /// The other chats of the list by state, for the island's top row (`HeaderInfo` b, d).
+    /// Questions and approvals are the chats of `waiting` (the ear's count), less the focused
+    /// one; done is T3's "Completed": the last run ended after T3 last showed the chat
+    /// (`hasUnseenCompletion`). Counted once per change of the chat list, only while the
+    /// island shows it.
+    struct ChatCounts: Equatable {
+        var working = 0, question = 0, approve = 0, failed = 0, done = 0
+        var isEmpty: Bool { working + question + approve + failed + done == 0 }
+    }
+
+    @ObservationIgnored private var countsCache: (version: Int, target: String?, waiting: Int, counts: ChatCounts)?
+
+    func otherCounts() -> ChatCounts {
+        let target = targetThreadId, others = waitingElsewhere
+        if let c = countsCache, c.version == shellVersion, c.target == target, c.waiting == waitingRevision { return c.counts }
+        var counts = ChatCounts()
+        let waits = Set(others)
+        let runs: Set<String> = ["preparing", "queued", "starting", "running", "waiting"]
+        for (key, t) in threads where key != target && Self.listed(t) {
+            if waits.contains(key) {
+                if asks(key) == "Question" { counts.question += 1 } else { counts.approve += 1 }
+                continue
+            }
+            let status = t["activityRunStatus"].string ?? t["status"].string ?? ""
+            if runs.contains(status) { counts.working += 1 } else if status == "failed" { counts.failed += 1 } else if Self.unseenCompletion(t) { counts.done += 1 }
+        }
+        countsCache = (shellVersion, target, waitingRevision, counts)
+        return counts
+    }
+
+    /// T3's `hasUnseenCompletion`: the last run ended after T3 last showed the chat. A chat T3
+    /// never showed is not counted, as in T3.
+    static func unseenCompletion(_ t: JSON) -> Bool {
+        guard let done = t["latestRunCompletedAt"].epochMs, let seen = t["lastVisitedAt"].epochMs else { return false }
+        if ["interrupted", "cancelled"].contains(t["status"].string ?? "") { return false }
+        return done > seen
+    }
+
     /// The chat of `keys` that changed last.
     static func newest(_ keys: [String], in rows: [String: JSON]) -> String? {
         keys.max { (rows[$0]?["updatedAt"].string ?? "", $0) < (rows[$1]?["updatedAt"].string ?? "", $1) }
