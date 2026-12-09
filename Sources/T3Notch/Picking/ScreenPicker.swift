@@ -184,6 +184,7 @@ final class ScreenPicker {
     /// says whether the pick is another element now.
     func point(at p: CGPoint, accept: @escaping @MainActor () -> Bool, changed: @escaping @MainActor (Bool) -> Void) {
         lastPoint = p
+        OwnPointerWindows.update()
         queue.probe(at: p, hover: true) { [weak self] result in
             guard let self, accept() else { return }
             let before = self.selection
@@ -202,6 +203,7 @@ final class ScreenPicker {
 
     /// Picks what is under `p` for a click that came before any answer. `then` comes after.
     func pickNow(at p: CGPoint, accept: @escaping @MainActor () -> Bool, then: @escaping @MainActor () -> Void) {
+        OwnPointerWindows.update()
         queue.probe(at: p) { [weak self] result in
             guard let self, accept() else { return }
             self.setChain(result)
@@ -214,6 +216,7 @@ final class ScreenPicker {
     func repick(at p: CGPoint, accept: @escaping @MainActor () -> Bool, then: @escaping @MainActor () -> Void) {
         cancelPending()
         let g = generation
+        OwnPointerWindows.update()
         queue.probe(at: p) { [weak self] result in
             guard let self, self.generation == g, accept(), !result.frames.isEmpty else { return }
             self.region = nil
@@ -232,6 +235,7 @@ final class ScreenPicker {
         let g = generation
         preset = nil
         region = rect
+        OwnPointerWindows.update()
         queue.probe(at: CGPoint(x: rect.midX, y: rect.midY)) { [weak self] result in
             guard let self, self.generation == g, accept() else { return }
             self.setChain(result)

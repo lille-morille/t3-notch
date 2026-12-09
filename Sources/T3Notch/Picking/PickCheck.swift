@@ -8,7 +8,8 @@ import AppKit
 ///
 /// As in select mode, a click-through overlay covers every screen for the run. It is faintly
 /// red, so a picture that shows red has the overlay in it. `--pick-dot x,y` also shows a small
-/// window of T3 Notch at that point, as the status dot is. `--pick-shot` saves the frozen
+/// window of T3 Notch at that point, as the status dot is, under a wider clear window one level
+/// up that lets clicks through, as the dot's drawing is. `--pick-shot` saves the frozen
 /// picture of the main screen, as select mode takes it at the start. `--pick-settle` holds the
 /// pointer still for 0.8 s at each point and prints the pick after that. `--pick-context` prints
 /// what a comment on the last pick would send about it, and the eval case routing would keep.
@@ -34,7 +35,7 @@ enum PickCheck {
             return w
         }
         picker.hide(overlays)
-        var dot: NSPanel?
+        var dot: NSPanel?, dotDrawing: NSPanel?
         if let d = value(after: "--pick-dot").flatMap(point) {
             let h = NSScreen.screens.first?.frame.maxY ?? 0
             let w = NSPanel(contentRect: NSRect(x: d.x - 20, y: h - d.y - 10, width: 40, height: 20),
@@ -44,6 +45,14 @@ enum PickCheck {
             w.contentView = NSButton(title: "Dot", target: nil, action: nil)
             w.orderFrontRegardless()
             dot = w
+            let drawing = NSPanel(contentRect: w.frame.insetBy(dx: -120, dy: -20),
+                                  styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+            drawing.level = .statusBar + 1
+            drawing.ignoresMouseEvents = true
+            drawing.backgroundColor = .clear
+            drawing.isOpaque = false
+            drawing.orderFrontRegardless()
+            dotDrawing = drawing
         }
         // As select mode starts: the screen content ahead, the picture at the start.
         picker.begin(freeze: false, accept: { true }, textFound: {})
@@ -106,6 +115,7 @@ enum PickCheck {
         picker.forget(overlays)
         overlays.forEach { $0.orderOut(nil) }
         dot?.orderOut(nil)
+        dotDrawing?.orderOut(nil)
         exit(0)
     }
 

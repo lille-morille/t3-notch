@@ -174,6 +174,7 @@ enum SelectCaseCapture {
             }
         }
         let windows = WindowSource(), ax = AXSource()
+        OwnPointerWindows.update()
         func probe(_ p: CGPoint) -> ElementChain { ax.refine(windows.refine(ElementChain(), at: p), at: p) }
         // Chromium apps build their tree at the first ask: ask each app once, then wait.
         for pt in named + gridPoints.enumerated().filter({ $0.offset % 7 == 0 }).map(\.element) { _ = probe(pt.p) }

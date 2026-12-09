@@ -45,40 +45,72 @@ final class WindowSource: ChainSource, @unchecked Sendable {
                   let r = CGRect(dictionaryRepresentation: b as CFDictionary), r.contains(p) else { return nil }
             return Window(pid: pid, id: n, layer: layer, frame: r)
         }
+        let ownPointer = OwnPointerWindows.ids
         var asked = false
         for w in windows {
             if w.layer == 0 {
                 if w.pid != me, NSRunningApplication(processIdentifier: w.pid)?.activationPolicy == .prohibited { continue }
                 return (w.pid, w.id, w.frame)
             }
+            // T3 Notch's own window above the normal ones: the one that takes the pointer is
+            // what a click reaches; one that lets clicks through is passed, as a click passes it.
+            if w.pid == me, !asked {
+                if ownPointer.contains(w.id) { return (me, w.id, w.frame) }
+                continue
+            }
             // Ask the window server once; it answers for every window above the normal ones.
             guard !asked else { continue }
             asked = true
-            guard let pid = hitOwner(at: p) else { continue }
+            guard let (pid, hit) = hitOwner(at: p) else { continue }
             if pid == me {
                 // T3 Notch's own window, or an overlay that takes the pointer (then the window
                 // under it is wanted). Its own windows are in the list; overlays are not.
                 let front = windows.prefix { $0.pid == me || $0.layer != 0 }
-                guard let own = front.first(where: { $0.pid == me }) else { continue }
+                guard let own = front.first(where: { $0.pid == me && ownPointer.contains($0.id) })
+                        ?? front.first(where: { $0.pid == me }) else { continue }
                 return (me, own.id, own.frame)
             }
             // The app's own window here (the Dock, a menu bar item, a menu), else the window
             // that shows its element (the menu bar shows the front app's menus).
             let own = windows.first { $0.pid == pid } ?? w
+            // A window over the whole screen whose element here is only that window (the
+            // Notification Centre while banners show) shows nothing at the point: the window
+            // under it is wanted, as for a click that passes through.
+            if own.layer > 0, let screen = screenHolding(own.frame), own.frame.isSame(as: screen),
+               let f = frame(of: hit), f.isSame(as: own.frame) { continue }
             return (pid, own.id, own.frame)
         }
         return nil
     }
 
-    /// The app whose element the window server finds at the point, or nil when it does not
-    /// answer in time.
-    private func hitOwner(at p: CGPoint) -> pid_t? {
+    /// The display that holds the middle of `r`, in the window list's space (top-left origin).
+    /// Display bounds, not `NSScreen`, which belongs to the main thread.
+    private func screenHolding(_ r: CGRect) -> CGRect? {
+        var ids = [CGDirectDisplayID](repeating: 0, count: 16), n: UInt32 = 0
+        guard CGGetActiveDisplayList(16, &ids, &n) == .success else { return nil }
+        return ids.prefix(Int(n)).map(CGDisplayBounds).first { $0.contains(CGPoint(x: r.midX, y: r.midY)) }
+    }
+
+    private func frame(of e: AXUIElement) -> CGRect? {
+        var pos: CFTypeRef?, size: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(e, kAXPositionAttribute as CFString, &pos) == .success,
+              AXUIElementCopyAttributeValue(e, kAXSizeAttribute as CFString, &size) == .success,
+              let pos, let size else { return nil }
+        var o = CGPoint.zero, z = CGSize.zero
+        AXValueGetValue(pos as! AXValue, .cgPoint, &o)
+        AXValueGetValue(size as! AXValue, .cgSize, &z)
+        return CGRect(origin: o, size: z)
+    }
+
+    /// The app whose element the window server finds at the point, and that element, or nil
+    /// when it does not answer in time.
+    private func hitOwner(at p: CGPoint) -> (pid_t, AXUIElement)? {
         AXUIElementSetMessagingTimeout(systemWide, 0.1)
         var hit: AXUIElement?
         guard AXUIElementCopyElementAtPosition(systemWide, Float(p.x), Float(p.y), &hit) == .success, let hit else { return nil }
         var pid: pid_t = 0
         guard AXUIElementGetPid(hit, &pid) == .success, pid != 0 else { return nil }
-        return pid
+        return (pid, hit)
     }
 }
 

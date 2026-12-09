@@ -384,7 +384,11 @@ returns a better one. Their order, timeouts, the tree switches and the merge liv
 - Any window can be picked: other apps', the menu bar, menu bar items, the Dock and T3 Notch's own windows
   (the status dot, the settings window). Only the overlays are never picked and never in a picture
   (`hide(_:)`, `forget(_:)`, `OwnOverlays`). Above the normal window layer the window server's hit test
-  says whose element is under the point, because such windows can be larger than what they show.
+  says whose element is under the point, because such windows can be larger than what they show. T3 Notch's
+  own windows there are never asked about through Accessibility: the picker notes on the main thread which
+  of them take the pointer (`OwnPointerWindows`), picks the front one, and passes the ones that let clicks
+  through (the status dot's drawing). A window over the whole screen whose element at the point is only the
+  window itself (Notification Centre while banners show) is passed too, and the window under it is picked.
 - Electron apps build their page tree after `AXManualAccessibility`. Chromium browsers and apps on the
   Chromium Embedded Framework (Spotify) reject that and take `AXEnhancedUserInterface`. The picker turns
   that on at the first probe in such an app, asks again while the tree builds (up to about 1 s), and turns
@@ -410,7 +414,7 @@ no extension calls and no coordinate conversions. A new way of picking is a new 
 `T3Notch --pick-check x,y [x,y ...]` (from `.build/release/`) prints the pick, every level and the windows
 at each point (global points, top-left origin), and quits. It takes no event. Like select mode it puts a
 click-through overlay over the screens (faintly red, so a picture with red in it has the overlay).
-`--pick-dot x,y` adds a small T3 Notch window there, `--pick-shot <file>` saves the frozen picture, and
+`--pick-dot x,y` adds a small T3 Notch window there under a wider click-through one, as the status dot is, `--pick-shot <file>` saves the frozen picture, and
 `--pick-settle` holds the pointer still for 0.8 s at each point. `--pick-context` prints the record a comment
 on the last pick would send and the eval case routing would keep.
 
