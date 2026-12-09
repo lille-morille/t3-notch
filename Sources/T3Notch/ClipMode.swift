@@ -554,6 +554,8 @@ final class ClipController {
             if hypot(p.x - start.x, p.y - start.y) > 4 {
                 state.drag = CGRect(x: min(start.x, p.x), y: min(start.y, p.y),
                                     width: abs(p.x - start.x), height: abs(p.y - start.y))
+                // From text, the drag selects whole words; elsewhere it is a rectangle.
+                picker.drag(from: start, to: p)
             }
             return true
         case .leftMouseUp:
@@ -561,8 +563,10 @@ final class ClipController {
             guard pressAt != nil else { return false }
             pressAt = nil
             if let d = state.drag {
+                let words = picker.dragsText == true ? picker.hasRegion ? picker.selection : nil : nil
+                picker.endDrag()
                 state.drag = nil
-                annotate(d, region: true)
+                if let words { annotate(words, region: false) } else { annotate(d, region: true) }
             } else if let h = state.highlight {
                 annotate(h, region: false)
             } else {
@@ -652,7 +656,7 @@ final class ClipController {
             let listScrolls = MainActor.assumeIsolated { self?.state.chatsOpen == true && !held }
             if listScrolls { return e }
             MainActor.assumeIsolated {
-                guard let self, self.isLatched || held, self.state.region == nil else { return }
+                guard let self, self.isLatched || held, !self.picker.hasRegion else { return }
                 self.picker.scroll(e, onNavigate: self.beginNavigation)
             }
             return nil
@@ -1049,9 +1053,15 @@ final class ClipState {
     }
 
     var highlight: CGRect? {
-        if let drag { return drag }
+        if let drag { return screenPicker.dragsText == true ? screenPicker.textRun?.bounds ?? drag : drag }
         if let i = hoveredSaved { return added[i] }
         return screenPicker.selection
+    }
+
+    /// The lines of the words a drag over text selects, while they are the highlight.
+    var textLines: [CGRect]? {
+        guard let run = screenPicker.textRun, let h = highlight, run.bounds.isSame(as: h) else { return nil }
+        return run.lines
     }
 
     /// Select mode: what the comment is about. A drag in progress is not it yet, so the
@@ -1145,6 +1155,7 @@ private struct ClipOverlayView: View {
 
     var body: some View {
         let highlight = state.highlight.map(local)
+        let textLines = state.textLines?.map(local)
         let selecting = state.phase != .clip
         ZStack(alignment: .topLeading) {
             // Select mode stays on the live screen: the frozen picture has no island in it, so
@@ -1160,7 +1171,14 @@ private struct ClipOverlayView: View {
             let quiet = state.phase == .hover && !state.latched
             Rectangle().fill(.black.opacity(state.active && !quiet ? 0.38 : 0))
                 .overlay(alignment: .topLeading) {
-                    if let h = highlight {
+                    if let lines = textLines {
+                        ForEach(Array(lines.enumerated()), id: \.offset) { _, l in
+                            RoundedRectangle(cornerRadius: 3, style: .continuous)
+                                .frame(width: l.width, height: l.height)
+                                .offset(x: l.minX, y: l.minY)
+                                .blendMode(.destinationOut)
+                        }
+                    } else if let h = highlight {
                         RoundedRectangle(cornerRadius: 6, style: .continuous)
                             .frame(width: h.width, height: h.height)
                             .offset(x: h.minX, y: h.minY)
@@ -1180,7 +1198,18 @@ private struct ClipOverlayView: View {
             // when an element is under it or a drag starts, and back to a dot when nothing is.
             // Select mode keeps the real pointer and outlines in the accent colour, with a
             // tint while the screen is live, so the outline shows on any background.
-            if state.active, let shape = highlight ?? (selecting ? nil : state.pointer.map({ p in
+            // Words dragged over: each line tinted, as a text selection is.
+            if state.active, let lines = textLines {
+                ForEach(Array(lines.enumerated()), id: \.offset) { _, l in
+                    RoundedRectangle(cornerRadius: 3, style: .continuous)
+                        .fill(Color.accentColor.opacity(0.28))
+                        .overlay(RoundedRectangle(cornerRadius: 3, style: .continuous)
+                            .strokeBorder(Color.accentColor, lineWidth: 1.5))
+                        .frame(width: l.width, height: l.height)
+                        .offset(x: l.minX, y: l.minY)
+                        .allowsHitTesting(false)
+                }
+            } else if state.active, let shape = highlight ?? (selecting ? nil : state.pointer.map({ p in
                 let l = local(CGRect(origin: p, size: .zero))
                 return CGRect(x: l.minX - 6, y: l.minY - 6, width: 12, height: 12)
             })) {

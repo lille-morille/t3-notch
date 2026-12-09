@@ -47,6 +47,8 @@ struct PickContext: Sendable, Codable {
     var element: PickElement?
     /// Text selected in the app when the clip was taken.
     var selectedText: String?
+    /// The pick's own text: the words dragged over, or the text read from the screen's picture.
+    var pickedText: String?
     var capturedAt = Date()
     /// The window as seen when clipping started, clip outlined, at most 2000 px long.
     var windowPNG: Data?
@@ -57,7 +59,7 @@ struct PickContext: Sendable, Codable {
     var readTruncated = false
     /// The picked page element, from the browser extension.
     var page: PageElement?
-    /// How the pick was found (`PickSource`: ax, dom, vision, text, region, window).
+    /// How the pick was found (`PickSource`: ax, dom, ocr, vision, text, region, window).
     var pickedBy: String?
 
     /// A page element as the browser extension describes it. Text is clipped and the HTML
@@ -596,6 +598,7 @@ extension PickContext {
         } else {
             o["element"] = pickedBy == PickSource.vision.rawValue ? "a part of the screen picture, no element"
                 : pickedBy == PickSource.ocr.rawValue ? "text read from the screen picture, no element"
+                : pickedBy == PickSource.text.rawValue ? "words dragged over, read from the screen picture, no element"
                 : "dragged rectangle, no element"
         }
         if let pickedBy { o["picked_by"] = .string(pickedBy) }
@@ -604,6 +607,7 @@ extension PickContext {
                                     "width": .number(c.width.rounded()), "height": .number(c.height.rounded())]
         o["window_size_pt"] = ["width": .number(windowFrame.width.rounded()), "height": .number(windowFrame.height.rounded())]
         if let s = selectedText { o["selected_text"] = .string(s) }
+        if let s = pickedText { o["text"] = .string(s) }
         return .object(o)
     }
 }

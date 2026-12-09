@@ -142,6 +142,12 @@ final class ImageSource: ChainSource, @unchecked Sendable {
         return made
     }
 
+    /// The picture's text near `p` as runs of words tightened to their ink, for a drag over text.
+    func textRuns(near p: CGPoint) -> [ScreenText.Line] {
+        guard let i = screens.firstIndex(where: { $0.rect.contains(p) }) else { return [] }
+        return runs(text(near: p, screen: i).lines, screen: i)
+    }
+
     /// The lines near `p` as runs of text tightened to their ink (`TextLayout.runs`).
     private func runs(_ lines: [ScreenText.Line], screen i: Int) -> [ScreenText.Line] {
         TextLayout.runs(lines, ink: ink(i))

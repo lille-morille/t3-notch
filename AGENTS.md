@@ -374,6 +374,13 @@ started with `open` has its own permissions; one started from a shell uses the s
   screen content asked for ahead, the text selected in the app in front).
 - `point(at:accept:changed:)`, `pickNow(at:accept:then:)` and `select(region:)` pick. The result is
   `current: Pick?` (frame, label, `source`) and `levels: [Pick]`, smallest first.
+- `drag(from:to:)` and `endDrag()` follow a drag. A drag that starts on text selects whole words, from the
+  one under the press to the one under the pointer in reading order, as a text selection does (`dragsText`;
+  the overlay tints each line). It uses Accessibility text ranges where the element's ranges answer for the
+  point (Cocoa text such as TextEdit), and the words read from the picture everywhere else (Safari, whose
+  text markers have no reliable word ends, Chromium and Electron, whose ranges answer 0, and pictures).
+  The words are the pick (`source` `text`), and the record carries their text (`PickContext.pickedText`,
+  `text` in the record, as for an `ocr` pick). A drag that starts elsewhere stays a rectangle.
 - `scroll(_:)`, `move(_:)`, `sibling(_:)` and `step(_:)` grow, shrink and step to a sibling.
 - `capture(around:newWindows:)`, `clip(of:)`, `context(of:)` and `facts(quick:)` give the picture, the
   `Clip` and the element record for the send.
@@ -416,7 +423,8 @@ at each point (global points, top-left origin), and quits. It takes no event. Li
 click-through overlay over the screens (faintly red, so a picture with red in it has the overlay).
 `--pick-dot x,y` adds a small T3 Notch window there under a wider click-through one, as the status dot is, `--pick-shot <file>` saves the frozen picture, and
 `--pick-settle` holds the pointer still for 0.8 s at each point. `--pick-context` prints the record a comment
-on the last pick would send and the eval case routing would keep.
+on the last pick would send and the eval case routing would keep. `--pick-drag x,y x,y` drags from one point to
+the other and prints the words, one box per line, and their text.
 
 Select mode's eval (`Picking/SelectCase.swift`, `SelectViz.swift`, `SelectEval.swift`) replays the picker on
 frozen screens. Cases hold real screen content, so they live in `~/.local/share/t3-notch/select-eval/`

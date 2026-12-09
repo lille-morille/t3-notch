@@ -1,6 +1,6 @@
 import AppKit
 
-/// `--pick-check x,y [x,y ...] [--pick-dot x,y] [--pick-shot <file>] [--pick-settle] [--pick-context]`
+/// `--pick-check x,y [x,y ...] [--pick-dot x,y] [--pick-drag x,y x,y] [--pick-shot <file>] [--pick-settle] [--pick-context]`
 /// runs the picker at each
 /// point (global points, top-left origin) as select mode's pointer would, prints the pick,
 /// every level and the windows there, and quits. Run it from a shell that has Accessibility
@@ -13,6 +13,9 @@ import AppKit
 /// picture of the main screen, as select mode takes it at the start. `--pick-settle` holds the
 /// pointer still for 0.8 s at each point and prints the pick after that. `--pick-context` prints
 /// what a comment on the last pick would send about it, and the eval case routing would keep.
+/// `--pick-drag x,y x,y` drags from the first point to the second in ten steps, as select
+/// mode does, and prints the words it selects (one box per line) and their text; the
+/// context is then of that pick.
 @MainActor
 enum PickCheck {
     static func runIfAsked() {
@@ -70,6 +73,27 @@ enum PickCheck {
             if let pick = picker.current { print("  pick: \(line(pick))") } else { print("  pick: none") }
             for (n, level) in picker.levels.enumerated() { print("  \(n): \(line(level))") }
             print("  windows: " + windowsAt(p).joined(separator: " | "))
+        }
+        if let i = args.firstIndex(of: "--pick-drag"), args.count > i + 2, let a = point(args[i + 1]), let b = point(args[i + 2]) {
+            let start = ContinuousClock.now
+            for k in 1...10 {
+                let t = CGFloat(k) / 10
+                picker.drag(from: a, to: CGPoint(x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t))
+                spin(0.03)
+            }
+            while picker.dragsText == nil, ContinuousClock.now - start < .seconds(3) { spin(0.005) }
+            spin(0.2)
+            let ms = Int(((ContinuousClock.now - start).seconds * 1000).rounded())
+            let words = picker.dragsText == true
+            picker.endDrag()
+            print("drag \(Int(a.x)),\(Int(a.y)) → \(Int(b.x)),\(Int(b.y))  \(ms) ms (with 0.5 s of steps)")
+            if words, let pick = picker.current {
+                print("  pick: \(line(pick))")
+                print("  text (\(picker.dragFromPicture ? "picture" : "Accessibility")): \(picker.dragText ?? "")")
+                for l in picker.dragLines { print("  line: \(Int(l.minX)),\(Int(l.minY)) \(Int(l.width))x\(Int(l.height))") }
+            } else {
+                print("  no text under the start: a rectangle")
+            }
         }
         if args.contains("--pick-context"), let pick = picker.current {
             // What a comment on the last pick would send about it (the window image left out).
