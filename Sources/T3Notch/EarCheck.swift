@@ -586,10 +586,12 @@ let strip = !filming ? nil : motion.name == "notice on" ? "strip-notice-appears.
         return failures
     }
 
-    /// The top row on a list of chats as Henrik's might be: 2 others work, 1 asks a question, 3
-    /// are done and not seen. Stills with a short and a long title, peeked and open, in
-    /// `header/`. Fails when the counts show the waiting chat that the elsewhere row names, or
-    /// leave out one it does not name.
+    /// The top row on a list of chats as Henrik's might be: 2 others work and 1 asks a question;
+    /// the rest are old chats that T3's sidebar shows as nothing now: a failure already seen, an
+    /// archived or settled failure, a usage limit, a settled, snoozed or child chat that runs,
+    /// and finished chats never opened again. Stills with a short and a long title, peeked and
+    /// open, in `header/`. Fails when the counts show any of the old chats, show the waiting chat
+    /// that the elsewhere row names, or leave out one it does not name.
     private static func header(film: Film, dir: URL) async -> [String] {
         guard let store, let panel, let dot else { return ["no store"] }
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -598,25 +600,37 @@ let strip = !filming ? nil : motion.name == "notice on" ? "strip-notice-appears.
         dot.endNoticeForCheck()
         let now = Date()
         func at(_ minutes: Double) -> JSON { .string(stamps.string(from: now.addingTimeInterval(-minutes * 60))) }
-        func put(_ i: Int, status: String, request: String? = nil, title: String? = nil, ended: Double? = nil, seen: Double? = nil) {
+        func put(_ i: Int, status: String, request: String? = nil, title: String? = nil, ended: Double? = nil, seen: Double? = nil,
+                 _ more: [String: JSON] = [:]) {
             guard case .object(var o) = row(i, status: status, request: request, title: title) else { return }
+            o["latestRunId"] = .string("run\(i)")
             if let ended { o["latestRunCompletedAt"] = at(ended) }
             if let seen { o["lastVisitedAt"] = at(seen) }
+            o.merge(more) { $1 }
             store.demoApply(["kind": "thread.updated", "location": "active", "thread": .object(o)])
         }
-        // The others: 2 work, 1 asks, 3 are done after T3 last showed them, the rest are seen.
-        put(0, status: "idle", ended: 90, seen: 60)
-        put(2, status: "running"); put(3, status: "running")
-        put(4, status: "idle", request: "user_input")
-        for i in [5, 6, 7] { put(i, status: "idle", ended: Double(i * 3), seen: 120) }
-        for i in 8..<12 { put(i, status: "idle", ended: 200, seen: 100) }
+        func fixture() {
+            put(0, status: "idle", ended: 90, seen: 60)
+            put(2, status: "running"); put(3, status: "running")
+            put(4, status: "idle", request: "user_input")
+            // Old chats: none of them counts.
+            put(5, status: "failed", ended: 300, seen: 200, ["lastError": "boom"])               // failed, seen since
+            put(6, status: "failed", ended: 30, ["archivedAt": at(10)])                           // failed, archived
+            put(7, status: "failed", ended: 30, ["settledAt": at(10)])                            // failed, settled
+            put(8, status: "failed", ended: 30, ["lastErrorClass": "usage_limit"])               // a usage limit
+            put(9, status: "running", ["settledAt": at(10)])                                      // runs, settled
+            put(10, status: "running", ["snoozedUntil": .string(stamps.string(from: now.addingTimeInterval(3600)))]) // runs, snoozed
+            put(11, status: "running", ["lineage": ["parentThreadId": "t2"]])                     // a child of chat 2
+            for i in 12..<16 { put(i, status: "idle", ended: Double(i), seen: 400) }             // finished, never opened again
+        }
+        fixture()
         var failures: [String] = []
         func expect(_ what: String, _ want: Store.ChatCounts) {
             let got = HeaderCounts.shownForCheck
             if got != want { failures.append("header counts, \(what): \(got.map { "\($0)" } ?? "none") instead of \(want)") }
         }
         // "Question: Chat number 4" names the waiting chat: the counts leave it out.
-        let named = Store.ChatCounts(working: 2, done: 3)
+        let named = Store.ChatCounts(working: 2)
         for (name, title) in [("long", "Grok Bot for Personal Assistant Setup"), ("short", "Fix the login")] {
             put(1, status: "idle", title: title, ended: 4, seen: 1)
             store.focusedThreadId = Store.key("demo", "t1")
@@ -637,20 +651,37 @@ let strip = !filming ? nil : motion.name == "notice on" ? "strip-notice-appears.
         try? await Task.sleep(for: .seconds(1))
         panel.setPicker(true)
         try? await Task.sleep(for: .seconds(0.8))
-        expect("open, the list of chats over the row", Store.ChatCounts(working: 2, question: 1, done: 3))
+        expect("open, the list of chats over the row", Store.ChatCounts(working: 2, question: 1))
         panel.setPicker(false)
         // A new approval takes the focus of a calm chat: the row still names the question.
-        put(8, status: "idle", request: "approval")
+        put(12, status: "idle", request: "approval")
         try? await Task.sleep(for: .seconds(0.8))
         expect("open, a new approval took the focus", named)
         // Back on chat 1, two others wait: the row says how many and names none, so the counts keep both.
         store.focusedThreadId = Store.key("demo", "t1")
         try? await Task.sleep(for: .seconds(0.8))
         film.still(dir.appendingPathComponent("two-waiting-open.png"))
-        expect("open, two waiting chats", Store.ChatCounts(working: 2, question: 1, approve: 1, done: 3))
+        expect("open, two waiting chats", Store.ChatCounts(working: 2, question: 1, approve: 1))
+        // A failure T3 has not shown since counts; once T3 shows the chat, it goes.
+        put(5, status: "failed", ended: 3, seen: 200)
+        try? await Task.sleep(for: .seconds(0.8))
+        expect("open, a new failure", Store.ChatCounts(working: 2, question: 1, approve: 1, failed: 1))
+        put(5, status: "failed", ended: 3, seen: 1)
+        try? await Task.sleep(for: .seconds(0.8))
+        expect("open, the failure seen", Store.ChatCounts(working: 2, question: 1, approve: 1))
+        // `--ear-hold <s>`: the island stays open on these chats for a hand test (computer use).
+        if let i = CommandLine.arguments.firstIndex(of: "--ear-hold"), i + 1 < CommandLine.arguments.count,
+           let seconds = Double(CommandLine.arguments[i + 1]) {
+            print("  header: open for \(Int(seconds)) s"); fflush(stdout)
+            panel.ui.pinned = true
+            try? await Task.sleep(for: .seconds(seconds))
+            panel.ui.pinned = false
+            print("  header: picker open at the end: \(panel.ui.pickerOpen)")
+        }
         panel.hide(cause: "check")
         try? await Task.sleep(for: .seconds(0.8))
         for i in 0..<12 { store.demoApply(["kind": "thread.updated", "location": "active", "thread": thread(i, waits: false)]) }
+        for i in 12..<16 { store.demoApply(["kind": "thread.removed", "threadId": .string("t\(i)")]) }
         store.focusedThreadId = Store.key("demo", "t0")
         print("  header: stills in \(dir.path)")
         return failures

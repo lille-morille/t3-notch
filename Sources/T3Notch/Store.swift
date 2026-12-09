@@ -588,14 +588,13 @@ if doneElsewhere.count >= 2 { return DotCause(words: "\(doneElsewhere.count) cha
         threads[key]?["pendingRuntimeRequest"]["kind"].string == "user_input" ? "Question" : "Approve"
     }
 
-    /// The other chats of the list by state, for the island's top row (`HeaderCounts`).
+    /// The other chats of the list by state, for the island's top row (`HeaderCounts`): only what
+    /// T3's sidebar shows as that state now (`headerState`), for chats in its active list.
     /// Questions and approvals are the chats of `waiting` (the ear's count), less the focused
-    /// one and `leaving`, the chat the island's elsewhere row already names; done is T3's
-    /// "Completed": the last run ended after T3 last showed the chat (`hasUnseenCompletion`).
-    /// Counted once per change of the chat list, only while the island shows it.
+    /// one and `leaving`, the chat the island's elsewhere row already names. Counted once per
+    /// change of the chat list, only while the island shows it.
     struct ChatCounts: Equatable {
-        var working = 0, question = 0, approve = 0, failed = 0, done = 0
-        var isEmpty: Bool { working + question + approve + failed + done == 0 }
+        var working = 0, question = 0, approve = 0, failed = 0
     }
 
     @ObservationIgnored private var countsCache: (version: Int, target: String?, leaving: String?, waiting: Int, counts: ChatCounts)?
@@ -605,25 +604,61 @@ if doneElsewhere.count >= 2 { return DotCause(words: "\(doneElsewhere.count) cha
         if let c = countsCache, c.version == shellVersion, c.target == target, c.leaving == leaving, c.waiting == waitingRevision { return c.counts }
         var counts = ChatCounts()
         let waits = Set(others)
-        let runs: Set<String> = ["preparing", "queued", "starting", "running", "waiting"]
-        for (key, t) in threads where key != target && key != leaving && Self.listed(t) {
+        let now = Date().timeIntervalSince1970 * 1000
+        for (key, t) in threads where key != target && key != leaving {
             if waits.contains(key) {
                 if asks(key) == "Question" { counts.question += 1 } else { counts.approve += 1 }
                 continue
             }
-            let status = t["activityRunStatus"].string ?? t["status"].string ?? ""
-            if runs.contains(status) { counts.working += 1 } else if status == "failed" { counts.failed += 1 } else if Self.unseenCompletion(t) { counts.done += 1 }
+            switch Self.headerState(t, now: now) {
+            case .working: counts.working += 1
+            case .failed: counts.failed += 1
+            case nil: break
+            }
         }
         countsCache = (shellVersion, target, leaving, waitingRevision, counts)
         return counts
     }
 
-    /// T3's `hasUnseenCompletion`: the last run ended after T3 last showed the chat. A chat T3
-    /// never showed is not counted, as in T3.
-    static func unseenCompletion(_ t: JSON) -> Bool {
-        guard let done = t["latestRunCompletedAt"].epochMs, let seen = t["lastVisitedAt"].epochMs else { return false }
-        if ["interrupted", "cancelled"].contains(t["status"].string ?? "") { return false }
-        return done > seen
+    enum HeaderState { case working, failed }
+
+    /// What T3's sidebar row shows for a chat that does not wait for you, when that is work or a
+    /// failure (`resolveSidebarRowStatus` on `presentThreadShell`), else nil. Only chats of the
+    /// active list count: not archived, deleted, settled, snoozed or a child shown under its
+    /// parent. A failure counts until T3 has shown the chat after it (`hasUnseenRunFailure`); a
+    /// usage limit is not a failure.
+    static func headerState(_ t: JSON, now: Double) -> HeaderState? {
+        guard listed(t), !t["pinnedAt"].isNull || isActiveRow(t, now: now) else { return nil }
+        let status = t["status"].string ?? ""
+        // `shellRuntime`: background work the agent waits on parks the run at idle.
+        let tasks = t["pendingBackgroundTasks"].array ?? []
+        let parked = status != "failed" && tasks.contains {
+            $0["awaited"].bool == true || ["subagent", "background_task"].contains($0["kind"].string ?? "")
+        }
+        guard !t["latestRunId"].isNull || parked else { return nil }
+        let runtime = parked ? "idle" : (t["activityRunStatus"].string ?? status)
+        switch runtime {
+        case "running" where t["blockedOnThreadWait"].bool == true: return nil // T3's "waiting"
+        case "preparing", "queued", "starting", "running", "waiting": return .working
+        case "failed":
+            if t["lastErrorClass"].string == "usage_limit" { return nil }
+            // The latest run failed: it counts until T3 has shown the chat after it.
+            guard status == "failed" else { return .failed }
+            guard let seen = t["lastVisitedAt"].epochMs else { return .failed }
+            let failedAt = t["latestRunCompletedAt"].epochMs ?? t["latestRunStartedAt"].epochMs ?? t["latestRunRequestedAt"].epochMs
+            return failedAt.map { $0 > seen } ?? true ? .failed : nil
+        default: return nil
+        }
+    }
+
+    /// Not settled or snoozed, so it shows in the sidebar's active list.
+    static func isActiveRow(_ t: JSON, now: Double) -> Bool {
+        if let until = t["snoozedUntil"].epochMs, until > now { return false }
+        switch t["settledOverride"].string {
+        case "settled": return false
+        case "unsettled": return true
+        default: return t["settledAt"].isNull
+        }
     }
 
     /// The chat of `keys` that changed last.
@@ -1196,15 +1231,7 @@ if doneElsewhere.count >= 2 { return DotCause(words: "\(doneElsewhere.count) cha
         return candidates.max() ?? t["updatedAt"].epochMs
     }
 
-    /// Not settled or snoozed, so it shows in the sidebar's active list.
-    private func isActive(_ t: JSON, now: Double) -> Bool {
-        if let until = t["snoozedUntil"].epochMs, until > now { return false }
-        switch t["settledOverride"].string {
-        case "settled": return false
-        case "unsettled": return true
-        default: return t["settledAt"].isNull
-        }
-    }
+    private func isActive(_ t: JSON, now: Double) -> Bool { Self.isActiveRow(t, now: now) }
 
     var targetThread: JSON? { targetThreadId.flatMap { rows[$0] } }
 

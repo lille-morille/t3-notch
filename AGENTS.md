@@ -55,8 +55,12 @@ animate `NotchShape.progress` only. The body starts as the whole closed bar (the
   argument `-earLayout c`. It has no setting in the app.
 - `Sources/T3Notch/HeaderCounts.swift`: the island's top row. The chat's title has its own line under the
   notch; the left wing has the project (`HeaderProject`) and, open, the other chats by state
-  (`HeaderCounts`, `Store.otherCounts`), which are in the right wing in the peek. The counts leave out the
-  waiting chat that the elsewhere row names ("Question: <chat>"): each fact shows once. `HeaderCounts` reads
+  (`HeaderCounts`, `Store.otherCounts`), which are in the right wing in the peek: question, approve, failed
+  and working, only as T3's sidebar shows that state now (`Store.headerState`, from T3's
+  `resolveSidebarRowStatus`), for chats of its active list: not settled, snoozed, archived or a child, and a
+  failure only until T3 has shown the chat since. The counts leave out the waiting chat that the elsewhere
+  row names ("Question: <chat>"): each fact shows once. `--header-live [--titles]` prints the counts on the
+  real chats, read-only, and why the others do not count. `HeaderCounts` reads
   every chat, so keep it a child view: the island must not draw again on each chat change.
   `--ear-check <dir> --ear-variant d --ear-header` runs only the top row's pass of the ear check.
 - `Sources/T3Notch/EarCheck.swift`: `--ear-check <dir> [--ear-variant a|b|c|d|all] [--ear-no-film]` puts the

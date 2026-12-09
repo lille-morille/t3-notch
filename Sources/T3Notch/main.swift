@@ -329,6 +329,8 @@ MainActor.assumeIsolated { RouteIdleCheck.runIfAsked() }
 
 // `--composer-live at [query]` runs the `@` list against the real servers, read-only, and quits (see ComposerLive.swift).
 MainActor.assumeIsolated { ComposerLive.runIfAsked() }
+// `--header-live [--titles]` prints the top row's counts on the real chats, read-only, and quits (see HeaderLive.swift).
+MainActor.assumeIsolated { HeaderLive.runIfAsked() }
 
 if CommandLine.arguments.contains("--demo") || CommandLine.arguments.contains("--idle-check") || EarCheck.dir != nil { Store.demo = true }
 // `--question [kind]` shows a fake question card and sends nothing (see QuestionCheck.swift).
