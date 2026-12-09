@@ -366,13 +366,29 @@ private final class EarHitView: NSView {
     var onHover: ((Bool) -> Void)?
     var words: (() -> String)?
 
+    /// The last words, for a call from another thread (`OwnAccessibility`).
+    private let label = AccessibilityValue<String?>(nil)
+
     // A button to VoiceOver and the Select tool, named with the same words the ear shows on
-    // hover. No `toolTip`: the ear shows the words itself, at once.
-    override func isAccessibilityElement() -> Bool { true }
-    override func accessibilityRole() -> NSAccessibility.Role? { .button }
-    override func accessibilityLabel() -> String? { words?() }
-    override func accessibilityHelp() -> String? { "Click to show · Right-click for settings" }
-    override func accessibilityPerformPress() -> Bool { onClick?(); return true }
+    // hover. No `toolTip`: the ear shows the words itself, at once. AppKit may call these from
+    // any thread, so they are `nonisolated` and touch the view's state only on the main thread.
+    nonisolated override func isAccessibilityElement() -> Bool { true }
+    nonisolated override func accessibilityRole() -> NSAccessibility.Role? { .button }
+    nonisolated override func accessibilityLabel() -> String? {
+        guard Thread.isMainThread else { return label.current }
+        let words = MainActor.assumeIsolated { self.words?() }
+        label.current = words
+        return words
+    }
+    nonisolated override func accessibilityHelp() -> String? { "Click to show · Right-click for settings" }
+    nonisolated override func accessibilityPerformPress() -> Bool {
+        if Thread.isMainThread {
+            MainActor.assumeIsolated { self.onClick?() }
+        } else {
+            DispatchQueue.main.async { MainActor.assumeIsolated { self.onClick?() } }
+        }
+        return true
+    }
 
 
     override func updateTrackingAreas() {

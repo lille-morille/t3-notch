@@ -62,8 +62,8 @@ final class ImageSource: ChainSource, @unchecked Sendable {
         guard chain.axHit, let element = chain.elements.first ?? nil else { return true }
         let f = chain.frames[0]
         if f.width * f.height >= 150 * 100 { return true }
-        var role: CFTypeRef?
-        AXUIElementCopyAttributeValue(element, kAXRoleAttribute as CFString, &role)
+        nonisolated(unsafe) var role: CFTypeRef?
+        OwnAccessibility.run(pid: chain.pid) { _ = AXUIElementCopyAttributeValue(element, kAXRoleAttribute as CFString, &role) }
         return ["AXImage", "AXUnknown", "AXLayoutArea"].contains(role as? String ?? "")
     }
 

@@ -34,6 +34,9 @@ final class WindowSource: ChainSource, @unchecked Sendable {
         // The open island is above every app, and it can be picked as any app can.
         if let island = IslandWindow.current, island.rect.contains(p) { return (me, island.id, island.rect) }
         let overlays = OwnOverlays.ids
+        // Over a window of this app, the window server's hit test runs in this app: on the main
+        // thread, not this queue (`OwnAccessibility`).
+        let ownHere = OwnAccessibility.ownWindow(at: p, in: list)
         // Front first: every window that holds the point and shows something.
         let windows: [Window] = list.compactMap { w in
             guard let pid = w[kCGWindowOwnerPID as String] as? pid_t,
@@ -54,7 +57,7 @@ final class WindowSource: ChainSource, @unchecked Sendable {
             // Ask the window server once; it answers for every window above the normal ones.
             guard !asked else { continue }
             asked = true
-            guard let pid = hitOwner(at: p) else { continue }
+            guard let pid = OwnAccessibility.run(ownHere, { hitOwner(at: p) }) else { continue }
             if pid == me {
                 // T3 Notch's own window, or an overlay that takes the pointer (then the window
                 // under it is wanted). Its own windows are in the list; overlays are not.
@@ -89,7 +92,12 @@ final class AXSource: ChainSource, @unchecked Sendable {
     private var slowUntil: [pid_t: Date] = [:]
     private let me = ProcessInfo.processInfo.processIdentifier
 
+    /// On T3 Notch's own window, on the main thread (`OwnAccessibility`).
     func refine(_ result: ElementChain, at p: CGPoint) -> ElementChain {
+        OwnAccessibility.run(pid: result.pid) { refineHere(result, at: p) }
+    }
+
+    private func refineHere(_ result: ElementChain, at p: CGPoint) -> ElementChain {
         let pid = result.pid
         guard pid != 0, Permission.accessibility.isGranted else { return result }
         let app = AXUIElementCreateApplication(pid)
@@ -277,6 +285,11 @@ final class AXSource: ChainSource, @unchecked Sendable {
     /// The previous or next sibling of `element` with a usable frame, and its chain.
     func siblingChain(of element: AXUIElement, direction: Int, pid: pid_t, windowID: CGWindowID?,
                       window: CGRect) -> ElementChain? {
+        OwnAccessibility.run(pid: pid) { siblingHere(of: element, direction: direction, pid: pid, windowID: windowID, window: window) }
+    }
+
+    private func siblingHere(of element: AXUIElement, direction: Int, pid: pid_t, windowID: CGWindowID?,
+                             window: CGRect) -> ElementChain? {
         var parent: CFTypeRef?, children: CFTypeRef?
         // One key press, not a stream of hovers: a busy app gets more time to answer.
         AXUIElementSetMessagingTimeout(element, 0.3)
@@ -340,6 +353,10 @@ final class AXSource: ChainSource, @unchecked Sendable {
     /// bounds. Nil when nothing is selected, the bounds are unknown, or it is a password.
     static func selectionNow() -> ElementChain? {
         guard Permission.accessibility.isGranted, let front = NSWorkspace.shared.frontmostApplication else { return nil }
+        return OwnAccessibility.run(pid: front.processIdentifier) { selection(in: front) }
+    }
+
+    private static func selection(in front: NSRunningApplication) -> ElementChain? {
         let app = AXUIElementCreateApplication(front.processIdentifier)
         AXUIElementSetMessagingTimeout(app, 0.1)
         var focused: CFTypeRef?, range: CFTypeRef?, bounds: CFTypeRef?
