@@ -108,6 +108,16 @@ final class ClipController {
     /// After a navigation key the highlight is not where the pointer points: keep it until the
     /// pointer moves 8pt away.
     private var lockedAt: CGPoint?
+    /// While the card is open: takes ⌘N before the app in front, which may own it in its menu
+    /// (a new item, window or chat). Every other key passes (`IslandKeyTap`).
+    private let keyTap = IslandKeyTap()
+    /// ⌘N came between the click and the card: the projects open with the card.
+    private var projectsWhenReady = false
+    /// The ⌘N list's order, as in the island (`NewChatRouting`).
+    private let newChatRouting = NewChatRouting()
+    /// What is known of the selection and its picture, for that order (`reportCapture`).
+    private var selectionFacts: RouteSelection?
+    private var selectionImage: CGImage?
 
     struct Select {
         /// The title of the chat the comment goes to, nil with none.
@@ -182,6 +192,10 @@ final class ClipController {
     var stateForCheck: ClipState { state }
     var finishedForCheck: Bool { finished }
     var cardWindowForCheck: NSWindow? { keyPanel }
+    /// `--select-new-chat`: a key as the card's key tap gets it (nil while the tap is off), and
+    /// the ⌘N list's ranking.
+    func feedKeyForCheck(_ cg: CGEvent) -> Bool? { keyTap.isRunning ? keyTap.feedForCheck(cg) : nil }
+    var newChatRoutingForCheck: NewChatRouting { newChatRouting }
 
     static func start(depth: Int, onFinish: @escaping ([Clip], Int) -> Void) -> ClipController {
         let controller = ClipController(onFinish: onFinish)
@@ -505,6 +519,11 @@ final class ClipController {
                 chatsWhenReady.toggle()
                 return true
             }
+            if let e = NSEvent(cgEvent: event), Self.isNewChatKey(e) {
+                projectsWhenReady = true
+                KeyLog.note("⌘N", "select card: opens the projects with the card")
+                return true
+            }
             if !event.flags.contains(.maskCommand), !event.flags.contains(.maskControl),
                let chars = NSEvent(cgEvent: event)?.characters,
                chars.unicodeScalars.allSatisfy({ !CharacterSet.controlCharacters.contains($0) }) {
@@ -650,11 +669,47 @@ final class ClipController {
                 }
             }
         }
-        focusComment()
-        if chatsWhenReady {
-            chatsWhenReady = false
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in self?.setChats(true) }
+        keyTap.onShortcut = { [weak self] e, name in
+            guard let self, Self.isNewChatKey(e) else { return false }
+            KeyLog.note(name, "select card (key tap): " + self.showProjects())
+            return true
         }
+        keyTap.setRunning(true)
+        focusComment()
+        if chatsWhenReady || projectsWhenReady {
+            let projects = projectsWhenReady
+            chatsWhenReady = false
+            projectsWhenReady = false
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
+                if projects { _ = self?.showProjects() } else { self?.setChats(true) }
+            }
+        }
+    }
+
+    /// ⌘N alone. ⌃N is "down" in the lists.
+    private static func isNewChatKey(_ e: NSEvent) -> Bool {
+        e.keyCode == UInt16(kVK_ANSI_N) && e.modifierFlags.intersection([.command, .shift, .control, .option]) == .command
+    }
+
+    /// ⌘N on the card or in its chat list: the list shows the projects for a new chat, as the
+    /// island's ⌘N does (`PanelController.showNewChatPicker`): ranked by routing, with the note
+    /// and the selection as the draft. Returns what happened, for the `keys` log.
+    @discardableResult
+    func showProjects() -> String {
+        guard state.phase == .annotate, !finished, let select else { return "refused: no card" }
+        if sendWhenFrozen != nil { return "refused: ⏎ was pressed, so the chat is set" }
+        if state.chatsOpen && state.picker.projects { return "the projects already show" }
+        let count = select.store.newChatProjects.count
+        let fromList = state.chatsOpen
+        withAnimation(Motion.content) {
+            state.chatsOpen = true
+            state.picker.showProjects(fromList: fromList)
+            newChatRouting.start(store: select.store, picker: state.picker, draft: state.comment, clips: [],
+                                 frontApp: previousApp, selection: selectionFacts, image: selectionImage)
+        }
+        focusCardField(search: true)
+        return (count == 0 ? "no projects: " + select.store.newChatEmptyReason(query: "") : "\(count) projects")
+            + (fromList ? ", from the chat list" : "")
     }
 
     /// Going to another app is not a wish to delete what you wrote: the selection and its
@@ -702,6 +757,11 @@ final class ClipController {
             setChats(!state.chatsOpen)
             return true
         }
+        // Here only when the key tap did not take it (no Accessibility, or the tap is off).
+        if Self.isNewChatKey(e) {
+            KeyLog.note("⌘N", "select card: " + showProjects())
+            return true
+        }
         if state.chatsOpen { return chatsKey(e, mods: mods, control: control) }
         switch Int(e.keyCode) {
         case kVK_Escape:
@@ -734,7 +794,10 @@ final class ClipController {
     /// Keys while the chat list is open, as in the island's list. The others type in its search.
     private func chatsKey(_ e: NSEvent, mods: NSEvent.ModifierFlags, control: Bool) -> Bool {
         switch Int(e.keyCode) {
-        case kVK_Escape: setChats(false) // back to the comment; the card stays
+        case kVK_Escape: // one level back: from the projects to the chats they came from, else to the comment
+            if state.picker.projects && state.picker.projectsFromList { backToChats() } else { setChats(false) }
+        case kVK_Delete where state.picker.projects && state.picker.query.isEmpty && mods.isEmpty:
+            backToChats() // ⌫ in an empty search goes back to the chats, as in T3
         case kVK_Return, kVK_ANSI_KeypadEnter: pickChat(state.picker.index)
         case kVK_DownArrow where mods.isEmpty: state.picker.move(by: 1)
         case kVK_UpArrow where mods.isEmpty: state.picker.move(by: -1)
@@ -744,6 +807,10 @@ final class ClipController {
         default: return false
         }
         return true
+    }
+
+    private func backToChats() {
+        withAnimation(Motion.content) { state.picker.reset(to: select?.store.targetRow ?? 0) }
     }
 
     /// Opens or closes the chat list beside the comment card. It opens on the chat the
@@ -762,13 +829,14 @@ final class ClipController {
     private func showDestination() {
         state.destination = select?.title() ?? ""
         state.destinationIsNew = Store.isNewChat(select?.target())
+        state.destinationProject = state.destinationIsNew ? select?.store.newChatProject(select?.target()) : nil
     }
 
     /// A chat picked in the card's list: the selection goes there, and the comment has the
     /// keys again.
     private func pickChat(_ i: Int) {
         guard let select, sendWhenFrozen == nil else { return }
-        let rows = select.store.pickerRows(query: state.picker.query)
+        let rows = select.store.pickerRows(state.picker)
         guard rows.indices.contains(i), let id = rows[i]["key"].string else { return }
         select.choose(id)
         byHand = true
@@ -858,6 +926,9 @@ final class ClipController {
                 let read = facts.read.map { ", page host \(ms($0)) ms" } ?? ""
                 Routing.log.notice("picture \(ms(.now - picked), privacy: .public) ms after the pick\(read, privacy: .public)")
             }
+            self.selectionFacts = RouteSelection(appName: facts.app, windowTitle: facts.window, host: facts.host,
+                                                 path: facts.path, element: facts.element, pickedBy: facts.pickedBy)
+            self.selectionImage = image
             self.select?.onCapture(image, facts.app, facts.window, facts.host, facts.path, facts.element, facts.pickedBy)
         }
     }
@@ -896,6 +967,7 @@ final class ClipController {
     private func leaveSelect() {
         tap?.stop()
         tap = nil
+        keyTap.setRunning(false)
         picker.end()
         for w in windows { w.ignoresMouseEvents = true }
         guard let keyPanel, keyPanel.isKeyWindow else { return }
@@ -950,6 +1022,8 @@ final class ClipState {
     var destination = ""
     /// Select mode: the comment goes to a new chat in the project `destination` names.
     var destinationIsNew = false
+    /// That project, for its icon.
+    var destinationProject: JSON?
     /// Select mode: the chat list is open beside the comment card.
     var chatsOpen = false
     /// Select mode: routing's answer on the comment card, a pair of chats that ⇥ swaps. Nil

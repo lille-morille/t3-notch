@@ -159,17 +159,24 @@ struct CommentCard: View {
     private var chatRow: some View {
         let route = state.route
         let accent = route?.toModel == true
-        let name = route?.destination.title ?? (state.destination.isEmpty ? "No chat" : state.destination)
-        // A new chat in a project: a plus in place of the arrow.
+        // A new chat in a project picked by hand (⌘N or the list): the project's icon in place of
+        // the arrow, and "New chat in" before its name. Routing's new chat: a plus.
         let isNew = route.map { Store.isNewChat($0.destination.key) } ?? state.destinationIsNew
+        let project = route == nil && isNew ? state.destinationProject : nil
+        let name = route?.destination.title ?? (state.destination.isEmpty ? "No chat"
+            : project != nil ? "New chat in \(state.destination)" : state.destination)
         return HStack(spacing: 8) {
             // The two names share the room the key hint leaves; each keeps its own width when
             // it fits, and a long one ends in an ellipsis.
             HStack(spacing: 6) {
                 Button { state.onChats?(!state.chatsOpen) } label: {
                     HStack(spacing: 5) {
-                        Image(systemName: isNew ? "plus" : "arrow.turn.down.right")
-                            .contentTransition(.symbolEffect(.replace))
+                        if let project {
+                            ProjectIcon(project: project).transition(.blurReplace)
+                        } else {
+                            Image(systemName: isNew ? "plus" : "arrow.turn.down.right")
+                                .contentTransition(.symbolEffect(.replace))
+                        }
                         Text(name).lineLimit(1).truncationMode(.tail)
                             .contentTransition(.opacity)
                             .layoutPriority(1)

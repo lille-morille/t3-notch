@@ -49,7 +49,10 @@ enum SelectRouteCheck {
         store.demoConnect()
         store.demoApply(["kind": "snapshot", "snapshot": [
             "snapshotSequence": .number(1), "threads": .array(chats),
-            "projects": [["id": "p-card", "title": "shop-web", "workspaceRoot": "/tmp/shop-web"]],
+            "projects": .array([["id": "p-card", "title": "shop-web", "workspaceRoot": "/tmp/shop-web"]]
+                + (CommandLine.arguments.contains("--select-new-chat")
+                    ? [["id": "p-docs", "title": "docs-site", "workspaceRoot": "/tmp/docs-site",
+                        "projectIcon": ["kind": "lucide", "name": "book-open", "color": "sky"]]] : [])),
         ]])
         store.focusedThreadId = Store.key("demo", stayId)
         print("select-route-check: \(kind?.rawValue ?? (notice != nil ? "sent notice" : "?")) on fake chats")
@@ -83,6 +86,7 @@ enum SelectRouteCheck {
             choose(id)
         }
         if args.contains("--select-route-tab") { tabCheck(panel: panel, stay: stay, model: model) }
+        if args.contains("--select-new-chat") { newChatCheck(panel: panel) }
         // The model's choice (not the user's) lands: the island marks where it went.
         let pick = select.onPick
         select.onPick = { [weak panel] image, rect, comment, now in
@@ -91,6 +95,178 @@ enum SelectRouteCheck {
                 panel.showRouted(model.key)
             }
             pick(image, rect, comment, now)
+        }
+    }
+
+    /// `--select-new-chat [--select-shot <folder>]` (with `--select --select-dry --select-route
+    /// suggested`): ⌘N in select mode, through the card's key tap (its callback, which gets no
+    /// keys on a locked screen). A click on a made-up selection opens the card and a note is
+    /// written. ⌘N on the card opens the projects; Esc closes them. The chat list opens, ⌘N there
+    /// opens the projects, ⌫ in the empty search goes back to the chats, and ⌘N again. A forced
+    /// routing answer puts docs-site first. ⌃N and ⌃P move, ⏎ picks docs-site. The card must be
+    /// open with the same note and selection, going to a new chat in docs-site, and T3 not asked
+    /// to show anything. Then ⏎ (sends nothing with `--select-dry`): the note lands in the island
+    /// on that new chat. Exits 0 on a pass, 1 on a fail.
+    private static func newChatCheck(panel: PanelController) {
+        @Sendable func log(_ s: String) { print("select-new-chat: " + s); fflush(stdout) }
+        @Sendable func done(_ ok: Bool, _ why: String) {
+            log((ok ? "PASS" : "FAIL") + " " + why)
+            exit(ok ? 0 : 1)
+        }
+        let args = CommandLine.arguments
+        let shots = args.firstIndex(of: "--select-shot").flatMap { args.indices.contains($0 + 1) ? args[$0 + 1] : nil }
+        let docs = Store.newChatKey(project: Store.key("demo", "p-docs"))
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { @MainActor [weak panel] in
+            guard let panel, let clipper = panel.clipperForCheck else { return done(false, "select mode did not start") }
+            var reports: [String] = []
+            panel.store.onReportOpenForCheck = { id in reports.append(id) }
+            let state = clipper.stateForCheck
+            @MainActor func card() -> NSWindow? { clipper.cardWindowForCheck }
+            @MainActor func post(_ code: Int, _ chars: String, _ mods: NSEvent.ModifierFlags = []) {
+                guard let window = card(), let e = NSEvent.keyEvent(
+                    with: .keyDown, location: .zero, modifierFlags: mods, timestamp: ProcessInfo.processInfo.systemUptime,
+                    windowNumber: window.windowNumber, context: nil, characters: chars, charactersIgnoringModifiers: chars,
+                    isARepeat: false, keyCode: UInt16(code)) else { return done(false, "no card window") }
+                NSApp.postEvent(e, atStart: false)
+            }
+            /// A key into the card's key tap. True: the tap kept it from the app in front.
+            @MainActor func tap(_ code: Int, _ flags: CGEventFlags) -> Bool {
+                guard let e = CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(code), keyDown: true) else { return false }
+                e.flags = flags
+                guard let kept = clipper.feedKeyForCheck(e) else { done(false, "the card's key tap is off"); return false }
+                return kept
+            }
+            @MainActor func list() -> String {
+                let rows = panel.store.pickerRows(state.picker)
+                return "list \(state.chatsOpen ? state.picker.projects ? "projects" : "chats" : "closed"), row \(state.picker.index) of \(rows.count)"
+                    + (state.picker.projects ? ": " + rows.map { r in panel.store.newChatProject(r["key"].string)?["title"].string ?? "?" }.joined(separator: ", ") : "")
+            }
+            @MainActor func shot(_ name: String) {
+                guard let shots, let window = card(), let selection = state.selection else { return }
+                try? FileManager.default.createDirectory(atPath: shots, withIntermediateDirectories: true)
+                let full = (shots as NSString).appendingPathComponent(name)
+                let capture = Process()
+                capture.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+                capture.arguments = ["-x", "-o", "-l", String(window.windowNumber), full]
+                guard (try? capture.run()) != nil else { return log("could not save \(name)") }
+                capture.waitUntilExit()
+                // The overlay covers the screen: keep the part around the selection and the card.
+                let screen = window.frame
+                guard let image = NSImage(contentsOfFile: full), let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
+                    return log("could not save \(name)")
+                }
+                let scale = CGFloat(cg.width) / screen.width
+                let origin = CGPoint(x: selection.minX - ScreenSpace.rect(of: NSScreen.screens[0]).minX, y: selection.minY)
+                let area = CGRect(x: (origin.x - 40) * scale, y: (origin.y - 40) * scale, width: 420 * scale, height: 660 * scale)
+                guard let part = cg.cropping(to: area),
+                      let png = NSBitmapImageRep(cgImage: part).representation(using: .png, properties: [:]) else { return }
+                try? png.write(to: URL(fileURLWithPath: full))
+                log("saved \(full)")
+            }
+            let screen = NSScreen.screens.first.map { ScreenSpace.rect(of: $0) } ?? .zero
+            clipper.annotateForCheck(CGRect(x: screen.minX + 200, y: screen.minY + 150, width: 300, height: 120))
+            // The forced answer: docs-site is where a new chat belongs.
+            clipper.newChatRoutingForCheck.answerForCheck = (0.4, [docs: 0.9])
+            let note = "Fix the padding here"
+            var selection: CGRect?
+            let steps: [(Double, @MainActor () -> Void)] = [
+                (0.6, {
+                    guard let window = card() else { return done(false, "no card window") }
+                    if !(window.firstResponder is NSTextView), let field = window.contentView?.firstEditableText {
+                        window.makeFirstResponder(field) // a locked screen gives no window the keyboard
+                    }
+                    guard let editor = window.firstResponder as? NSTextView else { return done(false, "the note field has no focus") }
+                    editor.insertText(note, replacementRange: NSRange(location: 0, length: editor.string.utf16.count))
+                    selection = state.selection
+                    log("note \"\(state.comment)\", chat \(panel.store.focusedThreadId ?? "none")")
+                }),
+                (1.2, {
+                    let a = tap(kVK_ANSI_A, []), copy = tap(kVK_ANSI_C, .maskCommand), down = tap(kVK_ANSI_N, .maskControl)
+                    let n = tap(kVK_ANSI_N, .maskCommand)
+                    log("card: tap kept a \(a), ⌘C \(copy), ⌃N \(down), ⌘N \(n); route \(state.route.map { $0.destination.title } ?? "none"); \(list())")
+                    guard !a, !copy, !down else { return done(false, "the tap kept a key that is not ⌘N") }
+                    guard n, state.chatsOpen, state.picker.projects, !state.picker.projectsFromList else {
+                        return done(false, "⌘N on the card did not open the projects")
+                    }
+                }),
+                (0.8, {
+                    log("⌘N list: \(list())")
+                    guard panel.store.pickerRows(state.picker).first?["key"].string == docs else {
+                        return done(false, "the forced answer did not put docs-site first")
+                    }
+                    shot("select-new-chat-picker.png")
+                    post(kVK_Escape, "\u{1b}")
+                }),
+                (0.5, {
+                    log("after Esc: \(list()), note \"\(state.comment)\"")
+                    guard !state.chatsOpen else { return done(false, "Esc did not close the projects") }
+                    state.onChats?(true)
+                }),
+                (0.5, {
+                    guard state.chatsOpen, !state.picker.projects else { return done(false, "the chat list did not open") }
+                    let n = tap(kVK_ANSI_N, .maskCommand)
+                    log("chat list: ⌘N kept \(n); \(list())")
+                    guard n, state.picker.projects, state.picker.projectsFromList else {
+                        return done(false, "⌘N in the chat list did not open the projects")
+                    }
+                    post(kVK_Delete, "\u{7f}")
+                }),
+                (0.5, {
+                    log("after ⌫: \(list())")
+                    guard state.chatsOpen, !state.picker.projects else { return done(false, "⌫ did not go back to the chats") }
+                    _ = tap(kVK_ANSI_N, .maskCommand)
+                }),
+                (0.9, {
+                    log("⌘N again: \(list())")
+                    guard state.picker.projects else { return done(false, "⌘N did not open the projects again") }
+                    post(kVK_ANSI_N, "\u{0e}", .control)
+                }),
+                (0.3, {
+                    log("after ⌃N: \(list())")
+                    guard state.picker.index == 1 else { return done(false, "⌃N did not move down") }
+                    post(kVK_ANSI_P, "\u{10}", .control)
+                }),
+                (0.3, {
+                    log("after ⌃P: \(list())")
+                    guard state.picker.index == 0 else { return done(false, "⌃P did not move up") }
+                    post(kVK_Return, "\r")
+                }),
+                (0.6, {
+                    let open = !clipper.finishedForCheck && panel.clipperForCheck === clipper && state.phase == .annotate
+                    log("after ⏎: card open \(open), \(list()), goes to \(panel.store.focusedThreadId ?? "none"), "
+                        + "card says \(state.destinationProject != nil ? "New chat in " : "")\(state.destination), "
+                        + "note \"\(state.comment)\", selection same \(state.selection == selection && selection != nil)")
+                    guard open else { return done(false, "the card closed") }
+                    guard !state.chatsOpen else { return done(false, "the list stayed open") }
+                    guard panel.store.focusedThreadId == docs, state.destinationIsNew,
+                          state.destinationProject?["title"].string == "docs-site", state.route == nil else {
+                        return done(false, "the card does not go to a new chat in docs-site")
+                    }
+                    guard state.comment == note else { return done(false, "the note changed") }
+                    guard state.selection == selection, selection != nil else { return done(false, "the selection changed") }
+                    guard reports.isEmpty else { return done(false, "T3 was asked to show \(reports) while the card was open") }
+                    if let window = card(), !(window.firstResponder is NSTextView), let field = window.contentView?.firstEditableText {
+                        window.makeFirstResponder(field)
+                    }
+                    shot("select-new-chat-card.png")
+                    post(kVK_Return, "\r")
+                }),
+                (1.5, {
+                    let clip = panel.ui.clips.last
+                    log("after ⏎: card open \(panel.clipperForCheck != nil), chat \(panel.store.focusedThreadId ?? "none"), "
+                        + "clips \(panel.ui.clips.count), comment \"\(clip?.comment ?? "")\"")
+                    guard panel.clipperForCheck == nil else { return done(false, "⏎ did not end the card") }
+                    guard clip?.comment == note, panel.store.focusedThreadId == docs else {
+                        return done(false, "the note did not land on the new chat in docs-site")
+                    }
+                    done(true, "⌘N opened the projects on the card and in its list, the keys worked, and the pick kept the note")
+                }),
+            ]
+            @MainActor func run(_ i: Int) {
+                guard i < steps.count else { return }
+                DispatchQueue.main.asyncAfter(deadline: .now() + steps[i].0) { @MainActor in steps[i].1(); run(i + 1) }
+            }
+            run(0)
         }
     }
 

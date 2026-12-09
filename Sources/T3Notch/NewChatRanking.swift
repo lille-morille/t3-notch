@@ -104,7 +104,10 @@ final class NewChatRouting {
     /// Each offered ranking, for the check's log.
     var onOffer: ((String, NewChatRanking) -> Void)?
 
-    func start(store: Store, picker: PickerState, draft: String, clips: [Clip], frontApp: NSRunningApplication?) {
+    /// `selection`: select mode's pick (app, window, page, element) and its picture, in place of
+    /// a clip in the composer. The card's note is then the draft.
+    func start(store: Store, picker: PickerState, draft: String, clips: [Clip], frontApp: NSRunningApplication?,
+               selection: RouteSelection? = nil, image: CGImage? = nil) {
         generation += 1
         let mine = generation
         let started = ContinuousClock.now
@@ -121,13 +124,14 @@ final class NewChatRouting {
         // The latest selection in the composer is where the message comes from; else the window
         // in front, whose title comes a moment later.
         let clip = clips.last { $0.context != nil }
+        let given = selection ?? clip?.context.map(Self.selection(of:))
         let chats = RouteSession.chats(store, lastOpened: store.targetThreadId ?? "")
-        if let c = clip?.context { evidence.routed = Self.guess(Self.selection(of: c), chats: chats, store: store) }
+        if let given { evidence.routed = Self.guess(given, chats: chats, store: store) }
         offer(store: store, picker: picker, keys: keys, why: "local")
         localMicros = Int((ContinuousClock.now - started).seconds * 1_000_000)
         Routing.log.notice("new-chat ranking local in \(self.localMicros, privacy: .public) µs")
 
-        if clip == nil { readFrontWindow(frontApp) { [weak self] app, title in
+        if given == nil { readFrontWindow(frontApp) { [weak self] app, title in
             guard let self, self.generation == mine else { return }
             let s = RouteSelection(appName: app, windowTitle: title)
             self.evidence.window = NewChatEvidence.named(in: title, projects: projects)
@@ -135,7 +139,7 @@ final class NewChatRouting {
             self.offer(store: store, picker: picker, keys: keys, why: "window")
         } }
 
-        guard !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || clip != nil else { return }
+        guard !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || given != nil else { return }
         if let fake = answerForCheck {
             DispatchQueue.main.asyncAfter(deadline: .now() + fake.delay) { [weak self] in
                 guard let self, self.generation == mine else { return }
@@ -145,9 +149,10 @@ final class NewChatRouting {
             return
         }
         guard Routing.enabled, let last = store.targetThreadId, let key = RouteKey.read() else { return }
-        var s = clip?.context.map(Self.selection(of:)) ?? RouteSelection()
+        var s = given ?? RouteSelection()
         s.comment = draft
         let png = clip?.png
+        nonisolated(unsafe) let image = image
         let t3Chat = RouteSignals.t3Chat(of: s, store: store)
         let servers = RouteSignals.servers(of: chats, store: store)
         let client = DecisionClient(key: key, rules: rules)
@@ -156,7 +161,7 @@ final class NewChatRouting {
             let quick = RouteSignals.quick(s, chats: chats, t3Chat: t3Chat)
             let found = await RouteSignals.find(s, chats: chats, servers: servers, quick: quick)
             var s = s
-            if let png, let image = NSBitmapImageRep(data: png)?.cgImage { s.jpeg = DecisionClient.jpeg(image) }
+            if let image = image ?? png.flatMap({ NSBitmapImageRep(data: $0)?.cgImage }) { s.jpeg = DecisionClient.jpeg(image) }
             let sent = chats.map { c in var c = c; c.evidence = found.evidence(for: c.key); return c } + newChats
             let outcome = await client.outcome(s, chats: sent, lastOpened: last)
             await MainActor.run { [weak self] in
