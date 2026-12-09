@@ -60,6 +60,7 @@ enum RouteCheck {
                     let after = s.localGuess()
                     s.port = nil
                     s.file = nil
+                    s.host = nil
                     let first = s.localGuess()
                     o["first"] = first?.key
                     o["guess"] = after?.key
@@ -107,12 +108,14 @@ enum RouteCheck {
         var key: String, title: String
         var project: String?, branch: String?, status: String?, lastMessage: String?, folder: String?
         var openedMinutesAgo: Double?, activeMinutesAgo: Double?
+        var messages: [String]?, hosts: [String]?, served: [String]?
     }
 
     struct Case: Decodable {
         var name: String
         var image: String?
         var comment: String?
+        var ocr: String?
         var app: String?, window: String?, host: String?, path: String?, element: String?
         var lastOpened: String
         var expect: String
@@ -181,7 +184,10 @@ enum RouteCheck {
                           activityAt: c.activeMinutesAgo.map { now.addingTimeInterval(-$0 * 60) },
                           status: c.status,
                           lastMessage: variant.without.contains("message")
-                              || (variant.without.contains("settledMessage") && c.status == "settled") ? nil : c.lastMessage)
+                              || (variant.without.contains("settledMessage") && c.status == "settled") ? nil : c.lastMessage,
+                          earlierMessages: variant.without.contains("messages") ? nil : c.messages.map { Array($0.dropFirst()) },
+                          hosts: variant.with.contains("hosts") ? c.hosts : nil,
+                          served: variant.with.contains("served") ? c.served : nil)
             }
         }
         var specChats = spec.chats ?? []
@@ -226,7 +232,8 @@ enum RouteCheck {
                     ? c.host?.replacingOccurrences(of: #":\d+$"#, with: "", options: .regularExpression) : c.host
                 var selection = RouteSelection(appName: c.app, windowTitle: c.window, host: host,
                                                path: variant.without.contains("path") ? nil : c.path,
-                                               element: variant.without.contains("element") ? nil : c.element)
+                                               element: variant.without.contains("element") ? nil : c.element,
+                                               screenText: variant.with.contains("ocr") ? c.ocr : nil)
                 if let image = c.image {
                     let url = URL(fileURLWithPath: image, relativeTo: file.deletingLastPathComponent())
                     guard let src = CGImageSourceCreateWithURL(url as CFURL, nil),

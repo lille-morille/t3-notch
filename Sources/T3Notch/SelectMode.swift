@@ -124,7 +124,8 @@ struct CardRoute: Equatable {
 ///
 /// With routing's answer the chat row has a chip: the left name is where the selection goes,
 /// the chip the other candidate, and ⇥ swaps them. Accent means the model chose or suggests
-/// that chat. The row keeps its height, so the field never moves when an answer comes.
+/// that chat. The row keeps its height, so the field never moves when an answer comes, and
+/// while routing runs it has fixed slots, so an answer changes the row in place.
 struct CommentCard: View {
     @Bindable var state: ClipState
     @State private var overChat = false
@@ -134,6 +135,10 @@ struct CommentCard: View {
     static var shape: RoundedRectangle { RoundedRectangle(cornerRadius: 16, style: .continuous) }
     /// The chat row's height, with or without a chip.
     static let rowHeight: CGFloat = 18
+    /// The chip's slot in the row while routing runs: a longer title ends in an ellipsis.
+    static let chipSlot: CGFloat = 104
+    /// The arrow or plus before the name, one width for both.
+    static let iconWidth: CGFloat = 12
     /// Drawn to a picture by `--render-card`.
     nonisolated(unsafe) static var rendering = false
 
@@ -148,17 +153,22 @@ struct CommentCard: View {
                     .textFieldStyle(.plain)
                     .font(.system(size: 14))
                     .lineLimit(1...6)
+                    .measuredForCheck("field", state)
             }
             chatRow
         }
         .padding(.horizontal, 14).padding(.vertical, 11)
         .frame(width: Self.width, alignment: .leading)
+        .measuredForCheck("card", state)
         .modifier(CardSurface())
     }
 
     private var chatRow: some View {
         let route = state.route
         let accent = route?.toModel == true
+        // Routing runs: the row has three fixed slots, the name, the chip and the hint. An answer
+        // only changes what is in them, with a fade, so nothing moves while you type.
+        let slots = state.routing || route != nil
         // A new chat in a project picked by hand (⌘N or the list): the project's icon in place of
         // the arrow, and "New chat in" before its name. Routing's new chat: a plus.
         let isNew = route.map { Store.isNewChat($0.destination.key) } ?? state.destinationIsNew
@@ -166,8 +176,8 @@ struct CommentCard: View {
         let name = route?.destination.title ?? (state.destination.isEmpty ? "No chat"
             : project != nil ? "New chat in \(state.destination)" : state.destination)
         return HStack(spacing: 8) {
-            // The two names share the room the key hint leaves; each keeps its own width when
-            // it fits, and a long one ends in an ellipsis.
+            // Without routing the name takes the room the key hint leaves, and a long one ends in
+            // an ellipsis. With it the name has the room the chip's slot leaves.
             HStack(spacing: 6) {
                 Button { state.onChats?(!state.chatsOpen) } label: {
                     HStack(spacing: 5) {
@@ -176,14 +186,17 @@ struct CommentCard: View {
                         } else {
                             Image(systemName: isNew ? "plus" : "arrow.turn.down.right")
                                 .contentTransition(.symbolEffect(.replace))
+                                .frame(width: Self.iconWidth)
                         }
                         Text(name).lineLimit(1).truncationMode(.tail)
                             .contentTransition(.opacity)
                             .layoutPriority(1)
+                            .measuredForCheck("name", state)
                         if let detail = route?.destination.detail {
                             Text(detail).lineLimit(1).foregroundStyle(Color.primary.opacity(0.45))
                         }
-                        if route == nil {
+                        // With routing the name gives the chevron's room to the chip, from the start.
+                        if !slots {
                             Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold))
                                 .rotationEffect(.degrees(state.chatsOpen ? 180 : 0))
                                 .transition(.opacity)
@@ -195,22 +208,30 @@ struct CommentCard: View {
                 .foregroundStyle(accent ? AnyShapeStyle(Color.accentColor)
                                  : overChat || state.chatsOpen ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
                 .onHover { overChat = $0 }
-                // With a model after the name, the chip gives up room first.
-                .layoutPriority(route?.destination.detail == nil ? 0 : 1)
-                if let route {
-                    chip(route.other, accent: !route.toModel)
-                        .transition(.opacity.combined(with: .scale(0.92, anchor: .leading)))
+                .frame(maxWidth: slots ? .infinity : nil, alignment: .leading)
+                if slots {
+                    // The chip's slot, at the end of the names: the chip fades in and out in it.
+                    ZStack(alignment: .trailing) {
+                        if let route {
+                            chip(route.other, accent: !route.toModel)
+                                .transition(.opacity)
+                                .measuredForCheck("chip", state)
+                        }
+                    }
+                    .frame(width: Self.chipSlot, alignment: .trailing)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            // What the keys do, as set in Settings → Select. Beside a chip only ⏎'s, so the
-            // row fits.
-            Text(hint(short: route != nil))
+            // What the keys do, as set in Settings → Select. With routing only ⏎'s, so the chip
+            // fits.
+            Text(hint(short: slots))
                 .foregroundStyle(.tertiary).fixedSize()
                 .contentTransition(.opacity)
+                .measuredForCheck("hint", state)
         }
         .font(.system(size: 11))
         .frame(height: Self.rowHeight)
+        .measuredForCheck("row", state)
         .animation(Motion.snappy, value: state.destination)
         .animation(Motion.snappy, value: route)
         .animation(Motion.snappy, value: state.chatsOpen)
@@ -245,6 +266,19 @@ struct CommentCard: View {
         let add = "⏎ add", send = "⏎ send"
         if short { return state.enterSends ? send : add }
         return state.enterSends ? "⏎ send  ⌘⏎ add" : "⏎ add  ⌘⏎ send"
+    }
+}
+
+extension View {
+    /// `--select-route-typing`: keeps this part's frame (window coordinates) in the card's
+    /// state as laid out, by name. Nothing is measured otherwise.
+    @ViewBuilder func measuredForCheck(_ name: String, _ state: ClipState) -> some View {
+        if SelectRouteCheck.measuring {
+            onGeometryChange(for: CGRect.self, of: { $0.frame(in: .global) }) { state.framesForCheck[name] = $0 }
+                .onDisappear { state.framesForCheck[name] = nil }
+        } else {
+            self
+        }
     }
 }
 

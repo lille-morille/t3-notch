@@ -26,6 +26,29 @@ enum Routing {
     static let sureAt = 0.9
     /// The longest a selection waits for an answer after ⏎.
     static let deadline: Duration = .milliseconds(1500)
+
+    /// How much more a later answer must give its chat than the chat the card shows, to replace it.
+    static let holdMargin = 0.15
+
+    /// The answer the card goes on showing when `new` comes while `shown` shows, and where the
+    /// selection lands at ⏎: a chat the card shows (moved there or suggested) stays until an
+    /// answer beats it clearly. So the card does not change for a weaker answer, and the
+    /// selection goes where the card said. `new` replaces it when:
+    /// - the card shows no other chat;
+    /// - `new` shows the same chat (it then says how sure: moved or suggested);
+    /// - `new` shows another chat and gives it `holdMargin` more than the shown chat;
+    /// - `new` shows no chat, and stays with the last opened chat by `holdMargin` more than the
+    ///   shown chat, or gives the shown chat less than `suggestAt - holdMargin`.
+    nonisolated static func hold(_ shown: RouteAnswer?, _ new: RouteAnswer, lastOpened: String) -> RouteAnswer {
+        guard let shown, let chat = shown.destination(lastOpened: lastOpened) ?? shown.suggestion(lastOpened: lastOpened)
+        else { return new }
+        let next = new.destination(lastOpened: lastOpened) ?? new.suggestion(lastOpened: lastOpened)
+        if next == chat { return new }
+        let p = new.probabilities[chat] ?? 0, top = new.probabilities[new.pick] ?? 0
+        if next != nil { return top >= p + holdMargin ? new : shown }
+        let stays = new.pick == lastOpened && top >= p + holdMargin
+        return stays || p < suggestAt - holdMargin ? new : shown
+    }
     /// The most chats the model chooses from.
     static let maxChats = 30
     /// The picture's longest side, in pixels.
@@ -169,6 +192,12 @@ struct RouteChat: Sendable, Codable {
     var model: NewChatModel?
     /// A new chat with the project's default model, beside options with a model.
     var defaultModel: Bool?
+    /// The messages before the last, newest first (`RouteMessages`). Eval variants only
+    /// (`--route-with hosts,served`): the `host:port` addresses its messages named and the ports
+    /// its commands named. Neither earned its place (scripts/route-eval/README.md).
+    var earlierMessages: [String]?
+    var hosts: [String]?
+    var served: [String]?
 }
 
 /// What is known of the selection.
@@ -185,6 +214,8 @@ struct RouteSelection: Sendable {
     var element: String?
     /// How the selection was picked: `ax`, `dom`, `vision` or `region` (`PickSource`).
     var pickedBy: String?
+    /// The text on the screen, by text recognition (`--route-with ocr`; the phone sends it).
+    var screenText: String?
 }
 
 struct RouteAnswer: Sendable {
@@ -462,6 +493,7 @@ struct DecisionClient: Sendable {
         if let host = s.host, !host.isEmpty { lines.append("Page host: \(host)") }
         if let path = s.path, !path.isEmpty { lines.append("Page path: \(clip(path, 80))") }
         if let element = s.element, !element.isEmpty { lines.append("Selected element: \(clip(element, 200))") }
+        if let text = s.screenText, !text.isEmpty { lines.append("Text on the screen (recognized): \"\(clip(text, 300))\"") }
         let comment = s.comment.trimmingCharacters(in: .whitespacesAndNewlines)
         lines.append(comment.isEmpty ? "The user wrote no comment." : "The user's comment: \"\(clip(comment, 600))\"")
         lines.append(s.jpeg == nil ? "No screenshot." : "The screenshot of the selection follows.")
@@ -486,6 +518,12 @@ struct DecisionClient: Sendable {
         if let m = c.lastMessage?.trimmingCharacters(in: .whitespacesAndNewlines), !m.isEmpty {
             parts.append("last message: \"\(clip(m.split(whereSeparator: \.isNewline).joined(separator: " "), 200))\"")
         }
+        if let earlier = c.earlierMessages, !earlier.isEmpty {
+            parts.append("earlier messages: " + earlier.map { "\"\(clip($0.split(whereSeparator: \.isNewline).joined(separator: " "), 200))\"" }
+                .joined(separator: " / "))
+        }
+        if let h = c.hosts, !h.isEmpty { parts.append("addresses its messages named: " + h.joined(separator: ", ")) }
+        if let p = c.served, !p.isEmpty { parts.append("ports its commands named: " + p.joined(separator: ", ")) }
         return parts.joined(separator: " | ")
     }
 
@@ -652,6 +690,7 @@ final class RouteSession {
         sentChats = nil
         trace = nil
         shownGuess = nil
+        held = nil
         let picture = SendableImage(image)
         // The latest messages read so far; the ones still loading may come before the call.
         let chats = store?.routeMessages.fill(self.chats) ?? self.chats
@@ -671,7 +710,7 @@ final class RouteSession {
                 guard let self, self.generation == mine, let guess else { return }
                 self.shownGuess = guess
                 if !self.manual {
-                    self.onAnswer?(guess)
+                    self.show(guess)
                     Routing.log.notice("local guess shown at once, sure=\(guess.isSure, privacy: .public)")
                 }
             }
@@ -686,14 +725,18 @@ final class RouteSession {
             var chats = chats
             if let ready {
                 _ = await valueOf(ready, within: RouteMessages.wait)
-                if let filled = await MainActor.run(body: { [weak self] in self?.store?.routeMessages.fill(chats) }) {
+                if let (filled, hosts) = await MainActor.run(body: { [weak self] in
+                    self?.store.map { ($0.routeMessages.fill(chats), $0.routeMessages.hosts(chats)) }
+                }) {
                     chats = filled
                     found.signals.linked = RouteSignals.linked(hint, chats: chats)
+                    found.signals.host = RouteSignals.hosted(hint, hosts: hosts)
                 }
             }
             Routing.log.notice("""
                 messages \(chats.filter { !($0.lastMessage ?? "").isEmpty }.count, privacy: .public) \
-                of \(chats.filter { !$0.isNew }.count, privacy: .public) linked=\(found.signals.linked?.count ?? 0, privacy: .public)
+                of \(chats.filter { !$0.isNew }.count, privacy: .public) linked=\(found.signals.linked?.count ?? 0, privacy: .public) \
+                host=\(found.signals.host?.count ?? 0, privacy: .public)
                 """)
             let sent = chats.map { c in var c = c; c.evidence = found.evidence(for: c.key); return c }
             let trace = RouteTrace(selection: s, chats: chats, signals: found.signals, lastOpened: last,
@@ -723,7 +766,7 @@ final class RouteSession {
                 self.trace?.local = local != nil
                 if case .success(let a) = outcome, found.hard == nil { self.trace?.answer = a }
                 Self.note(outcome, stage: "early", jpeg: jpeg, lastOpened: last)
-                if case .success(let a) = outcome, !self.manual { self.onAnswer?(a) }
+                if case .success(let a) = outcome, !self.manual { self.show(a) }
             }
             return outcome
         }
@@ -747,7 +790,7 @@ final class RouteSession {
                 await MainActor.run { [weak self] in
                     Self.note(outcome, stage: "comment", lastOpened: last)
                     if case .success(let a) = outcome { self?.trace?.answer = a; self?.trace?.selection.comment = comment }
-                    if case .success(let a) = outcome, self?.manual == false { self?.onAnswer?(a) }
+                    if case .success(let a) = outcome, self?.manual == false { self?.show(a) }
                 }
                 return outcome
             }
@@ -759,6 +802,8 @@ final class RouteSession {
             if answer == nil, case .success(let a)? = await valueOf(early, within: left()) { answer = a }
             // No answer in time: the guess the card shows, so the selection lands where it says.
             if answer == nil { answer = self.shownGuess }
+            // Each answer went through `show`: the selection lands where the card says.
+            answer = self.held ?? answer
             second?.cancel()
             early.cancel()
             let to = answer?.destination(lastOpened: last)
@@ -809,6 +854,24 @@ final class RouteSession {
 
     /// The guess the card showed at once, before the searches and the call.
     private var shownGuess: RouteAnswer?
+    /// The answer the card shows now (`Routing.hold`), and where the selection lands at ⏎.
+    private var held: RouteAnswer?
+
+    /// An answer came: it goes to the card unless the one there holds against it.
+    private func show(_ a: RouteAnswer) {
+        let next = Routing.hold(held, a, lastOpened: lastOpened)
+        guard next.pick == a.pick, next.probabilities == a.probabilities else {
+            Routing.log.notice("""
+                card held pick=\(Routing.short(next.pick), privacy: .public) \
+                p=\(String(format: "%.2f", a.probabilities[next.pick] ?? 0), privacy: .public) \
+                over pick=\(Routing.short(a.pick), privacy: .public) \
+                p=\(String(format: "%.2f", a.probabilities[a.pick] ?? 0), privacy: .public)
+                """)
+            return
+        }
+        held = a
+        onAnswer?(a)
+    }
 
     /// A local guess as an answer: a sure one moves the selection, another is a suggestion.
     nonisolated static func answer(_ g: (key: String, sure: Bool)) -> RouteAnswer {

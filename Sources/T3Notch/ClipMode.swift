@@ -146,6 +146,8 @@ final class ClipController {
         /// ⇥ or a click on the card's chip chose one of routing's two chats (by id): the
         /// selection goes there, as a chat picked by hand does.
         var chooseRoute: (String) -> Void = { _ in }
+        /// Routing runs for this selection: the card's row keeps room for its chip from the start.
+        var routing = false
     }
 
     enum SelectEnd {
@@ -435,6 +437,7 @@ final class ClipController {
         state.onSwap = { [weak self] in self?.swapRoute() }
         state.enterSends = Settings.selectSends
         state.asksComment = asksComment
+        state.routing = select?.routing ?? false
         showOverlays(takesMouse: false)
         // Asks for the screen content now so the click can capture at once, freezes the
         // screens (`Settings.selectFreeze`), and finds text selected in the app in front.
@@ -1033,6 +1036,11 @@ final class ClipState {
     /// Select mode: routing's answer on the comment card, a pair of chats that ⇥ swaps. Nil
     /// without one, or once a chat was picked by hand.
     var route: CardRoute?
+    /// Routing runs for this selection: the chat row has fixed room for the name, the chip and
+    /// the hint, so an answer changes the row in place.
+    var routing = false
+    /// `--select-route-typing`: the card's parts as laid out, by name (`measuredForCheck`).
+    @ObservationIgnored var framesForCheck: [String: CGRect] = [:]
     @ObservationIgnored var onSwap: (() -> Void)?
     /// That list's search and highlight, and where its rows come from.
     let picker = PickerState()
