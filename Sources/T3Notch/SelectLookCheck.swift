@@ -7,12 +7,24 @@ import AppKit
 /// `<dir>/<n>-<name>.png` and prints the pick (`select-look:` lines), then quits. It sends
 /// nothing and needs Accessibility and Screen Recording. Nothing of the real screen is in the
 /// shots: the test window covers the area they show.
+///
+/// `T3Notch --select-scroll <dir>` checks a scroll after the click, on the same window: the
+/// pick moves one level, its text and crop follow, and the note, its focus and the card stay.
+/// It picks dragged words, then a link with a click, prints `select-look: PASS|FAIL` lines,
+/// saves the card before and after one scroll, and quits (exit code 1 when a case fails).
 @MainActor
 enum SelectLookCheck {
     static var dir: URL? {
         let args = CommandLine.arguments
-        guard let i = args.firstIndex(of: "--select-look"), args.indices.contains(i + 1) else { return nil }
+        guard let i = args.firstIndex(where: { $0 == "--select-look" || $0 == "--select-scroll" }), args.indices.contains(i + 1) else { return nil }
         return URL(fileURLWithPath: args[i + 1])
+    }
+    private static var scroll: Bool { CommandLine.arguments.contains("--select-scroll") }
+    private static var failed = 0
+
+    private static func check(_ name: String, _ ok: Bool, _ detail: String) {
+        if !ok { failed += 1 }
+        say("\(ok ? "PASS" : "FAIL") \(name): \(detail)")
     }
 
     private static var keep: [AnyObject] = []
@@ -23,7 +35,7 @@ enum SelectLookCheck {
         let window = LookWindow()
         keep = [window]
         window.show()
-        Task { await run(panel, window, dir) }
+        Task { if scroll { await runScroll(panel, window, dir) } else { await run(panel, window, dir) } }
         return true
     }
 
@@ -102,6 +114,115 @@ enum SelectLookCheck {
         }
         say("done")
         exit(0)
+    }
+
+    /// A wheel tick: up (+1) grows the pick, down (−1) shrinks it.
+    private static func wheel(_ n: Int32) -> NSEvent {
+        NSEvent(cgEvent: CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 1, wheel1: n, wheel2: 0, wheel3: 0)!)!
+    }
+
+    private static func runScroll(_ panel: PanelController, _ window: LookWindow, _ dir: URL) async {
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try? await Task.sleep(for: .milliseconds(800))
+        guard let light = window.page("light") else { say("no page"); exit(1) }
+        let note = "A note for the scroll test"
+        func start() async -> ClipController? {
+            panel.selectHold(true)
+            try? await Task.sleep(for: .milliseconds(1500))
+            return panel.clipperForCheck
+        }
+        /// Waits until the card's note field has the keyboard (the overlays took over).
+        func cardReady(_ clip: ClipController) async -> Bool {
+            for _ in 0..<40 where !clip.commentFocusedForCheck { try? await Task.sleep(for: .milliseconds(100)) }
+            return clip.commentFocusedForCheck
+        }
+        func shot(_ name: String, around: CGRect, _ state: ClipState) async {
+            try? await Task.sleep(for: .milliseconds(500))
+            let file = dir.appendingPathComponent(name)
+            let r = around.insetBy(dx: -16, dy: -16)
+            let capture = Process()
+            capture.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+            capture.arguments = ["-x", "-R", "\(Int(r.minX)),\(Int(r.minY)),\(Int(r.width)),\(Int(r.height))", file.path]
+            try? capture.run()
+            capture.waitUntilExit()
+            say("\(name): \(state.selection.map(box) ?? "none") \(state.textLines != nil ? "text" : "box") · \(state.screenPicker.label ?? "")")
+        }
+        /// One scroll at the middle of the pick, and what stayed and what moved.
+        func scrollOnce(_ clip: ClipController, _ state: ClipState, _ n: Int32, name: String) async {
+            let before = state.selection, card = state.cardArea, label = state.screenPicker.label
+            guard let b = before else { return check(name, false, "no pick") }
+            let used = clip.scrollForCheck(wheel(n), at: CGPoint(x: b.midX, y: b.midY))
+            try? await Task.sleep(for: .milliseconds(400))
+            let after = state.selection
+            let crop = after.flatMap { state.screenPicker.clip(of: $0) }?.thumbnail.size
+            let cropFollows = after.map { a in crop.map { abs($0.width - a.width) < 2 && abs($0.height - a.height) < 2 } ?? false } ?? false
+            check(name, used && after.map { !$0.isSame(as: b) } == true && state.screenPicker.label != label && cropFollows
+                    && state.comment == note && state.cardArea == card && card != nil && clip.commentFocusedForCheck,
+                  "pick \(box(b)) → \(after.map(box) ?? "none"), text “\(label ?? "")” → “\(state.screenPicker.label ?? "")”, "
+                    + "crop \(crop.map { "\(Int($0.width))x\(Int($0.height))" } ?? "none"), note kept \(state.comment == note), "
+                    + "card \(card.map(box) ?? "none") → \(state.cardArea.map(box) ?? "none"), focus \(clip.commentFocusedForCheck)")
+        }
+
+        // The pick is dragged words: a scroll up goes to the level that holds them.
+        guard let clip = await start() else { say("select mode did not start"); exit(1) }
+        var state = clip.stateForCheck
+        try? await Task.sleep(for: .milliseconds(600))
+        let a = light.point(in: "words", at: 0.1), b = light.point(in: "mean", at: 0.9)
+        clip.hoverForCheck(a)
+        try? await Task.sleep(for: .milliseconds(300))
+        for i in 1...10 {
+            let t = CGFloat(i) / 10
+            clip.dragForCheck(from: a, to: CGPoint(x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t))
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        try? await Task.sleep(for: .milliseconds(300))
+        clip.mouseUpForCheck(at: b)
+        guard await cardReady(clip) else { say("the card did not take the keyboard"); exit(1) }
+        state.comment = note
+        say("dragged words: \(state.selection.map(box) ?? "none") \(state.textLines != nil ? "text" : "box")")
+        await scrollOnce(clip, state, 1, name: "dragged words: a scroll up picks the level that holds them")
+        clip.endForCheck()
+        try? await Task.sleep(for: .milliseconds(800))
+        panel.selectHold(false)
+        try? await Task.sleep(for: .milliseconds(500))
+
+        // The pick is a click on the wrapped link: each scroll moves one level, text first, then boxes.
+        guard let clip2 = await start() else { say("select mode did not start again"); exit(1) }
+        state = clip2.stateForCheck
+        try? await Task.sleep(for: .milliseconds(600))
+        let p = light.linkPoint(part: 1)
+        clip2.hoverForCheck(p)
+        try? await Task.sleep(for: .milliseconds(700))
+        clip2.dragForCheck(from: p, to: p)
+        clip2.mouseUpForCheck(at: p)
+        guard await cardReady(clip2) else { say("the card did not take the keyboard"); exit(1) }
+        state.comment = note
+        await shot("scroll-before.png", around: light.frame, state)
+        await scrollOnce(clip2, state, 1, name: "a click pick: one scroll up moves one level")
+        await shot("scroll-after.png", around: light.frame, state)
+        var styles = [state.textLines != nil ? "text" : "box"]
+        for _ in 0..<3 {
+            _ = clip2.scrollForCheck(wheel(1), at: state.selection.map { CGPoint(x: $0.midX, y: $0.midY) } ?? p)
+            try? await Task.sleep(for: .milliseconds(300))
+            styles.append(state.textLines != nil ? "text" : "box")
+            say("up: \(state.selection.map(box) ?? "none") \(styles.last!) · \(state.screenPicker.label ?? "")")
+        }
+        let firstBox = styles.firstIndex(of: "box") ?? styles.count
+        check("text levels first, then boxes from the first level that is not text", !styles[firstBox...].contains("text"),
+              styles.joined(separator: " → "))
+        let top = state.selection
+        _ = clip2.scrollForCheck(wheel(-1), at: top.map { CGPoint(x: $0.midX, y: $0.midY) } ?? p)
+        try? await Task.sleep(for: .milliseconds(300))
+        check("a scroll down moves one level back", state.selection.map { s in top.map { !$0.isSame(as: s) && $0.contains(s) } ?? false } ?? false,
+              "\(top.map(box) ?? "none") → \(state.selection.map(box) ?? "none")")
+        if let card = state.cardArea {
+            let used = clip2.scrollForCheck(wheel(1), at: CGPoint(x: card.midX, y: card.midY))
+            check("a scroll over the card is the card's", !used, "used \(used)")
+        }
+        clip2.endForCheck()
+        try? await Task.sleep(for: .milliseconds(300))
+        say(failed == 0 ? "all passed" : "\(failed) failed")
+        exit(failed == 0 ? 0 : 1)
     }
 
     static func box(_ r: CGRect) -> String { "\(Int(r.minX)),\(Int(r.minY)),\(Int(r.width)),\(Int(r.height))" }

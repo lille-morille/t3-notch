@@ -390,6 +390,14 @@ making T3 Notch the active app. ⏎ sends nothing: the picture flies to its slot
 (`PanelController.land`), and the `Clip` carries its comment. `Store.send` turns each clip into one image
 and one T3 composer `element` record (`PickContext.elementRecord`).
 
+After the click, while the card is up, a scroll over the pick still moves it one level up or down, as on
+hover, with the keys up too (`ClipController.scrollAfterPick`); with the keys held or in the mode that
+stays, anywhere. Dragged words go up to the smallest level that holds them. A scroll over the card or its
+chat list is theirs (`ClipState.cardArea`). The card stays where it was (`ClipState.cardAnchor`) until a
+click moves the pick, so the note and its focus stay. The crop and the context come from the pick when it
+is sent. `T3Notch --select-scroll <dir>` checks it on the `--select-look` window and saves the card before
+and after one scroll.
+
 A pick that is text looks like a macOS text selection, not a box (`TextSelection.swift`). One rule decides:
 the pick has text line fragments (`ScreenPicker.textFragments`) or it does not. The fragments come from
 the words of a drag, the parts of a wrapped unit, the line boxes of a paragraph, or the OCR lines inside an

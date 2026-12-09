@@ -418,6 +418,20 @@ final class ScreenPicker {
     /// outwards. It stops at both ends, and at a level that would show the same frame.
     func step(_ step: Int) {
         guard step != 0, !chain.isEmpty else { return }
+        // Dragged words: one level up is the smallest level that holds them (the line, the
+        // paragraph, an element); there is nothing smaller.
+        if let run = textRun, region == nil {
+            let words = run.bounds.insetBy(dx: 2, dy: 2)
+            guard step > 0, let i = chain.indices.first(where: { rect(at: $0)?.contains(words) == true }), let next = rect(at: i) else {
+                haptics.limit(step > 0 ? .top : .bottom)
+                return
+            }
+            textRun = nil
+            depth = i
+            anchor = next
+            haptics.step(depth: i)
+            return
+        }
         let current = level
         let target = min(max(current + step, 0), chain.count - 1)
         guard let now = rect(at: current), let next = rect(at: target), !next.isSame(as: now) else {

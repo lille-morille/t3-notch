@@ -567,7 +567,11 @@ final class ClipController {
             return true
         }
         // Clicked, and the screens are being captured: keep the button and the scroll from
-        // the app until the overlays take them.
+        // the app until the overlays take them. A scroll over the pick already moves its level.
+        if state.phase == .annotate, type == .scrollWheel, let e = NSEvent(cgEvent: event) {
+            _ = scrollAfterPick(e, at: event.location)
+            return true
+        }
         guard state.phase == .hover else { return type != .mouseMoved && type != .flagsChanged }
         let p = event.location
         switch type {
@@ -638,6 +642,34 @@ final class ClipController {
         }
     }
 
+    /// After the click, while the card is up and nothing is sent: a scroll over the pick moves
+    /// it one level up or down, as on hover; with the select keys held (or in the mode that
+    /// stays) it does so anywhere, as before. Over the card or its chat list the scroll is
+    /// theirs. The card stays where it is (`cardAnchor`) and the note and its focus stay. A
+    /// box has no levels. Returns true when the scroll was used.
+    private func scrollAfterPick(_ e: NSEvent, at p: CGPoint) -> Bool {
+        guard state.phase == .annotate, !finished else { return false }
+        if state.cardArea?.insetBy(dx: -4, dy: -4).contains(p) == true { return false }
+        let overPick = state.selection?.insetBy(dx: -8, dy: -8).contains(p) == true
+        guard overPick || isLatched || SelectTrigger.isHeld(e.modifierFlags) else { return false }
+        guard picker.region == nil else { return true }
+        if state.cardAnchor == nil { state.cardAnchor = state.selection }
+        picker.scroll(e, onNavigate: beginNavigation)
+        return true
+    }
+
+    /// `--select-scroll`: a scroll at `p` after the click, as the overlays get it.
+    func scrollForCheck(_ e: NSEvent, at p: CGPoint) -> Bool { scrollAfterPick(e, at: p) }
+    /// `--select-scroll`: the note field has the keyboard.
+    var commentFocusedForCheck: Bool {
+        guard let keyPanel, keyPanel.isKeyWindow else { return false }
+        return (keyPanel.firstResponder as? NSTextView)?.isEditable == true
+    }
+    /// `--select-scroll`: ends select mode without a pick, as Esc does.
+    func endForCheck() { finish() }
+    /// `--select-scroll`: a click after the first one, which moves the pick.
+    func repickForCheck(at p: CGPoint) { repick(at: p) }
+
     /// The box key is down in `flags` (`DragSwitch.boxKey`).
     private func boxKey(_ flags: CGEventFlags) -> Bool {
         DragSwitch.boxKey(flags, holdKeys: SelectTrigger.keys, held: !isLatched)
@@ -676,6 +708,7 @@ final class ClipController {
         }
         picker.cancelPending() // drops a pick that is still on its way
         pickedAt = .now
+        state.cardAnchor = nil
         if region { selectRegion(rect) }
         sendTo = select?.target()
         // No comment: the pick goes at once, as ⏎ would send it.
@@ -718,17 +751,10 @@ final class ClipController {
             guard let self else { return e }
             return MainActor.assumeIsolated { self.key(e) } ? nil : e
         } as Any)
-        // A scroll still changes the level while the select keys are held, as before the click.
+        // A scroll over the pick still changes its level, as before the click (`scrollAfterPick`).
         monitors.append(NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] e in
-            let held = MainActor.assumeIsolated { SelectTrigger.isHeld(e.modifierFlags) }
-            // Without the select keys held, the open chat list scrolls.
-            let listScrolls = MainActor.assumeIsolated { self?.state.chatsOpen == true && !held }
-            if listScrolls { return e }
-            MainActor.assumeIsolated {
-                guard let self, self.isLatched || held, !self.picker.hasRegion else { return }
-                self.picker.scroll(e, onNavigate: self.beginNavigation)
-            }
-            return nil
+            let used = MainActor.assumeIsolated { self?.scrollAfterPick(e, at: ScreenSpace.mouse()) ?? false }
+            return used ? nil : e
         } as Any)
         // Another app took the keyboard (⌘⇥, a dialog): leave, or ⏎ and Esc would go to it.
         // A click on another screen's overlay only moves the keyboard between our windows.
@@ -964,6 +990,7 @@ final class ClipController {
     private func repick(at p: CGPoint) {
         guard state.phase == .annotate, !finished else { return }
         pickedAt = .now
+        state.cardAnchor = nil // the card moves with a new pick
         picker.repick(at: p, accept: { [weak self] in self?.finished == false }) { [weak self] in
             guard let self else { return }
             self.state.pointer = p
@@ -1174,9 +1201,17 @@ final class ClipState {
     /// comment field stays where it is until the drag ends.
     var selection: CGRect? { screenPicker.selection }
 
+    /// The pick the card was placed beside, once a scroll changed the pick's level after the
+    /// click: the card stays there, so the note does not move away while you type.
+    var cardAnchor: CGRect?
+    /// What the card is placed beside: the pick, or where it was before a scroll changed its level.
+    var cardSubject: CGRect? { cardAnchor ?? selection }
+    /// The card and its chat list, global, while the card shows: a scroll there is theirs.
+    var cardArea: CGRect?
+
     /// The screen that shows the comment field: the one the selection is mostly on.
     var cardScreen: CGRect? {
-        guard let s = selection else { return nil }
+        guard let s = cardSubject else { return nil }
         return screens.max(by: { area($0.intersection(s)) < area($1.intersection(s)) })
     }
 
@@ -1372,6 +1407,10 @@ private struct ClipOverlayView: View {
         .animation(Motion.snappy, value: state.hoveredSaved)
         .animation(selecting ? Motion.hold : Motion.content, value: state.active)
         .animation(Motion.hold, value: state.latched)
+        .onChange(of: cardArea, initial: true) { _, area in
+            // The screen that shows the card says where it is; the others say nothing.
+            if let area { state.cardArea = area } else if state.cardScreen == screenRect || state.phase != .annotate { state.cardArea = nil }
+        }
         .contentShape(Rectangle())
         .onContinuousHover(coordinateSpace: .local) { phase in
             if case .active(let p) = phase, state.drag == nil { onHover(global(p)) }
@@ -1415,11 +1454,18 @@ private struct ClipOverlayView: View {
 
     /// Where the comment card is on this screen, while it shows here.
     private var cardFrame: CGRect? {
-        guard state.phase == .annotate, state.cardScreen == screenRect, let h = state.selection.map(local) else { return nil }
+        guard state.phase == .annotate, state.cardScreen == screenRect, let h = state.cardSubject.map(local) else { return nil }
         // Room for the label above an element, whether or not it shows during a drag.
         let clear: CGFloat = state.region == nil && Self.labelIsAbove(h) ? 24 : 0
         return CGRect(origin: CommentPlacement.origin(card: cardSize, beside: h, in: screenRect.size, clearAbove: clear),
                       size: cardSize)
+    }
+
+    /// The card and its chat list, global, while the card shows on this screen.
+    private var cardArea: CGRect? {
+        guard state.asksComment, let card = cardFrame else { return nil }
+        let list = state.chatsOpen ? chatsFrame(card: card) : nil
+        return (list.map { card.union($0) } ?? card).offsetBy(dx: screenRect.minX, dy: screenRect.minY)
     }
 
     /// Where the chat list goes beside the card: under it when there is room, else over it.
