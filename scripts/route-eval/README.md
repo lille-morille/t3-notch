@@ -313,3 +313,13 @@ On the 146 earlier cases the same two gave 79 and 103 right; the commit the eval
 messages, and stayed worse in three more runs each (0 of 30 right, against 15 of 30 before). Most of
 them pick a chat whose last message shares a word with the comment, twice a settled chat from 6 to 30
 hours before.
+
+Two follow-ups, each against the run with messages (110 right, 8 wrong):
+
+| Variant | right | wrong | tune | held-out |
+| --- | --- | --- | --- | --- |
+| no message for settled chats (`--route-without folder,settledMessage`) | 116 | 9 | 67/98 | 49/79 |
+| an instruction that says what the last message and settled mean | 114 | 11 | 65/98 | 49/79 |
+
+Neither raised the held-out half, and both made more cases wrong, so the app has neither. One Mac's
+send log had 1 of 25 selections go to a settled chat, which the first would make harder.
