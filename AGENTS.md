@@ -131,6 +131,19 @@ speed (`Motion.pace`) from an ear with the dot, with the count and with a title,
   `PageSource.swift`, `ImageSource.swift`), the chain they share (`ElementChain.swift`), screen space and pictures
   (`ScreenFrames.swift`), text in pictures (`ScreenText.swift`), `--pick-check` (`PickCheck.swift`) and select mode's eval (`SelectCase.swift`,
   `SelectViz.swift`, `SelectEval.swift`).
+- `Sources/T3Notch/OwnAccessibility.swift`: an Accessibility call to T3 Notch's own process runs in this process,
+  on the thread that makes it, and the app's views and SwiftUI's hosting views stop the app off the main thread
+  (EXC_BREAKPOINT in `_dispatch_assert_queue_fail`). So every Accessibility call from a background queue that can
+  reach the app's own windows goes through `OwnAccessibility.run`: select mode's sources, the text drag, the pick reader, the
+  selection read and the new-chat front window read. An accessibility override in a view of the app is
+  `nonisolated` and touches the view's state only on the main thread (`EarHitView`, `NotchApplication`).
+  `--ax-thread-check <dir>` calls the app's accessibility API from a background thread at every view of every
+  window, with the island closed and open; run it after a change to a view's accessibility or to an AX call.
+- `Sources/T3Notch/CrashReports.swift`: at start the app logs a line (category `crash`) for each crash report
+  of its bundle id since the last start: the file, the exception and the top frame in the app (`log show
+  --predicate 'category == "crash"' --last 1d`). `scripts/crash-reports.sh [host] [count]` prints the crashing
+  thread of the newest reports of a Mac over ssh; `--crash-reports <dir>` prints the lines for a folder of
+  reports. Nothing leaves the Mac.
 - `Sources/T3Notch/SelectTrigger.swift`: reports while the select keys are held in any app. They are ⌃⌥ by
   default; the settings window records others (two or more of ⌃⌥⇧⌘, `Settings.selectHoldKeys`).
 - `Sources/T3Notch/SelectMode.swift`: select mode's event tap and comment field. The
@@ -157,6 +170,14 @@ speed (`Motion.pace`) from an ear with the dot, with the count and with a title,
   each one is there because the eval kept it. `RouteSignals.quick` is the part with no search: its
   guess (`RouteCaseSignals.localGuess`) shows on the card at once, and a sure guess skips the call.
   `--route-local-guess <cases.json>` prints that guess for each eval case, with no call.
+- `Sources/T3Notch/RouteMessages.swift`: each candidate chat's latest message (`RouteChat.lastMessage`).
+  T3's shell rows carry `latestVisibleMessage: null` (the thread detail owns message bodies), so routing
+  reads it with `orchestration.getThreadProjection` and `fields: ["messages"]`, once per change of the
+  chat's last activity, at the select start; a pick waits at most `RouteMessages.wait` for loads still
+  going. It skips T3's notifications and context chips, as `generate.py` does. Never read it from the
+  shell row alone: without it routing lost 24 of 146 eval cases and the `linked` signal never fired.
+  `--route-messages-live <seconds>` reads them from the real servers, read-only, and prints counts
+  and times (`--route-messages-out <file>` writes ids and texts, mode 600, to compare with the eval).
 - `Sources/T3Notch/RouteLearning.swift`: what routing keeps on this Mac (`RouteLearning`: learned cases,
   the send log, failures) and `RouteCorrection`, which moves a note sent to the wrong chat: `queued-run.cancel`
   while its run is queued, else `run.interrupt` and one fixed notice, then the note again to the right chat.
@@ -577,6 +598,13 @@ cache, not real use: change `--route-quality` (0.71, 0.73, ...) for each latency
 turn, `--route-ab-start warm` to swap), `--route-gap S`, `--route-side N`, `--route-quality Q`, `--route-pad N`
 (made-up chats up to N) and `--route-cases "a|b"`. The provider's time varies by hundreds of ms from minute to
 minute, so compare settings in one run (as `--route-ab` does), not in runs one after the other.
+
+The `route` log also says, per select, what routing decided and what came of it, with ids and counts
+only (no title, note or screen content): `session` (candidates, how many have a message, settled,
+opened and active in the last hour) or `no routing for this select: <why>`; `messages N of M`; for each
+call `pick=lastOpened|<id> p lastOpenedP lastOpenedRank options card=move|suggest|stay|below-suggest`;
+`card moved|suggested|nothing`; `chosen by hand: cycle|list|tab`; `select ended with no send`; the
+`verdict` with its destination; and `landed accepted|chosen|corrected`.
 
 To score routing on your own past selections, run `python3 -I scripts/route-eval/generate.py`, then
 `scripts/route-eval/run.sh`; it prints the difference to the previous run. The cases are private and live

@@ -179,7 +179,9 @@ enum RouteCheck {
                           folder: variant.without.contains("folder") ? nil : c.folder,
                           openedAt: c.openedMinutesAgo.map { now.addingTimeInterval(-$0 * 60) },
                           activityAt: c.activeMinutesAgo.map { now.addingTimeInterval(-$0 * 60) },
-                          status: c.status, lastMessage: variant.without.contains("message") ? nil : c.lastMessage)
+                          status: c.status,
+                          lastMessage: variant.without.contains("message")
+                              || (variant.without.contains("settledMessage") && c.status == "settled") ? nil : c.lastMessage)
             }
         }
         var specChats = spec.chats ?? []

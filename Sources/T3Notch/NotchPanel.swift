@@ -110,10 +110,21 @@ enum Motion {
 /// overlay over the screen, so a pick on the island found nothing inside it. A point on the
 /// open island goes to the island's own window: its text, its buttons, and the elements of a
 /// page in it.
+///
+/// An Accessibility call from inside the app runs on the thread that makes it, so this may run
+/// off the main thread: it answers on the main thread (`OwnAccessibility`).
 final class NotchApplication: NSApplication {
     weak var island: NSWindow?
 
-    override func accessibilityHitTest(_ point: NSPoint) -> Any? {
+    nonisolated override func accessibilityHitTest(_ point: NSPoint) -> Any? {
+        nonisolated(unsafe) var hit: Any?
+        OwnAccessibility.run(true) {
+            MainActor.assumeIsolated { hit = self.hitOnMain(point) }
+        }
+        return hit
+    }
+
+    private func hitOnMain(_ point: NSPoint) -> Any? {
         if let island, let primary = NSScreen.screens.first, let open = IslandWindow.current,
            open.rect.contains(CGPoint(x: point.x, y: primary.frame.maxY - point.y)),
            let hit = island.accessibilityHitTest(point) {
@@ -1863,6 +1874,11 @@ final class PanelController {
         // selection already holds one: the next selection goes with it.
         route?.cancel()
         route = inTour || !ui.clips.isEmpty || landingRoute != nil ? nil : RouteSession(store: store)
+        if route == nil {
+            let why = inTour ? "tour" : !ui.clips.isEmpty ? "a selection waits in the draft"
+                : landingRoute != nil ? "the last selection still lands" : RouteSession.unavailable(store) ?? "one chat"
+            Routing.log.notice("no routing for this select: \(why, privacy: .public)")
+        }
         route?.warmUp()
         if let route, let last = store.targetThreadId {
             // Each answer shows on the comment card: where the selection goes, and the other chat.
@@ -1870,8 +1886,14 @@ final class PanelController {
             route.onAnswer = { [weak self, weak route] answer in
                 guard let self else { return }
                 let titles = { (key: String) in self.store.title(of: key) ?? "Untitled" }
-                self.clipper?.showRoute(CardRoute.from(answer, lastOpened: stay, title: titles,
-                                                       detail: route?.model(for: answer)?.short))
+                let card = CardRoute.from(answer, lastOpened: stay, title: titles, detail: route?.model(for: answer)?.short)
+                if card != nil { route?.shownPick = card?.model.key }
+                Routing.log.notice("""
+                    card \(card.map { $0.toModel ? "moved" : "suggested" } ?? "nothing", privacy: .public) \
+                    chat=\(Routing.short(card?.model.key), privacy: .public) \
+                    open=\(self.clipper != nil, privacy: .public)
+                    """)
+                self.clipper?.showRoute(card)
             }
         }
         let islandHadKeys = panel.isKeyWindow
@@ -1879,12 +1901,12 @@ final class PanelController {
             title: { [weak self] in self?.store.destinationTitle },
             target: { [weak self] in self?.store.destination },
             cycle: { [weak self] step in
-                self?.route?.chooseManually() // a chat chosen by hand is not routed
                 self?.store.cycleTarget(step)
+                self?.route?.chooseManually("cycle", chat: self?.store.destination) // a chat chosen by hand is not routed
             },
             store: store,
             choose: { [weak self] id in
-                self?.route?.chooseManually()
+                self?.route?.chooseManually("list", chat: id)
                 self?.store.focusedThreadId = id
             },
             onEnd: { [weak self] end in self?.selectEnded(end, islandHadKeys: islandHadKeys, inTour: inTour) })
@@ -1895,7 +1917,7 @@ final class PanelController {
         }
         // A swap on the card's chip is the user's choice: as a chat picked by hand.
         select.chooseRoute = { [weak self] id in
-            self?.route?.chooseManually()
+            self?.route?.chooseManually("tab", chat: id)
             self?.store.focusedThreadId = id
         }
         // `--select-route`: a forced answer for the card, with no key and no T3.
@@ -2093,7 +2115,10 @@ final class PanelController {
 
     private func selectEnded(_ end: ClipController.SelectEnd, islandHadKeys: Bool, inTour: Bool) {
         clipper = nil
-        if case .send = end {} else { route?.cancel(); route = nil }
+        if case .send = end {} else {
+            if route != nil { Routing.log.notice("select ended with no send: \(end.isRelease ? "released" : "cancelled", privacy: .public)") }
+            route?.cancel(); route = nil
+        }
         // The tour moves on after a click, and asks again after a hold without one.
         defer { if inTour { onboardingSelectEnded(clicked: !end.isRelease) } }
         switch end {

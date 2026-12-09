@@ -284,3 +284,42 @@ A first rule let a fresh link outweigh a last selection that named another chat;
 wrong chat. Signals that disagree now go to the model. The fake set has no signals, so nothing changed
 there. The times have no search time and no time on a real screen.
 
+
+## The app sent no last messages (2026-12-09)
+
+T3's shell rows carry `latestVisibleMessage: null`: the thread detail owns the message bodies. The app
+read each chat's last message from that field, so from at least 2026-12-07 it sent none, while the eval
+cases had them. The model then saw titles, projects and branches only, kept the LAST OPENED chat in
+almost every pick, and the `linked` signal never fired. The send log of one Mac showed 0 of 30
+candidates with a message in each of 26 sends, and about 2,600 input tokens per call, as in the eval
+run with `--route-without message`.
+
+The app now reads each candidate's latest message with `orchestration.getThreadProjection` and only its
+messages (`RouteMessages`), at the select start, once per change of the chat. On a real server it read 30
+of 30 in 160 to 410 ms, and 29 of 30 equal what `generate.py` reads from T3's database; the one other was
+a T3 notification, which both now skip. The cases were made again with that rule: 177 cases (135 move,
+42 stay), the 146 earlier ones and 31 new ones.
+
+App flow, `--route-signals port,file,t3window,lastPick,corrected` and `--route-without folder,message`
+(before: what the app sent) against `--route-without folder` and `linked` added (after):
+
+| | right | wrong | left alone | moved off | tune | held-out | input tokens |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| before | 89 | 13 | 71 | 4 | 49/98 | 40/79 | 2,606 |
+| after | 110 | 8 | 56 | 3 | 61/98 | 49/79 | 3,413 |
+
+On the 146 earlier cases the same two gave 79 and 103 right; the commit the eval was last scored at
+(`3f9b845`) gave 102 with messages, so nothing else in routing changed. Ten cases got worse with the
+messages, and stayed worse in three more runs each (0 of 30 right, against 15 of 30 before). Most of
+them pick a chat whose last message shares a word with the comment, twice a settled chat from 6 to 30
+hours before.
+
+Two follow-ups, each against the run with messages (110 right, 8 wrong):
+
+| Variant | right | wrong | tune | held-out |
+| --- | --- | --- | --- | --- |
+| no message for settled chats (`--route-without folder,settledMessage`) | 116 | 9 | 67/98 | 49/79 |
+| an instruction that says what the last message and settled mean | 114 | 11 | 65/98 | 49/79 |
+
+Neither raised the held-out half, and both made more cases wrong, so the app has neither. One Mac's
+send log had 1 of 25 selections go to a settled chat, which the first would make harder.

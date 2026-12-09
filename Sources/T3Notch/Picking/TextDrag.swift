@@ -27,6 +27,8 @@ final class TextDrag {
     }
 
     private var engine: Engine?
+    /// The app whose text it is: T3 Notch's own text is read on the main thread (`OwnAccessibility`).
+    private var pid: pid_t = 0
     private var start = CGPoint.zero
     private var startIndex = 0
 
@@ -35,13 +37,17 @@ final class TextDrag {
     func begin(at p: CGPoint, chain: ElementChain, lines: @escaping (CGPoint) -> [ScreenText.Line]) -> Bool {
         start = p
         engine = nil
+        pid = chain.pid
         // The smallest elements first: the text under the press, or the field that holds it.
-        for e in chain.elements.prefix(3).compactMap({ $0 }) {
-            if let (text, i) = Self.rangesHit(e, at: p) {
-                engine = .ranges(e, text)
-                startIndex = i
-                return true
-            }
+        let elements = chain.elements.prefix(3).compactMap { $0 }
+        let hit = OwnAccessibility.run(pid: pid) { () -> (AXUIElement, NSString, Int)? in
+            for e in elements { if let (text, i) = Self.rangesHit(e, at: p) { return (e, text, i) } }
+            return nil
+        }
+        if let (e, text, i) = hit {
+            engine = .ranges(e, text)
+            startIndex = i
+            return true
         }
         let found = lines(p)
         guard TextLayout.line(at: p, in: found) != nil else { return false }
@@ -52,7 +58,7 @@ final class TextDrag {
     /// The words from the press to `q`.
     func extend(to q: CGPoint) -> TextRun? {
         switch engine {
-        case .ranges(let e, let text): return rangesRun(e, text: text, to: q)
+        case .ranges(let e, let text): return OwnAccessibility.run(pid: pid) { rangesRun(e, text: text, to: q) }
         case .picture(let known, let more):
             var lines = known
             for l in more(q) where !lines.contains(where: { $0.frame.isSame(as: l.frame) }) { lines.append(l) }

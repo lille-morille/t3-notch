@@ -23,6 +23,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         quitOtherCopy()
+        CrashReports.logNew()
         panel = PanelController(store: store)
         hotkey = Hotkey(Settings.showIslandKey, id: 1) { [weak self] in self?.panel.toggle() }
         // Hides or shows the status dot, e.g. while watching a film.
@@ -302,6 +303,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 // `t3notch …` (the script `--install-cli` writes) or `T3Notch settings …`: the command line for
 // settings, which quits when done (see SettingsCLI.swift).
 MainActor.assumeIsolated { SettingsCLI.runIfAsked() }
+// `--crash-reports <dir>` prints a line for each crash report in the folder and quits (see CrashReports.swift).
+CrashReports.printIfAsked()
 
 if let i = CommandLine.arguments.firstIndex(of: "--render-dots"), CommandLine.arguments.count > i + 1 {
     MainActor.assumeIsolated { DotPreview.render(to: CommandLine.arguments[i + 1]) }
@@ -335,10 +338,13 @@ MainActor.assumeIsolated { RouteIdleCheck.runIfAsked() }
 
 // `--composer-live at [query]` runs the `@` list against the real servers, read-only, and quits (see ComposerLive.swift).
 MainActor.assumeIsolated { ComposerLive.runIfAsked() }
+// `--route-messages-live <seconds>` reads routing's candidate chats' latest messages, read-only, and quits.
+MainActor.assumeIsolated { RouteMessagesLive.runIfAsked() }
 // `--header-live [--titles]` prints the top row's counts on the real chats, read-only, and quits (see HeaderLive.swift).
 MainActor.assumeIsolated { HeaderLive.runIfAsked() }
 
-if CommandLine.arguments.contains("--demo") || CommandLine.arguments.contains("--idle-check") || EarCheck.dir != nil { Store.demo = true }
+if CommandLine.arguments.contains("--demo") || CommandLine.arguments.contains("--idle-check") || EarCheck.dir != nil
+    || MainActor.assumeIsolated({ AXThreadCheck.dir != nil }) { Store.demo = true }
 // `--question [kind]` shows a fake question card and sends nothing (see QuestionCheck.swift).
 QuestionCheck.parseArguments()
 // `--select-route routed|suggested` forces routing's answer on the comment card.
@@ -358,5 +364,7 @@ let delegate = AppDelegate()
 // `--settings-check <dir>` checks the settings window in place of the app (see SettingsCheck.swift).
 // `--idle-check` measures the closed island's cost in place of the app (see IdleCheck.swift).
 // `--ear-check <dir>` films and measures the ear's and the island's motion (see EarCheck.swift).
-if !MainActor.assumeIsolated({ SettingsCheck.startIfAsked() || IdleCheck.startIfAsked() || EarCheck.startIfAsked() }) { app.delegate = delegate }
+// `--ax-thread-check <dir>` calls every view's accessibility API from a background thread (see AXThreadCheck.swift).
+if !MainActor.assumeIsolated({ SettingsCheck.startIfAsked() || IdleCheck.startIfAsked() || EarCheck.startIfAsked()
+        || AXThreadCheck.startIfAsked() }) { app.delegate = delegate }
 app.run()

@@ -469,9 +469,12 @@ final class ScreenPicker {
         let pickedBy = pickedBy(rect)
         let text = words?.text ?? index(of: rect).flatMap { chainTexts.indices.contains($0) ? chainTexts[$0] : nil }
         queue.run({
-            var ctx = PickReader.read(pid: p.pid, windowID: p.windowID, windowFrame: p.window, clipFrame: rect,
-                                      element: element?.element, subtree: node == nil,
-                                      screenshot: shotImage?.image, screenshotRect: shotRect)
+            // A pick on the island reads T3 Notch's own elements: on the main thread (`OwnAccessibility`).
+            var ctx = OwnAccessibility.run(pid: p.pid) {
+                PickReader.read(pid: p.pid, windowID: p.windowID, windowFrame: p.window, clipFrame: rect,
+                                element: element?.element, subtree: node == nil,
+                                screenshot: shotImage?.image, screenshotRect: shotRect)
+            }
             ctx.pickedBy = pickedBy.rawValue
             ctx.pickedText = text.map { PickContext.clip($0, 4000) }
             if let node, let d = BrowserBridge.shared.describe(node) { ctx.applyPage(d) }
@@ -509,7 +512,7 @@ final class ScreenPicker {
             let reading = ContinuousClock.now
             let url = web.flatMap { ref -> URL? in
                 AXUIElementSetMessagingTimeout(ref.element, 0.2)
-                return PickReader.urlValue(ref.element, kAXURLAttribute).flatMap(URL.init(string:))
+                return OwnAccessibility.run(pid: p.pid) { PickReader.urlValue(ref.element, kAXURLAttribute) }.flatMap(URL.init(string:))
             }
             let page = node.flatMap { BrowserBridge.shared.describe($0) }
             let pageURL = url ?? (page?["url"] as? String).flatMap(URL.init(string:))
