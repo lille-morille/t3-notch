@@ -126,7 +126,8 @@ speed (`Motion.pace`) from an ear with the dot, with the count and with a title,
   and the comment go to the island. It draws the keys from `SelectTrigger.keycaps` and is left out while
   the hold is off.
 - `Sources/T3Notch/ClipMode.swift`: clip mode (⌘P) and select mode (hold ⌃⌥), and the overlay that draws
-  both. What is under the pointer comes from `ScreenPicker` (see "The picker").
+  both. What is under the pointer comes from `ScreenPicker` (see "The picker"). `TextSelection.swift`
+  draws a text pick as a text selection, and `SelectLookCheck.swift` is its `--select-look` check.
 - `Sources/T3Notch/Picking/`: the picker (`ScreenPicker.swift`), its sources (`AXSource.swift`,
   `PageSource.swift`, `ImageSource.swift`), the chain they share (`ElementChain.swift`), screen space and pictures
   (`ScreenFrames.swift`), text in pictures (`ScreenText.swift`), `--pick-check` (`PickCheck.swift`) and select mode's eval (`SelectCase.swift`,
@@ -388,6 +389,19 @@ live under a dim, so an open island stays in view. The overlay takes the pointer
 making T3 Notch the active app. ⏎ sends nothing: the picture flies to its slot in the island's clip row
 (`PanelController.land`), and the `Clip` carries its comment. `Store.send` turns each clip into one image
 and one T3 composer `element` record (`PickContext.elementRecord`).
+
+A pick that is text looks like a macOS text selection, not a box (`TextSelection.swift`). One rule decides:
+the pick has text line fragments (`ScreenPicker.textFragments`) or it does not. The fragments come from
+the words of a drag, the parts of a wrapped unit, the line boxes of a paragraph, or the OCR lines inside an
+Accessibility text element (`ElementChain.lines`). Only the drawing reads them, so they never change what
+is picked. `TextSelection.fragments` gives each line one row, joins rows next to each other halfway between
+them, and adds a little room at the outer edges. Selected (a drag, or the pick after the click) fills the
+rows with `NSColor.selectedTextBackgroundColor` and draws the frozen picture again over the color: darken
+on a light page, lighten on a dark page, chosen by the picture's brightness under the rows. Hover is the
+same color as a light tint. The shape has no animation, so a drag grows word by word at once.
+`T3Notch --select-look <dir>` opens a test window with a light and a dark page (text it draws itself, so
+the text comes from OCR), hovers, drags and clicks on it, saves a shot of each step, prints the fragments
+and quits.
 
 To test it, run `T3Notch --select --select-dry`. `--select` shows select mode 1.5 s after launch, as if the keys
 were held. `--select-dry` makes ⏎ put the selection and the comment in the island and send nothing, and saves the

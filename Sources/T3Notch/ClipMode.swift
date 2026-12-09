@@ -197,6 +197,22 @@ final class ClipController {
     /// `--select-new-chat`: a key as the card's key tap gets it (nil while the tap is off), and
     /// the ⌘N list's ranking.
     func feedKeyForCheck(_ cg: CGEvent) -> Bool? { keyTap.isRunning ? keyTap.feedForCheck(cg) : nil }
+    /// `--select-look`: the pointer, a drag and the button going up, as the event tap gets them.
+    func hoverForCheck(_ p: CGPoint) { hover(p, scripted: true) }
+    func dragForCheck(from start: CGPoint, to p: CGPoint) {
+        if pressAt == nil { _ = tapped(.leftMouseDown, Self.mouseEvent(.leftMouseDown, at: start)) }
+        _ = tapped(.leftMouseDragged, Self.mouseEvent(.leftMouseDragged, at: p))
+    }
+    func mouseUpForCheck(at p: CGPoint) { _ = tapped(.leftMouseUp, Self.mouseEvent(.leftMouseUp, at: p)) }
+    /// Drops a drag without a pick, so the next shot starts clean.
+    func cancelDragForCheck() {
+        pressAt = nil
+        picker.endDrag()
+        state.drag = nil
+    }
+    private static func mouseEvent(_ type: CGEventType, at p: CGPoint) -> CGEvent {
+        CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: p, mouseButton: .left)!
+    }
     var newChatRoutingForCheck: NewChatRouting { newChatRouting }
 
     static func start(depth: Int, onFinish: @escaping ([Clip], Int) -> Void) -> ClipController {
@@ -309,8 +325,8 @@ final class ClipController {
         picker.sibling(direction, onNavigate: beginNavigation)
     }
 
-    private func hover(_ p: CGPoint) {
-        guard !Store.demo else { return } // the demo script drives the pointer
+    private func hover(_ p: CGPoint, scripted: Bool = false) {
+        guard scripted || !Store.demo else { return } // the demo script drives the pointer
         guard state.phase != .annotate else { return } // the selection stays where you clicked
         guard !clicking else { return } // the click's own probe must not be replaced
         state.pointer = p
@@ -1066,14 +1082,40 @@ final class ClipState {
         return screenPicker.selection
     }
 
-    /// The line boxes of the highlight when it spans lines: words a drag over text selects, or
-    /// a link that wraps.
+    /// The highlight's text line fragments when it is text (`ScreenPicker.textFragments`), laid
+    /// out as a selection draws them. Nil when the highlight is not text: it is drawn as a box.
     var textLines: [CGRect]? {
         guard hoveredSaved == nil, let h = highlight else { return nil }
-        if let run = screenPicker.textRun, run.bounds.isSame(as: h) { return run.lines }
-        guard drag == nil, let s = screenPicker.selection, s.isSame(as: h) else { return nil }
-        return screenPicker.lines
+        let raw: [CGRect]?
+        if let run = screenPicker.textRun, run.bounds.isSame(as: h) {
+            raw = run.lines
+        } else if drag == nil, let s = screenPicker.selection, s.isSame(as: h) {
+            raw = screenPicker.textFragments
+        } else {
+            raw = nil
+        }
+        guard let raw, !raw.isEmpty else { return nil }
+        if let cached = textLayout, cached.raw == raw { return cached.laid }
+        let laid = TextSelection.fragments(raw)
+        textLayout = (raw, laid)
+        return laid
     }
+    @ObservationIgnored private var textLayout: (raw: [CGRect], laid: [CGRect])?
+
+    /// The text highlight looks selected: during a drag over words and after the click. Before
+    /// that (hover) it is a quieter tint.
+    var textSelected: Bool { drag != nil || phase == .annotate }
+
+    /// Whether the page behind the text highlight on `screen` is dark, from the frozen picture
+    /// (the system appearance without one).
+    func textOnDark(_ lines: [CGRect], screen: CGRect) -> Bool {
+        if let cached = darkCache, cached.lines == lines, cached.screen == screen { return cached.dark }
+        let dark = screenPicker.picture(for: screen).flatMap { TextSelection.isDark(lines, image: $0, screen: screen) }
+            ?? (NSApp.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua)
+        darkCache = (lines, screen, dark)
+        return dark
+    }
+    @ObservationIgnored private var darkCache: (lines: [CGRect], screen: CGRect, dark: Bool)?
 
     /// Select mode: what the comment is about. A drag in progress is not it yet, so the
     /// comment field stays where it is until the drag ends.
@@ -1166,7 +1208,8 @@ private struct ClipOverlayView: View {
 
     var body: some View {
         let highlight = state.highlight.map(local)
-        let textLines = state.textLines?.map(local)
+        let globalLines = state.textLines
+        let textLines = globalLines?.map(local)
         let selecting = state.phase != .clip
         ZStack(alignment: .topLeading) {
             // Select mode stays on the live screen: the frozen picture has no island in it, so
@@ -1183,12 +1226,9 @@ private struct ClipOverlayView: View {
             Rectangle().fill(.black.opacity(state.active && !quiet ? 0.38 : 0))
                 .overlay(alignment: .topLeading) {
                     if let lines = textLines {
-                        ForEach(Array(lines.enumerated()), id: \.offset) { _, l in
-                            RoundedRectangle(cornerRadius: 3, style: .continuous)
-                                .frame(width: l.width, height: l.height)
-                                .offset(x: l.minX, y: l.minY)
-                                .blendMode(.destinationOut)
-                        }
+                        TextFragmentsShape(rects: lines)
+                            .blendMode(.destinationOut)
+                            .transaction { $0.animation = nil }
                     } else if let h = highlight {
                         RoundedRectangle(cornerRadius: 6, style: .continuous)
                             .frame(width: h.width, height: h.height)
@@ -1209,17 +1249,11 @@ private struct ClipOverlayView: View {
             // when an element is under it or a drag starts, and back to a dot when nothing is.
             // Select mode keeps the real pointer and outlines in the accent colour, with a
             // tint while the screen is live, so the outline shows on any background.
-            // Words dragged over: each line tinted, as a text selection is.
-            if state.active, let lines = textLines {
-                ForEach(Array(lines.enumerated()), id: \.offset) { _, l in
-                    RoundedRectangle(cornerRadius: 3, style: .continuous)
-                        .fill(Color.accentColor.opacity(0.28))
-                        .overlay(RoundedRectangle(cornerRadius: 3, style: .continuous)
-                            .strokeBorder(Color.accentColor, lineWidth: 1.5))
-                        .frame(width: l.width, height: l.height)
-                        .offset(x: l.minX, y: l.minY)
-                        .allowsHitTesting(false)
-                }
+            // Text (a word, words dragged over, a line, a paragraph, a link): drawn as a text
+            // selection, one fragment per line (`TextSelection`), not as a box.
+            if state.active, let lines = textLines, let global = globalLines {
+                TextSelectionView(fragments: lines, image: state.screenPicker.picture(for: screenRect), screenSize: screenRect.size,
+                                  selected: state.textSelected, dark: state.textOnDark(global, screen: screenRect))
             } else if state.active, let shape = highlight ?? (selecting ? nil : state.pointer.map({ p in
                 let l = local(CGRect(origin: p, size: .zero))
                 return CGRect(x: l.minX - 6, y: l.minY - 6, width: 12, height: 12)
