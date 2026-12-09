@@ -627,7 +627,9 @@ let strip = !filming ? nil : motion.name == "notice on" ? "strip-notice-appears.
         var failures: [String] = []
         func expect(_ what: String, _ want: Store.ChatCounts) {
             let got = HeaderCounts.shownForCheck
-            if got != want { failures.append("header counts, \(what): \(got.map { "\($0)" } ?? "none") instead of \(want)") }
+            if got != want {
+                failures.append("header counts, \(what): \(got.map { "\($0)" } ?? "none") instead of \(want), focus \(store.targetThreadId ?? "none")")
+            }
         }
         // "Question: Chat number 4" names the waiting chat: the counts leave it out.
         let named = Store.ChatCounts(working: 2)
@@ -662,8 +664,11 @@ let strip = !filming ? nil : motion.name == "notice on" ? "strip-notice-appears.
         try? await Task.sleep(for: .seconds(0.8))
         film.still(dir.appendingPathComponent("two-waiting-open.png"))
         expect("open, two waiting chats", Store.ChatCounts(working: 2, question: 1, approve: 1))
-        // A failure T3 has not shown since counts; once T3 shows the chat, it goes.
+        // A failure T3 has not shown since counts; once T3 shows the chat, it goes. A new failure
+        // takes the focus of a calm chat, as the approval did: back to chat 1 to count it.
         put(5, status: "failed", ended: 3, seen: 200)
+        try? await Task.sleep(for: .seconds(0.8))
+        store.focusedThreadId = Store.key("demo", "t1")
         try? await Task.sleep(for: .seconds(0.8))
         expect("open, a new failure", Store.ChatCounts(working: 2, question: 1, approve: 1, failed: 1))
         put(5, status: "failed", ended: 3, seen: 1)
