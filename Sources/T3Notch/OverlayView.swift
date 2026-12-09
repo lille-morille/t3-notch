@@ -103,8 +103,6 @@ final class OverlayUIState {
     let ear = DotLayout()
     /// The island is on the dot's screen.
     var islandOnDotScreen = false
-    /// What the top row shows beside the notch (`HeaderInfo`).
-    var headerInfo = HeaderInfo.current
     /// Hidden with ⌥⇧Space (or the menu); remembered across launches.
     var dotHiddenByUser = UserDefaults.standard.bool(forKey: "statusDotHidden") {
         didSet { if Self.remembersDot { UserDefaults.standard.set(dotHiddenByUser, forKey: "statusDotHidden") } }
@@ -536,30 +534,17 @@ ui.onboarding, ui.onboardingKeysLit, ui.onboardingTried, store.waitingElsewhere.
         return (title, newChat, project)
     }
 
-    /// The chat's title does not fit beside the notch: it takes its own line under it, the
-    /// island's whole width, so a normal title shows whole. Measured, not laid out twice: the
-    /// glyph, the title and, open, the chevron and the way back.
-    private var titleBelow: Bool {
-        guard let title = headerTitle.title else { return false }
-        // The top row holds other facts: the project always (d), the counts or the chat's
-        // facts in the open island (b, c), where the right wing has the buttons.
-        switch ui.headerInfo {
-        case .a: break
-        case .b, .c: if ui.layoutMode == .expanded { return true }
-        case .d: return true
-        }
-        let font = NSFont.systemFont(ofSize: NSFont.preferredFont(forTextStyle: .callout).pointSize, weight: .semibold)
-        var need = 14 + 7 + EarSpec.textWidth(title, font)
-        if ui.layoutMode == .expanded { need += 7 + 9 + (ui.moveBack != nil ? 7 + 18 : 0) }
-        return need > wingWidth
-    }
+    /// The chat's title has its own line under the notch, the island's whole width, so a normal
+    /// title shows whole: the top row holds the project and the other chats.
+    private var titleBelow: Bool { headerTitle.title != nil }
 
     /// The height the title's own line takes, with the space above it.
     private var titleLineHeight: CGFloat { titleBelow ? 20 + 10 : 0 }
 
-    /// The chat's glyph, title and, open, the way to the list of chats and its project.
+    /// The chat's glyph, title and, open, the way to the list of chats. The project is in the
+    /// top row.
     private var chatTitle: some View {
-        let (title, newChat, project) = headerTitle
+        let (title, newChat, _) = headerTitle
         return HStack(spacing: 7) {
             if let title {
                 if newChat != nil {
@@ -599,11 +584,7 @@ ui.onboarding, ui.onboardingKeysLit, ui.onboardingTried, store.waitingElsewhere.
                     .help("Back to \(store.threads[from]?["title"].string ?? "the chat before")")
                     .transition(.blurReplace.combined(with: .scale(0.6)))
                 }
-                // In d the project is in the top row: once is enough.
-                if ui.layoutMode == .expanded, !project.isEmpty, ui.headerInfo != .d {
-                    Text(project).font(.callout).foregroundStyle(.secondary).lineLimit(1)
-                        .transition(.blurReplace)
-                }
+
             }
         }
         .contentShape(Rectangle())
@@ -619,14 +600,12 @@ ui.onboarding, ui.onboardingKeysLit, ui.onboardingTried, store.waitingElsewhere.
 
     }
 
-    /// The top row, as tall as the notch: the chat on the left of it, the buttons or the
-    /// chat's state on the right.
+    /// The top row, as tall as the notch: the chat's project on the left of it (open, with the
+    /// other chats), the buttons or the other chats on the right.
     private var wings: some View {
         let title = headerTitle.title, thread = store.targetThread
         return HStack(spacing: 0) {
-            // The chat beside the notch, or on its own line under it when it does not fit.
-            Group { if !titleBelow { chatTitle } else { leftInfo } }
-            .frame(width: wingWidth, alignment: .leading)
+            leftWing.frame(width: wingWidth, alignment: .leading)
             Spacer(minLength: 0)
             Group {
                 if ui.layoutMode == .expanded {
@@ -650,14 +629,9 @@ ui.onboarding, ui.onboardingKeysLit, ui.onboardingTried, store.waitingElsewhere.
                     .padding(.vertical, -6)
                     .padding(.trailing, -6)
                 } else if let thread {
-                    switch ui.headerInfo {
-                    case .a: wingState(thread)
-                    case .b, .d:
-                        HStack(spacing: 8) {
-                            counts
-                            ThreadRow(thread: thread, project: nil, now: Date()).providerGlyph
-                        }
-                    case .c: HeaderFacts(store: store, thread: thread, models: ui.composer.vocabulary.models)
+                    HStack(spacing: 8) {
+                        counts
+                        ThreadRow(thread: thread, project: nil, now: Date()).providerGlyph
                     }
                 }
             }
@@ -667,52 +641,44 @@ ui.onboarding, ui.onboardingKeysLit, ui.onboardingTried, store.waitingElsewhere.
         .animation(Motion.content, value: title)
     }
 
-    /// The left wing when the title has its own line: what `HeaderInfo` puts there.
-    @ViewBuilder private var leftInfo: some View {
-        let open = ui.layoutMode == .expanded
-        switch ui.headerInfo {
-        case .a: EmptyView()
-        case .b: if open { counts }
-        case .c: if open, let thread = store.targetThread { HeaderFacts(store: store, thread: thread, models: ui.composer.vocabulary.models) }
-        case .d:
-            HStack(spacing: 10) {
-                let h = headerTitle
-                if !h.project.isEmpty {
-                    HeaderProject(project: h.newChat ?? store.project(for: store.targetThread), title: h.project)
-                        .layoutPriority(-1)
-                }
-                if open { counts }
+    /// The chat's project and, open, the other chats; the right wing has the buttons then.
+    private var leftWing: some View {
+        HStack(spacing: 10) {
+            let h = headerTitle
+            if !h.project.isEmpty {
+                HeaderProject(project: h.newChat ?? store.project(for: store.targetThread), title: h.project)
+                    .layoutPriority(-1)
             }
+            if ui.layoutMode == .expanded { counts }
         }
     }
 
-    /// The other chats by state; a click opens the list of chats.
+    /// The other chats by state, less the one the elsewhere row names; a click opens the list
+    /// of chats.
     private var counts: some View {
-        HeaderCounts(store: store, onTap: { ui.onTitleTap?() }, onHover: { ui.overHeaderButton = $0 })
+        HeaderCounts(store: store, leaving: namedElsewhere, onTap: { ui.onTitleTap?() }, onHover: { ui.overHeaderButton = $0 })
     }
 
-    /// A peek's right wing: what the chat waits for, how long it has worked, and its agent.
-    private func wingState(_ thread: JSON) -> some View {
-        let row = ThreadRow(thread: thread, project: store.project(for: thread), now: Date())
-        return HStack(spacing: 7) {
-            if !thread["pendingRuntimeRequest"]["id"].isNull, let (label, color) = row.status {
-                Text(label).font(.system(size: 12, weight: .medium)).foregroundStyle(color).lineLimit(1)
-            } else if let since = store.nowLine?.since {
-                RunClock(since: since).font(.system(size: 12)).foregroundStyle(.secondary)
-            } else if let (label, color) = row.status {
-                Text(label).font(.system(size: 12, weight: .medium)).foregroundStyle(color).lineLimit(1)
-            } else if store.indicator == .done {
-                Text("Done").font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary)
-            }
-            row.providerGlyph
-        }
+    /// The elsewhere row shows: in the island's body on a chat, but not over the list of chats.
+    private var elsewhereShown: Bool {
+        onChat && ui.onboarding == nil && !(ui.pickerOpen && ui.layoutMode == .expanded)
     }
+
+    /// The one waiting chat that the elsewhere row names ("Question: <chat>"), while it shows.
+    private var namedElsewhere: String? {
+        guard elsewhereShown else { return nil }
+        let others = store.waitingElsewhere
+        return others.count == 1 ? others.first : nil
+    }
+
+
+
 
     /// Another chat waits for you: first under the title, so the cause of the dot's "!" is the
     /// first thing in the island, also when the focused chat is calm. Inside the body, so the
     /// open island keeps its size.
     @ViewBuilder private var elsewhere: some View {
-        if onChat, ui.onboarding == nil, let other = store.elsewhereCause() {
+        if elsewhereShown, let other = store.elsewhereCause() {
             elsewhereRow(other).transition(.blurReplace)
         }
     }
