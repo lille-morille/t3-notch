@@ -38,10 +38,10 @@ final class TextDrag {
     /// The flow and its lines from the press, given the picture's lines known so far.
     private var flowOf: ((CGPoint, [ScreenText.Line]) -> (flow: TextFlow, lines: [ScreenText.Line])?)?
 
-    /// Starts a drag at `p`. `chain` is what the picker finds there; `lines` gives the
-    /// picture's text runs near a point, and `flow` the text flow from the press. False when
-    /// no text is under `p`.
-    func begin(at p: CGPoint, chain: ElementChain, lines: @escaping (CGPoint) -> [ScreenText.Line],
+    /// Starts a drag at `p`. `chain` is what the picker finds there; `container` the frame of
+    /// the text container around it (`TextContainer`); `lines` gives the picture's text runs
+    /// near a point, and `flow` the text flow from the press. False when no text is under `p`.
+    func begin(at p: CGPoint, chain: ElementChain, container: CGRect?, lines: @escaping (CGPoint) -> [ScreenText.Line],
                flow: @escaping (CGPoint, [ScreenText.Line]) -> (flow: TextFlow, lines: [ScreenText.Line])?) -> Bool {
         start = p
         engine = nil
@@ -54,14 +54,18 @@ final class TextDrag {
             for (k, e) in elements { if let (text, i) = Self.rangesHit(e, at: p) { return (k, e, text, i) } }
             return nil
         }
-        if let (k, e, text, i) = hit {
+        // Text ranges select in one element: when the container holds more than it (a message
+        // of paragraphs and list items), the picture's words run over all of it.
+        if let (k, e, text, i) = hit, container.map({ c in chain.frames[k].insetBy(dx: -4, dy: -4).contains(c) }) ?? true {
             engine = .ranges(e, text)
             startIndex = i
             // The element's text is the flow, as far as its window shows it.
             let frame = chain.frames[k]
             let shown = chain.window.isNull ? frame : frame.intersection(chain.window)
             let word = OwnAccessibility.run(pid: pid) { rangesRun(e, text: text, to: p) }?.lines.first
-            self.flow = TextFlow(bounds: shown.isNull ? frame : shown, startWord: word)
+            let bounds = shown.isNull ? frame : shown
+            // Prose: the element holds more than one line (a text view, not a one-line field).
+            self.flow = TextFlow(bounds: bounds, startWord: word, prose: bounds.height > 2 * (word?.height ?? 16))
             return true
         }
         let found = lines(p)
@@ -85,7 +89,7 @@ final class TextDrag {
             // The flow grows as more of the screen's text is known.
             let found = flowOf?(start, lines)
             if let found { flow = found.flow }
-            return Self.pictureRun(found?.lines ?? lines, from: start, to: clamped(q))
+            return Self.pictureRun(found?.lines ?? lines, from: start, to: clamped(q), markers: flow?.markers ?? [])
         case nil: return nil
         }
     }
@@ -181,10 +185,14 @@ final class TextDrag {
 
     // MARK: The picture's words
 
+    /// Words that are a list's bullet.
+    static let bullets: Set<String> = ["•", "◦", "▪", "▫", "‣", "●", "○", "■", "□", "·"]
+
     /// The words from the one under `p` to the one at `q`, over the picture's lines. The lines
     /// in between are those of the column: between the two rows and across the start line's
-    /// span or `q`, in reading order (top to bottom, then left to right).
-    static func pictureRun(_ lines: [ScreenText.Line], from p: CGPoint, to q: CGPoint) -> TextRun? {
+    /// span or `q`, in reading order (top to bottom, then left to right). List markers are left
+    /// out: the words in `markers` (from Accessibility), and a bullet read as a line's first word.
+    static func pictureRun(_ lines: [ScreenText.Line], from p: CGPoint, to q: CGPoint, markers: [CGRect] = []) -> TextRun? {
         guard let k0 = TextLayout.line(at: p, in: lines) else { return nil }
         let startLine = lines[k0]
         let x0 = min(startLine.frame.minX, q.x), x1 = max(startLine.frame.maxX, q.x)
@@ -220,8 +228,14 @@ final class TextDrag {
                 if isFirst, i == end { a = TextLayout.word(at: q, in: line) ?? 0 }
             }
             if a > b { swap(&a, &b) }
-            boxes.append(line.words[a...b].reduce(CGRect.null) { $0.union($1) }.insetBy(dx: -1, dy: -1))
-            parts.append(names[a...b].joined(separator: " "))
+            let kept = (a...b).filter { w in
+                let c = CGPoint(x: line.words[w].midX, y: line.words[w].midY)
+                if markers.contains(where: { $0.insetBy(dx: -2, dy: -2).contains(c) }) { return false }
+                return !(w == 0 && line.words.count > 1 && bullets.contains(names[w]))
+            }
+            guard !kept.isEmpty else { continue }
+            boxes.append(kept.map { line.words[$0] }.reduce(CGRect.null) { $0.union($1) }.insetBy(dx: -1, dy: -1))
+            parts.append(kept.map { names[$0] }.joined(separator: " "))
             whole.append(line.frame)
         }
         guard !boxes.isEmpty else { return nil }

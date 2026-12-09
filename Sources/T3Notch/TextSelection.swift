@@ -1,9 +1,9 @@
 import AppKit
 import SwiftUI
 
-/// How the overlay draws a pick that is text: as a macOS text selection, not as a box. A pick
-/// is text when it has text line fragments (`ScreenPicker.textFragments`); every other pick
-/// keeps the box.
+/// How the overlay draws words dragged over: as a macOS text selection, not as a box. Only a
+/// drag over text and the pick it gives (`ClipState.textLines`) are drawn so. Hover and a click
+/// keep the outline, also on text: a unit that wraps line by line, anything else as one box.
 ///
 /// - The fragments follow the lines: one rectangle per line, as tall as the line, and lines
 ///   next to each other meet with no gap and no overlap, as a native selection does.
@@ -13,7 +13,7 @@ import SwiftUI
 ///   fragments again over the color: darken on a light page (the paper takes the color, dark
 ///   text stays dark) and lighten on a dark page (the dark paper takes the dark color, light
 ///   text stays light).
-/// - Hover (before the click): the same color as a thin tint over the text, quieter.
+/// - Not selected: the same color as a thin tint over the text, quieter.
 enum TextSelection {
     /// The fragments as a selection draws them: rows of lines, each row as tall as its tallest
     /// fragment, lines next to each other joined halfway between them, and the outer edges

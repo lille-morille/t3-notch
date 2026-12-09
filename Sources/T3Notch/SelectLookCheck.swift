@@ -2,8 +2,9 @@ import AppKit
 
 /// `T3Notch --select-look <dir>`: shows a test window of made-up text (a light and a dark
 /// panel, each a paragraph with a link that wraps and a code span, and a button), runs select
-/// mode over it, and drives the pointer, drags and a click as the event tap gets them
-/// (`hoverForCheck`, `dragForCheck`). After each step it saves the screen around the panel to
+/// mode over it, and drives the pointer, level steps, drags and a click as the event tap gets
+/// them (`hoverForCheck`, `dragForCheck`). Hover and the click outline the unit; a drag over
+/// words draws them as a text selection. After each step it saves the screen around the panel to
 /// `<dir>/<n>-<name>.png` and prints the pick (`select-look:` lines), then quits. It sends
 /// nothing and needs Accessibility and Screen Recording. Nothing of the real screen is in the
 /// shots: the test window covers the area they show.
@@ -62,9 +63,12 @@ enum SelectLookCheck {
             capture.arguments = ["-x", "-R", "\(Int(r.minX)),\(Int(r.minY)),\(Int(r.width)),\(Int(r.height))", file.path]
             try? capture.run()
             capture.waitUntilExit()
-            let text = state.textLines.map { "text, \($0.count) fragment(s): " + $0.map(box).joined(separator: " + ") } ?? "box"
-            say("\(file.lastPathComponent): \(state.highlight.map(box) ?? "none") \(text)"
-                + (state.textLines != nil ? state.textSelected ? " selected" : " hover" : ""))
+            say("\(file.lastPathComponent): \(state.highlight.map(box) ?? "none") \(look(state))")
+        }
+        /// One level smaller (`step` < 0) or larger, as a scroll in hover does.
+        func step(_ n: Int) async {
+            state.screenPicker.step(n)
+            try? await Task.sleep(for: .milliseconds(200))
         }
         func hover(_ p: CGPoint) async {
             clip.cancelDragForCheck()
@@ -88,6 +92,11 @@ enum SelectLookCheck {
             guard let page = window.page(panelName) else { continue }
             await hover(page.point(in: "drag"))
             await shot("\(panelName)-paragraph-hover", around: page.frame)
+            for _ in 0..<4 { await step(-1) }
+            await shot("\(panelName)-word-hover", around: page.frame)
+            await step(1)
+            await shot("\(panelName)-line-hover", around: page.frame)
+            state.screenPicker.resetLevel() // the next hovers pick their own level
             await hover(page.linkPoint(part: 0))
             await shot("\(panelName)-link-hover", around: page.frame)
             await hover(page.point(in: "selectLook.enabled"))
@@ -114,6 +123,17 @@ enum SelectLookCheck {
         }
         say("done")
         exit(0)
+    }
+
+    /// How the overlay draws the highlight: a text selection (dragged words), an outline per
+    /// line (a unit that wraps), or one outline box.
+    static func look(_ state: ClipState) -> String {
+        if let lines = state.textLines {
+            return "text selection, \(lines.count) fragment(s): " + lines.map(box).joined(separator: " + ")
+                + (state.textSelected ? " selected" : " hover")
+        }
+        if let lines = state.outlines { return "outline, \(lines.count) line(s): " + lines.map(box).joined(separator: " + ") }
+        return "outline box"
     }
 
     /// A wheel tick: up (+1) grows the pick, down (−1) shrinks it.
@@ -145,7 +165,7 @@ enum SelectLookCheck {
             capture.arguments = ["-x", "-R", "\(Int(r.minX)),\(Int(r.minY)),\(Int(r.width)),\(Int(r.height))", file.path]
             try? capture.run()
             capture.waitUntilExit()
-            say("\(name): \(state.selection.map(box) ?? "none") \(state.textLines != nil ? "text" : "box") · \(state.screenPicker.label ?? "")")
+            say("\(name): \(state.selection.map(box) ?? "none") \(look(state)) · \(state.screenPicker.label ?? "")")
         }
         /// One scroll at the middle of the pick, and what stayed and what moved.
         func scrollOnce(_ clip: ClipController, _ state: ClipState, _ n: Int32, name: String) async {
@@ -179,14 +199,14 @@ enum SelectLookCheck {
         clip.mouseUpForCheck(at: b)
         guard await cardReady(clip) else { say("the card did not take the keyboard"); exit(1) }
         state.comment = note
-        say("dragged words: \(state.selection.map(box) ?? "none") \(state.textLines != nil ? "text" : "box")")
+        say("dragged words: \(state.selection.map(box) ?? "none") \(look(state))")
         await scrollOnce(clip, state, 1, name: "dragged words: a scroll up picks the level that holds them")
         clip.endForCheck()
         try? await Task.sleep(for: .milliseconds(800))
         panel.selectHold(false)
         try? await Task.sleep(for: .milliseconds(500))
 
-        // The pick is a click on the wrapped link: each scroll moves one level, text first, then boxes.
+        // The pick is a click on the wrapped link: each scroll moves one level, and every level is outlined.
         guard let clip2 = await start() else { say("select mode did not start again"); exit(1) }
         state = clip2.stateForCheck
         try? await Task.sleep(for: .milliseconds(600))
@@ -200,15 +220,14 @@ enum SelectLookCheck {
         await shot("scroll-before.png", around: light.frame, state)
         await scrollOnce(clip2, state, 1, name: "a click pick: one scroll up moves one level")
         await shot("scroll-after.png", around: light.frame, state)
-        var styles = [state.textLines != nil ? "text" : "box"]
+        var styles = [look(state)]
         for _ in 0..<3 {
             _ = clip2.scrollForCheck(wheel(1), at: state.selection.map { CGPoint(x: $0.midX, y: $0.midY) } ?? p)
             try? await Task.sleep(for: .milliseconds(300))
-            styles.append(state.textLines != nil ? "text" : "box")
+            styles.append(look(state))
             say("up: \(state.selection.map(box) ?? "none") \(styles.last!) · \(state.screenPicker.label ?? "")")
         }
-        let firstBox = styles.firstIndex(of: "box") ?? styles.count
-        check("text levels first, then boxes from the first level that is not text", !styles[firstBox...].contains("text"),
+        check("a click pick is outlined at every level, never a text selection", !styles.contains { $0.hasPrefix("text selection") },
               styles.joined(separator: " → "))
         let top = state.selection
         _ = clip2.scrollForCheck(wheel(-1), at: top.map { CGPoint(x: $0.midX, y: $0.midY) } ?? p)

@@ -1,11 +1,14 @@
 import AppKit
 
 /// `T3Notch --drag-switch <dir>`: checks when a drag in select mode selects words and when it
-/// becomes a box (`DragSwitch`). It prints the rule's own cases, then shows a test window of
-/// made-up text (two paragraphs, a card with a divider under its title, a row of buttons), runs
-/// select mode over it and drags as the event tap gets the events. Each case prints
-/// `drag-switch: PASS|FAIL <name>` with the modes it went through (t text, b box). It saves the
-/// two states of one drag (`switch-text.png`, `switch-box.png`) to `<dir>` and quits, with
+/// becomes a box (`DragSwitch`). It prints the rule's own cases, then shows two test windows of
+/// made-up text: a page drawn as a picture (two paragraphs, a card with a divider under its
+/// title, a row of buttons) and a chat message with an Accessibility tree (a paragraph, a
+/// one-line paragraph and a list of three items, with a Copy button beside the message). It
+/// runs select mode over them and drags as the event tap gets the events. Each case prints
+/// `drag-switch: PASS|FAIL <name>` with the modes it went through (t text, b box). It saves
+/// `switch-text.png` (a drag 60 pt past the text, still text), `switch-box.png` (the same drag
+/// as a box) and `flow-message.png` (a drag over the whole message) to `<dir>` and quits, with
 /// exit code 1 when a case fails. It sends nothing and needs Accessibility and Screen Recording.
 @MainActor
 enum DragSwitchCheck {
@@ -21,10 +24,11 @@ enum DragSwitchCheck {
     static func startIfAsked(_ panel: PanelController) -> Bool {
         guard let dir else { return false }
         panel.selectSendsNothing = true
-        let window = SwitchWindow()
-        keep = [window]
+        let window = SwitchWindow(), message = MessageWindow()
+        keep = [window, message]
         window.show()
-        Task { await run(panel, window, dir) }
+        message.show()
+        Task { await run(panel, window, message, dir) }
         return true
     }
 
@@ -38,17 +42,26 @@ enum DragSwitchCheck {
         say("\(ok ? "PASS" : "FAIL") \(name): \(detail)")
     }
 
-    /// The rule alone, with a flow of 100x60 at 100,100.
+    /// The rule alone, with a flow of 100x60 at 100,100: a small flow (one line, a control) and
+    /// prose.
     private static func ruleCases() {
-        let flow = CGRect(x: 100, y: 100, width: 100, height: 60), s = CGPoint(x: 120, y: 110)
-        func m(_ cur: DragSwitch.Mode, _ x: CGFloat, _ y: CGFloat, key: Bool = false, flow f: CGRect? = flow) -> DragSwitch.Mode {
+        let bounds = CGRect(x: 100, y: 100, width: 100, height: 60), s = CGPoint(x: 120, y: 110)
+        let small = TextFlow(bounds: bounds), prose = TextFlow(bounds: bounds, prose: true)
+        func m(_ cur: DragSwitch.Mode, _ x: CGFloat, _ y: CGFloat, key: Bool = false, flow f: TextFlow? = small) -> DragSwitch.Mode {
             DragSwitch.mode(current: cur, start: s, pointer: CGPoint(x: x, y: y), flow: f, boxKey: key)
         }
-        check("rule: inside stays text", m(.text, 150, 130) == .text, "")
-        check("rule: 44 pt right stays text, 45 is a box", m(.text, 244, 130) == .text && m(.text, 245, 130) == .box, "")
-        check("rule: 28 pt below stays text, 29 is a box", m(.text, 150, 188) == .text && m(.text, 150, 189) == .box, "")
-        check("rule: a box comes back within 20/12 pt", m(.box, 221, 130) == .box && m(.box, 220, 130) == .text
+        check("rule: inside stays text", m(.text, 150, 130) == .text && m(.text, 150, 130, flow: prose) == .text, "")
+        check("rule: small flow, 44 pt right stays text, 45 is a box", m(.text, 244, 130) == .text && m(.text, 245, 130) == .box, "")
+        check("rule: small flow, 28 pt below stays text, 29 is a box", m(.text, 150, 188) == .text && m(.text, 150, 189) == .box, "")
+        check("rule: small flow, a box comes back within 20/12 pt", m(.box, 221, 130) == .box && m(.box, 220, 130) == .text
             && m(.box, 150, 173) == .box && m(.box, 150, 172) == .text, "")
+        check("rule: prose, 120 pt right stays text, 121 is a box",
+              m(.text, 320, 130, flow: prose) == .text && m(.text, 321, 130, flow: prose) == .box, "")
+        check("rule: prose, 72 pt below stays text, 73 is a box",
+              m(.text, 150, 232, flow: prose) == .text && m(.text, 150, 233, flow: prose) == .box, "")
+        check("rule: prose, a box comes back within 60/36 pt",
+              m(.box, 261, 130, flow: prose) == .box && m(.box, 260, 130, flow: prose) == .text
+                && m(.box, 150, 197, flow: prose) == .box && m(.box, 150, 196, flow: prose) == .text, "")
         check("rule: the box key forces a box", m(.text, 150, 130, key: true) == .box && m(.box, 150, 130, key: true) == .box, "")
         check("rule: off text is a box", m(.text, 150, 130, flow: nil) == .box, "")
         let word = CGRect(x: 110, y: 104, width: 30, height: 14)
@@ -62,7 +75,7 @@ enum DragSwitchCheck {
                 && DragSwitch.key(holdKeys: [.control, .shift], held: true) == .maskAlternate, "")
     }
 
-    private static func run(_ panel: PanelController, _ window: SwitchWindow, _ dir: URL) async {
+    private static func run(_ panel: PanelController, _ window: SwitchWindow, _ message: MessageWindow, _ dir: URL) async {
         ruleCases()
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         try? await Task.sleep(for: .milliseconds(800))
@@ -99,6 +112,24 @@ enum DragSwitchCheck {
             return modes
         }
         func flips(_ modes: [String]) -> Int { zip(modes, modes.dropFirst()).filter { $0 != $1 }.count }
+        /// Presses at `a` and moves towards `b` in `step` pt steps; the distance from `a` where the
+        /// drag became a box (nil: it stayed text).
+        func boxAt(_ a: CGPoint, towards b: CGPoint, step: CGFloat = 4) async -> CGFloat? {
+            clip.cancelDragForCheck()
+            clip.hoverForCheck(a)
+            try? await Task.sleep(for: .milliseconds(300))
+            let length = hypot(b.x - a.x, b.y - a.y)
+            var d: CGFloat = 0
+            while d < length {
+                d = min(length, d + step)
+                let q = CGPoint(x: a.x + (b.x - a.x) * d / length, y: a.y + (b.y - a.y) * d / length)
+                clip.dragForCheck(from: a, to: q, flags: hold)
+                try? await Task.sleep(for: .milliseconds(d < 12 ? 300 : 40))
+                if d < 12 { clip.dragForCheck(from: a, to: q, flags: hold) }
+                if state.dragBox { return d }
+            }
+            return nil
+        }
         func shot(_ name: String, around: CGRect) {
             let file = dir.appendingPathComponent(name)
             let r = around.insetBy(dx: -16, dy: -16)
@@ -107,10 +138,18 @@ enum DragSwitchCheck {
             capture.arguments = ["-x", "-R", "\(Int(r.minX)),\(Int(r.minY)),\(Int(r.width)),\(Int(r.height))", file.path]
             try? capture.run()
             capture.waitUntilExit()
-            say("\(name): \(state.highlight.map(SelectLookCheck.box) ?? "none") \(state.textLines != nil ? "text" : "box")")
+            say("\(name): \(state.highlight.map(SelectLookCheck.box) ?? "none") \(SelectLookCheck.look(state))")
         }
         let p1 = window.block("p1"), p2 = window.block("p2"), title = window.block("title")
         say("window \(SelectLookCheck.box(window.frame)), buttons \(window.buttonFrames.map(SelectLookCheck.box).joined(separator: " "))")
+        // The whole screen's text comes late on a busy Mac: wait until a drag in paragraph 1 finds
+        // both paragraphs as one flow.
+        let warm = ContinuousClock.now
+        repeat {
+            _ = await drag(p1.point(line: 0, at: 0.3), through: [p1.point(line: 0, at: 0.6)])
+            try? await Task.sleep(for: .milliseconds(400))
+        } while !(picker.dragFlow?.bounds.maxY ?? 0 > p2.lineRect(1).minY) && ContinuousClock.now - warm < .seconds(20)
+        say("screen text ready after \(Int((ContinuousClock.now - warm).components.seconds)) s")
 
         // A drag over three lines of one paragraph stays text.
         var m = await drag(p1.point(line: 0, at: 0.3), through: [p1.point(line: 1, at: 0.5), p1.point(line: 2, at: 0.6)])
@@ -123,16 +162,16 @@ enum DragSwitchCheck {
         check("paragraph 1 into paragraph 2 stays text", !m.contains("b") && reaches,
               "modes \(m.joined()), words reach paragraph 2: \(reaches)")
 
-        // 30 pt past the flow's right edge, on a line end, stays text; the two states of one drag.
+        // 60 pt past the flow's right edge, on a line end, stays text; the two states of one drag.
         let a = p1.point(line: 0, at: 0.5)
         _ = await drag(a, through: [p1.point(line: 0, at: 0.9)])
         let flow = picker.dragFlow?.bounds ?? p1.frame.union(p2.frame)
-        say("flow from paragraph 1: \(SelectLookCheck.box(flow))")
+        say("flow from paragraph 1: \(SelectLookCheck.box(flow)), prose \(picker.dragFlow?.prose == true)")
         let y0 = p1.lineRect(0).midY
-        m = await drag(a, through: [CGPoint(x: flow.maxX + 30, y: y0)])
-        check("an overshoot of 30 pt past a line end stays text", m.last == "t", "modes \(m.joined())")
+        m = await drag(a, through: [CGPoint(x: flow.maxX + 60, y: y0)])
+        check("an overshoot of 60 pt past a line end stays text", m.last == "t", "modes \(m.joined())")
         shot("switch-text.png", around: window.frame)
-        m = await drag(a, through: [CGPoint(x: flow.maxX + 30, y: y0), CGPoint(x: flow.maxX + 70, y: y0 + 40)])
+        m = await drag(a, through: [CGPoint(x: flow.maxX + 60, y: y0), CGPoint(x: flow.maxX + 140, y: y0 + 40)])
         shot("switch-box.png", around: window.frame)
         let origin = state.drag.map { CGPoint(x: $0.minX, y: $0.minY) }
         let startWord = picker.dragFlow?.startWord
@@ -141,11 +180,11 @@ enum DragSwitchCheck {
             "modes \(m.joined()), box \(state.drag.map(SelectLookCheck.box) ?? "none"), start word \(startWord.map(SelectLookCheck.box) ?? "none")")
 
         // Out and back in the same drag gives text again.
-        m = await drag(a, through: [CGPoint(x: flow.maxX + 60, y: y0), CGPoint(x: flow.maxX + 10, y: y0)])
+        m = await drag(a, through: [CGPoint(x: flow.maxX + 130, y: y0), CGPoint(x: flow.maxX + 50, y: y0)])
         check("out and back gives text again", m == ["b", "t"], "modes \(m.joined())")
 
         // A pointer in the band between the two edges does not flip twice.
-        let xs: [CGFloat] = [30, 43, 30, 43, 46, 30, 46, 30, 43]
+        let xs: [CGFloat] = [110, 119, 110, 119, 122, 110, 122, 110, 119]
         m = await drag(a, through: xs.map { CGPoint(x: flow.maxX + $0, y: y0) }, steps: 2)
         check("a pointer on the edge band flips once", flips(m) == 1 && m.last == "b", "modes \(m.joined())")
 
@@ -164,20 +203,43 @@ enum DragSwitchCheck {
 
         // From a card's title down over the card becomes a box: a divider is between the title and the body.
         m = await drag(title.point(line: 0, at: 0.3), through: [CGPoint(x: title.point(line: 0, at: 0.6).x, y: window.cardFrame.maxY - 12)])
-        let titleFlow = picker.dragFlow?.bounds
-        check("a drag from a card title down over the card becomes a box", m.last == "b",
-              "modes \(m.joined()), title flow \(titleFlow.map(SelectLookCheck.box) ?? "none")")
+        let titleFlow = picker.dragFlow
+        let down = await boxAt(title.point(line: 0, at: 0.3), towards: CGPoint(x: title.point(line: 0, at: 0.3).x, y: window.cardFrame.maxY - 12))
+        let pastTitle = down.map { title.point(line: 0, at: 0.3).y + $0 - (titleFlow?.bounds.maxY ?? 0) }
+        check("a drag from a card title down over the card becomes a box", m.last == "b" && titleFlow?.prose == false,
+              "modes \(m.joined()), title flow \(titleFlow.map { SelectLookCheck.box($0.bounds) } ?? "none") prose \(titleFlow?.prose == true), "
+                + "a box \(pastTitle.map { "\(Int($0)) pt below the title" } ?? "never")")
 
         // From a button's title over the next buttons becomes a box.
         let buttons = window.buttonFrames
         if buttons.count == 3 {
             m = await drag(CGPoint(x: buttons[0].midX - 10, y: buttons[0].midY),
                            through: [CGPoint(x: buttons[1].midX, y: buttons[1].midY), CGPoint(x: buttons[2].midX, y: buttons[2].midY)])
+            let buttonFlow = picker.dragFlow
+            let start = CGPoint(x: buttons[0].midX - 10, y: buttons[0].midY)
+            let right = await boxAt(start, towards: CGPoint(x: buttons[2].maxX, y: buttons[0].midY))
+            let pastButton = right.map { start.x + $0 - (buttonFlow?.bounds.maxX ?? 0) }
             check("a drag from a button title over the next buttons becomes a box", m.last == "b",
-                  "modes \(m.joined()), flow \(picker.dragFlow.map { SelectLookCheck.box($0.bounds) } ?? "none"), text start \(picker.dragsText.map(String.init) ?? "?")")
+                  "modes \(m.joined()), flow \(buttonFlow.map { SelectLookCheck.box($0.bounds) } ?? "none") prose \(buttonFlow?.prose == true), "
+                    + "text start \(picker.dragsText.map(String.init) ?? "?"), a box \(pastButton.map { "\(Int($0)) pt past the button" } ?? "never")")
         } else {
             check("a drag from a button title over the next buttons becomes a box", false, "no buttons")
         }
+        // A chat message (Accessibility text only): from a word in paragraph 1, through paragraph 2,
+        // to the last list item stays text and gives the words in order, without the bullets.
+        let first = message.point(block: 0, line: 0, at: 0.25), last = message.point(block: 4, line: 0, at: 0.97)
+        m = await drag(first, through: [message.point(block: 0, line: 1, at: 0.5), message.point(block: 1, line: 0, at: 0.5),
+                                        message.point(block: 2, line: 0, at: 0.6), message.point(block: 3, line: 0, at: 0.6), last])
+        let text = picker.textRun?.text ?? ""
+        let markers = picker.dragFlow?.markers.count ?? 0
+        let order = message.checkWords.map { text.range(of: $0)?.lowerBound }
+        let inOrder = !order.contains(nil) && zip(order, order.dropFirst()).allSatisfy { $0! < $1! }
+        let noBullets = !text.contains("•")
+        check("a drag over a chat message runs over its paragraphs and list as one text",
+              !m.contains("b") && inOrder && noBullets && markers == 3,
+              "modes \(m.joined()), flow \(picker.dragFlow.map { SelectLookCheck.box($0.bounds) } ?? "none"), \(markers) marker(s), "
+                + "words in order \(inOrder), no bullets \(noBullets), text \(text.debugDescription)")
+        shot("flow-message.png", around: message.frame)
         clip.cancelDragForCheck()
         say(failed == 0 ? "all passed" : "\(failed) failed")
         exit(failed == 0 ? 0 : 1)
@@ -314,5 +376,216 @@ private final class SwitchView: NSView {
             let g = b.manager.glyphRange(for: b.container)
             b.manager.drawGlyphs(forGlyphRange: g, at: b.origin)
         }
+    }
+}
+
+/// The chat message window: a message of a paragraph, a one-line paragraph and a list of three
+/// items, drawn as text, with an Accessibility tree as a web view gives it (groups, static
+/// text, a list with list markers). A Copy button beside the message is not text, so the
+/// message is the text container (`TextContainer`), not the window.
+@MainActor
+private final class MessageWindow {
+    private let window: NSWindow
+    private let host = MessageHost()
+
+    init() {
+        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 560, height: 300), styleMask: [.titled],
+                          backing: .buffered, defer: false)
+        window.title = "Message test"
+        window.isReleasedWhenClosed = false
+        window.appearance = NSAppearance(named: .aqua)
+        window.contentView = host
+    }
+
+    func show() {
+        guard let screen = NSScreen.screens.first else { return }
+        // The left side of the screen, clear of a system dialog that may show in the middle.
+        window.setFrameTopLeftPoint(NSPoint(x: screen.frame.minX + 20, y: screen.frame.maxY - 60))
+        window.orderFrontRegardless()
+        host.display()
+    }
+
+    private func global(_ r: CGRect) -> CGRect {
+        let s = window.convertToScreen(host.convert(r, to: nil))
+        let top = NSScreen.screens.first?.frame.maxY ?? 0
+        return CGRect(x: s.minX, y: top - s.maxY, width: s.width, height: s.height)
+    }
+
+    var frame: CGRect { global(host.bounds) }
+
+    /// A point on line `line` of block `block` (0 and 1 the paragraphs, 2 to 4 the items),
+    /// `at` of the way across it.
+    func point(block: Int, line: Int, at t: CGFloat) -> CGPoint {
+        let r = global(host.message.convert(host.message.lineRects(block)[line], to: host))
+        return CGPoint(x: r.minX + r.width * t, y: r.midY)
+    }
+
+    /// Words that must come in this order in a drag over the whole message.
+    var checkWords: [String] { ["twice", "changed", "lock", "checks", "once"] }
+}
+
+/// The window's content: the message and a Copy button, one Accessibility group.
+private final class MessageHost: NSView {
+    let message = MessageView(frame: NSRect(x: 20, y: 16, width: 520, height: 230))
+    override var isFlipped: Bool { true }
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        addSubview(message)
+        let copy = NSButton(title: "Copy", target: nil, action: nil)
+        copy.bezelStyle = .push
+        copy.frame = NSRect(x: 20, y: 252, width: 80, height: 32)
+        addSubview(copy)
+        setAccessibilityElement(true)
+        setAccessibilityRole(.group)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func draw(_ dirtyRect: NSRect) {
+        NSColor.white.setFill()
+        bounds.fill()
+    }
+}
+
+/// The message: draws its blocks and gives them as Accessibility elements.
+private final class MessageView: NSView {
+    private struct Block {
+        let storage: NSTextStorage
+        let manager: NSLayoutManager
+        let container: NSTextContainer
+        let origin: CGPoint
+        /// The list marker, for an item.
+        let marker: CGRect?
+    }
+
+    private var blocks: [Block] = []
+    private var tree: [MessageElement] = []
+    override var isFlipped: Bool { true }
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        let ink = NSColor(srgbRed: 0.12, green: 0.12, blue: 0.13, alpha: 1)
+        let font = NSFont.systemFont(ofSize: 15)
+        var y: CGFloat = 4
+        func add(_ text: String, indent: CGFloat, item: Bool, gap: CGFloat) {
+            let storage = NSTextStorage(string: text, attributes: [.font: font, .foregroundColor: ink])
+            let manager = NSLayoutManager()
+            storage.addLayoutManager(manager)
+            let container = NSTextContainer(size: CGSize(width: 500 - indent, height: 400))
+            container.lineFragmentPadding = 0
+            manager.addTextContainer(container)
+            manager.ensureLayout(for: container)
+            let used = manager.usedRect(for: container)
+            let marker = item ? CGRect(x: indent - 16, y: y, width: 10, height: used.height) : nil
+            blocks.append(Block(storage: storage, manager: manager, container: container, origin: CGPoint(x: indent, y: y), marker: marker))
+            y += used.height + gap
+        }
+        add("The import job ran twice last night, and the second run wrote the same rows again over the ones "
+            + "that the first run had written an hour before.", indent: 4, item: false, gap: 14)
+        add("Here is what I changed:", indent: 4, item: false, gap: 14)
+        add("A lock file stops a second run while one is busy.", indent: 28, item: true, gap: 6)
+        add("The job checks the last run's time before it starts.", indent: 28, item: true, gap: 6)
+        add("A test covers two runs that start at once.", indent: 28, item: true, gap: 0)
+        setAccessibilityElement(true)
+        setAccessibilityRole(.group)
+        buildTree()
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    /// The line rects of block `n`, in this view.
+    func lineRects(_ n: Int) -> [CGRect] {
+        let b = blocks[n]
+        var rects: [CGRect] = []
+        b.manager.enumerateLineFragments(forGlyphRange: b.manager.glyphRange(for: b.container)) { _, used, _, _, _ in
+            rects.append(used.offsetBy(dx: b.origin.x, dy: b.origin.y))
+        }
+        return rects
+    }
+
+    private func textFrame(_ n: Int) -> CGRect { lineRects(n).reduce(CGRect.null) { $0.union($1) } }
+
+    /// Two paragraph groups with their static text, and a list of three items, each a group of
+    /// a list marker and a static text.
+    private func buildTree() {
+        func element(_ role: NSAccessibility.Role, _ frame: CGRect, value: String? = nil, parent: Any, kids: [MessageElement] = []) -> MessageElement {
+            let e = MessageElement(view: self, local: frame)
+            e.setAccessibilityRole(role)
+            if let value { e.setAccessibilityValue(value) }
+            e.setAccessibilityParent(parent)
+            e.kids = kids
+            for k in kids { k.setAccessibilityParent(e) }
+            return e
+        }
+        var top: [MessageElement] = []
+        for n in 0..<2 {
+            let text = element(.staticText, textFrame(n), value: blocks[n].storage.string, parent: self)
+            top.append(element(.group, textFrame(n), parent: self, kids: [text]))
+        }
+        var items: [MessageElement] = []
+        for n in 2..<5 {
+            let marker = element(NSAccessibility.Role(rawValue: "AXListMarker"), blocks[n].marker!, value: "•", parent: self)
+            let text = element(.staticText, textFrame(n), value: blocks[n].storage.string, parent: self)
+            items.append(element(.group, textFrame(n).union(blocks[n].marker!), parent: self, kids: [marker, text]))
+        }
+        let list = element(.list, items.reduce(CGRect.null) { $0.union($1.local) }, parent: self, kids: items)
+        top.append(list)
+        tree = top
+    }
+
+    // Accessibility asks on the main thread (`OwnAccessibility`).
+    override func accessibilityChildren() -> [Any]? {
+        nonisolated(unsafe) var kids: [Any]?
+        MainActor.assumeIsolated { kids = tree }
+        return kids
+    }
+
+    override func accessibilityHitTest(_ point: NSPoint) -> Any? {
+        nonisolated(unsafe) var elements: [MessageElement] = []
+        MainActor.assumeIsolated { elements = tree }
+        for e in elements where NSPointInRect(point, e.accessibilityFrame()) { return e.accessibilityHitTest(point) }
+        return self
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let ink = NSColor(srgbRed: 0.12, green: 0.12, blue: 0.13, alpha: 1)
+        for b in blocks {
+            b.manager.drawGlyphs(forGlyphRange: b.manager.glyphRange(for: b.container), at: b.origin)
+            if let m = b.marker {
+                let dot = CGRect(x: m.midX - 2.5, y: m.minY + 8, width: 5, height: 5)
+                ink.setFill()
+                NSBezierPath(ovalIn: dot).fill()
+            }
+        }
+    }
+}
+
+/// One Accessibility element of the message, framed in its view.
+private final class MessageElement: NSAccessibilityElement {
+    weak var view: NSView?
+    let local: CGRect
+    var kids: [MessageElement] = []
+
+    init(view: NSView, local: CGRect) {
+        self.view = view
+        self.local = local
+        super.init()
+    }
+
+    override func accessibilityFrame() -> NSRect {
+        let view = view
+        let local = local
+        return MainActor.assumeIsolated {
+            guard let view, let window = view.window else { return .zero }
+            return window.convertToScreen(view.convert(local, to: nil))
+        }
+    }
+
+    override func accessibilityChildren() -> [Any]? { kids.isEmpty ? nil : kids }
+
+    override func accessibilityHitTest(_ point: NSPoint) -> Any? {
+        for k in kids where NSPointInRect(point, k.accessibilityFrame()) { return k.accessibilityHitTest(point) }
+        return self
     }
 }

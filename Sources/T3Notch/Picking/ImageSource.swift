@@ -80,7 +80,7 @@ final class ImageSource: ChainSource, @unchecked Sendable {
         guard chain.pid != 0, !chain.frames.isEmpty, !chain.dom.contains(where: { $0 != nil }),
               let i = screens.firstIndex(where: { $0.rect.contains(p) }), let map = map(at: i) else { return chain }
         switch kind(of: chain) {
-        case .element: return textLines(in: linkAround(chain, at: p, screen: i, map: map) ?? pillAround(chain, map: map), at: p, screen: i)
+        case .element: return linkAround(chain, at: p, screen: i, map: map) ?? pillAround(chain, map: map)
         case .image: return textInImage(chain, at: p, screen: i)
         case .coarse: return coarse(chain, at: p, screen: i, map: map)
         }
@@ -116,9 +116,7 @@ final class ImageSource: ChainSource, @unchecked Sendable {
     /// The text near `p`: the whole screen's, once read, else a fast pass over a band of the
     /// screen around the pointer (and the answer is pending). The band spans the screen's width,
     /// so no line is cut short at its sides; lines it cuts at its top or bottom are left out.
-    /// `remember` false reads a band without keeping it, so the drawing's reads (`textLines`)
-    /// leave what later picks find as it was.
-    private func text(near p: CGPoint, screen i: Int, remember: Bool = true) -> (lines: [ScreenText.Line], pending: Bool) {
+    private func text(near p: CGPoint, screen i: Int) -> (lines: [ScreenText.Line], pending: Bool) {
         let screen = screens[i].rect
         let region = CGRect(x: screen.minX, y: p.y - 150, width: screen.width, height: 300)
         if waitsForText, !fastOnly { textQueue.sync {} }
@@ -134,7 +132,7 @@ final class ImageSource: ChainSource, @unchecked Sendable {
         let lines = ScreenText.lines(in: image, screen: screen, fast: true, region: band)
             .filter { $0.frame.minY > band.minY + 1 || band.minY <= screen.minY }
             .filter { $0.frame.maxY < band.maxY - 1 || band.maxY >= screen.maxY }
-        if remember { regionText.append((i, band, lines)) }
+        regionText.append((i, band, lines))
         return (lines, !fastOnly)
     }
 
@@ -167,10 +165,12 @@ final class ImageSource: ChainSource, @unchecked Sendable {
     /// `window`, their spans overlap, the gap between them is at most `DragSwitch.flowGap`
     /// line heights, and nothing that is not text (an image, a button, a field, a divider:
     /// any edge in the picture) is between them. A control (`control`, from Accessibility) or
-    /// a pill drawn around the line is a flow of its own and joins nothing. The lines are the
-    /// whole screen's, once read; until then `known` (the bands read near the drag).
-    func textFlow(from p: CGPoint, window: CGRect, control: CGRect?, known: [ScreenText.Line])
-        -> (flow: TextFlow, lines: [ScreenText.Line])? {
+    /// a pill drawn around the line is a flow of its own and joins nothing. The lines in
+    /// `container` (the Accessibility element around the press that holds only text) are in
+    /// the flow too, whatever the gaps between them. The lines are the whole screen's, once
+    /// read; until then `known` (the bands read near the drag).
+    func textFlow(from p: CGPoint, window: CGRect, control: CGRect?, container: TextContainer.Found?,
+                  known: [ScreenText.Line]) -> (flow: TextFlow, lines: [ScreenText.Line])? {
         guard let i = screens.firstIndex(where: { $0.rect.contains(p) }), let m = map(at: i) else { return nil }
         var all = known
         textLock.lock()
@@ -212,9 +212,18 @@ final class ImageSource: ChainSource, @unchecked Sendable {
                 todo.append(b)
             }
         }
+        // The container's text: the lines mostly inside it.
+        if let c = container?.frame.insetBy(dx: -2, dy: -2) {
+            for j in lines.indices {
+                let f = lines[j].frame, part = f.intersection(c)
+                if !part.isNull, part.width * part.height >= 0.6 * f.width * f.height { inFlow.insert(j) }
+            }
+        }
         let flowLines = inFlow.sorted().map { lines[$0] }
         let bounds = flowLines.reduce(CGRect.null) { $0.union($1.frame) }
-        return (TextFlow(bounds: bounds, startWord: word), flowLines)
+        // Prose: more than one row of text.
+        let prose = flowLines.contains { abs($0.frame.midY - start.frame.midY) > start.frame.height / 2 }
+        return (TextFlow(bounds: bounds, startWord: word, prose: prose, markers: container?.markers ?? []), flowLines)
     }
 
     /// Two lines of one flow: one above the other, spans that overlap, a gap of at most
@@ -244,15 +253,13 @@ final class ImageSource: ChainSource, @unchecked Sendable {
     /// The text unit under `p` in a coarse pick: the word, the line, the paragraph and a pill
     /// around the line, smallest first, and the one that wins. Nil when no text is under `p`.
     private func textLevels(at p: CGPoint, lines: [ScreenText.Line], within outer: CGRect, screen i: Int,
-                            map: EdgeMap) -> (levels: [(CGRect, String)], preferred: Int, parts: [Int: [CGRect]], lines: [Int: [CGRect]])? {
+                            map: EdgeMap) -> (levels: [(CGRect, String)], preferred: Int, parts: [Int: [CGRect]])? {
         let inside = runs(lines.filter { outer.insetBy(dx: -2, dy: -2).contains($0.frame) }, screen: i)
         guard let k = TextLayout.line(at: p, in: inside) else { return nil }
         let line = inside[k]
         let boxes = line.words
         var levels: [(CGRect, String)] = []
         var parts: [Int: [CGRect]] = [:]
-        // The text line fragments of each level that is text (not of a pill, a control).
-        var textLines: [Int: [CGRect]] = [:]
         let w = TextLayout.word(at: p, in: line)
         if let w, boxes.indices.contains(w), boxes.count > 1 {
             levels.append((boxes[w].insetBy(dx: -1, dy: -1), line.wordTexts.indices.contains(w) ? line.wordTexts[w] : line.text))
@@ -266,26 +273,23 @@ final class ImageSource: ChainSource, @unchecked Sendable {
             } else if unit.parts.count > 1 || !bounds.isSame(as: line.frame.insetBy(dx: -1, dy: -1)) {
                 levels.append((bounds, unit.text))
                 if unit.parts.count > 1 { parts[levels.count - 1] = unit.parts }
-                textLines[levels.count - 1] = unit.parts
                 unitLevel = levels.count - 1
             }
         }
         func box(of l: ScreenText.Line) -> CGRect { l.frame.insetBy(dx: -1, dy: -1) }
         let lineBox = box(of: line)
         levels.append((lineBox, line.text))
-        for l in levels.indices where textLines[l] == nil { textLines[l] = [levels[l].0] }
         var preferred = levels.count - 1
         let para = TextLayout.paragraph(around: k, in: inside) { self.inkColor(in: $0, map: map) }
         if para.count > 1 {
             levels.append((para.map { box(of: inside[$0]) }.reduce(CGRect.null) { $0.union($1) },
                            para.map { inside[$0].text }.joined(separator: " ")))
-            textLines[levels.count - 1] = para.map { box(of: inside[$0]) }
             preferred = levels.count - 1
         } else if let pill = pill(around: lineBox, map: map), outer.insetBy(dx: -1, dy: -1).contains(pill) {
             levels.append((pill, line.text))
             preferred = levels.count - 1
         }
-        return (levels, unitLevel ?? preferred, parts, textLines)
+        return (levels, unitLevel ?? preferred, parts)
     }
 
     /// The average color of the ink in `r`, at one pixel per point: the pixels most unlike the
@@ -361,31 +365,6 @@ final class ImageSource: ChainSource, @unchecked Sendable {
         return r
     }
 
-    /// Roles of elements that are text: the overlay draws them as a text selection.
-    static let textRoles: Set<String> = ["AXStaticText", "AXLink"]
-
-    /// The text line fragments of the chain's text elements (`textRoles`, among the three
-    /// smallest): the picture's lines inside each one, cut to its frame, or its wrapped parts.
-    /// Only the drawing uses them.
-    private func textLines(in chain: ElementChain, at p: CGPoint, screen i: Int) -> ElementChain {
-        let text = (0..<min(3, chain.frames.count)).filter { Self.textRoles.contains(chain.role(at: $0) ?? "") }
-        guard !text.isEmpty else { return chain }
-        var r = chain
-        let (read, pending) = self.text(near: p, screen: i, remember: false)
-        if pending { r.textPending = true }
-        let lines = runs(read, screen: i)
-        while r.lines.count < r.frames.count { r.lines.append(nil) }
-        for l in text {
-            if let parts = chain.parts(at: l) { r.lines[l] = parts; continue }
-            let f = chain.frames[l]
-            let inside = lines.filter { f.insetBy(dx: -3, dy: -3).contains(CGPoint(x: $0.frame.midX, y: $0.frame.midY)) }
-                .map { $0.frame.insetBy(dx: -1, dy: -1).intersection(f.insetBy(dx: -1, dy: -1)) }
-                .filter { !$0.isNull && $0.width > 1 }
-            r.lines[l] = inside.isEmpty ? [f] : inside
-        }
-        return r
-    }
-
     /// An element's text drawn on a pill or button: the ancestor that is the pill wins.
     private func pillAround(_ chain: ElementChain, map: EdgeMap) -> ElementChain {
         guard chain.role(at: 0) == "AXStaticText", (chain.preferred ?? 0) == 0, chain.frames.count > 1,
@@ -413,8 +392,7 @@ final class ImageSource: ChainSource, @unchecked Sendable {
             levels.append((boxes[w].insetBy(dx: -1, dy: -1), line.wordTexts.indices.contains(w) ? line.wordTexts[w] : line.text))
         }
         levels.append(((boxes.isEmpty ? line.frame : boxes.reduce(CGRect.null) { $0.union($1) }).insetBy(dx: -1, dy: -1), line.text))
-        r = adding(levels, picture: true, to: chain, preferred: levels.count + (chain.preferred ?? 0),
-                   lines: Dictionary(uniqueKeysWithValues: levels.indices.map { ($0, [levels[$0].0]) }))
+        r = adding(levels, picture: true, to: chain, preferred: levels.count + (chain.preferred ?? 0))
         r.textPending = pending
         return r
     }
@@ -424,7 +402,7 @@ final class ImageSource: ChainSource, @unchecked Sendable {
         let outer = chain.frames[0]
         let (lines, pending) = text(near: p, screen: i)
         if let text = textLevels(at: p, lines: lines, within: outer, screen: i, map: map) {
-            var r = adding(text.levels, picture: true, to: chain, preferred: text.preferred, parts: text.parts, lines: text.lines)
+            var r = adding(text.levels, picture: true, to: chain, preferred: text.preferred, parts: text.parts)
             r.textPending = pending
             return r
         }
@@ -448,7 +426,7 @@ final class ImageSource: ChainSource, @unchecked Sendable {
 
     /// `chain` with `levels` (smallest first) put in front. `picture` marks them as read text.
     private func adding(_ levels: [(CGRect, String)], picture text: Bool, to chain: ElementChain, preferred: Int,
-                        parts: [Int: [CGRect]] = [:], lines: [Int: [CGRect]] = [:]) -> ElementChain {
+                        parts: [Int: [CGRect]] = [:]) -> ElementChain {
         var r = chain
         let n = chain.frames.count
         r.frames = levels.map(\.0) + chain.frames
@@ -463,7 +441,6 @@ final class ImageSource: ChainSource, @unchecked Sendable {
         r.texts = levels.map { text ? $0.1 : nil } + (0..<n).map { chain.text(at: $0) }
         r.fromPicture = levels.map { _ in true } + (0..<n).map { chain.isPicture(at: $0) }
         r.parts = levels.indices.map { parts[$0] } + (0..<n).map { chain.parts(at: $0) }
-        r.lines = levels.indices.map { lines[$0] } + (0..<n).map { chain.lines(at: $0) }
         r.preferred = preferred
         return r
     }
