@@ -386,7 +386,7 @@ struct OverlayView: View {
         [store.connection.hashValue, store.protocolBreak?.reason, store.pendingRequest?.id,
          store.pendingRequest?.item != nil, store.pendingRequest.flatMap { ui.questionStep[$0.id] }, ui.pickerOpen, ui.picker.query, store.lastSendError,
          store.latestReply?.text.count, store.latestReply?.images.count, store.latestReply?.thinking, store.nowLine != nil, store.destination, ui.clips.count, ui.missingPermissions.count, ui.editingClip, ui.hoveredClip,
-         ui.onboarding, ui.onboardingKeysLit, ui.onboardingTried, store.waitingElsewhere.count]
+ui.onboarding, ui.onboardingKeysLit, ui.onboardingTried, store.waitingElsewhere.count, titleBelow]
     }
 
     private var content: some View {
@@ -395,6 +395,10 @@ struct OverlayView: View {
                 if onChat {
                     // The chat's name and the buttons sit beside the notch, not under it.
                     wings
+                    if titleBelow {
+                        chatTitle.frame(maxWidth: .infinity, alignment: .leading).frame(height: 20)
+                            .transition(.blurReplace)
+                    }
                 } else {
                     Color.clear.frame(height: max(ui.notchSize.height - 6, 0))
                 }
@@ -510,15 +514,16 @@ struct OverlayView: View {
             && (ui.onboarding == nil || (ui.onboarding == .chats && ui.pickerOpen))
     }
 
-    /// The fixed height of the open island under the notch.
-    private var bodyHeight: CGFloat { min(440, ui.maxReplyHeight + 60) }
+    /// The fixed height of the open island under the notch, less the title's own line when it
+    /// has one, so the open island keeps one size whatever the chat's title.
+    private var bodyHeight: CGFloat { min(440, ui.maxReplyHeight + 60) - (onChat ? titleLineHeight : 0) }
 
     /// The room on one side of the notch, inside the island's padding.
     private var wingWidth: CGFloat { max(0, (openWidth - ui.notchSize.width) / 2 - 16 - 8) }
 
-    /// The top row, as tall as the notch: the chat on the left of it, the buttons or the
-    /// chat's state on the right.
-    private var wings: some View {
+    /// The header's chat: its title, the project's title for a new chat, and the project and
+    /// machine, or nil for none.
+    private var headerTitle: (title: String?, newChat: JSON?, project: String) {
         let thread = store.targetThread
         // A new chat waiting to be made shows its project's name, with a plus for the dot.
         let newChat = thread == nil ? store.newChatProject(store.destination) : nil
@@ -526,62 +531,91 @@ struct OverlayView: View {
         let machine = newChat?["environmentLabel"].string ?? store.environmentLabel(for: thread)
         let project = newChat != nil ? machine ?? ""
             : [store.projectTitle(for: thread), machine].compactMap { $0 }.joined(separator: " · ")
-        return HStack(spacing: 0) {
-            HStack(spacing: 7) {
-                if let title {
-                    if newChat != nil {
-                        Image(systemName: "plus").font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(ui.routedTo == store.destination ? Color.accentColor : .secondary)
-                            .transition(.blurReplace)
-                    } else if ui.routedTo != nil, ui.routedTo == store.targetThreadId {
-                        Image(systemName: "arrow.turn.down.right").font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(Color.accentColor)
-                            .transition(.blurReplace)
-                    } else {
-                        // This chat's own state: a "!" here is this chat's request, not another's.
-                        StatusDotGlyph(indicator: store.targetIndicator)
-                            .transition(.blurReplace)
-                    }
-                    Text(title).font(.callout.weight(.semibold)).lineLimit(1)
-                        .id(store.destination) // a new thread blurs in instead of morphing letters
+        return (title, newChat, project)
+    }
+
+    /// The chat's title does not fit beside the notch: it takes its own line under it, the
+    /// island's whole width, so a normal title shows whole. Measured, not laid out twice: the
+    /// glyph, the title and, open, the chevron and the way back.
+    private var titleBelow: Bool {
+        guard let title = headerTitle.title else { return false }
+        let font = NSFont.systemFont(ofSize: NSFont.preferredFont(forTextStyle: .callout).pointSize, weight: .semibold)
+        var need = 14 + 7 + EarSpec.textWidth(title, font)
+        if ui.layoutMode == .expanded { need += 7 + 9 + (ui.moveBack != nil ? 7 + 18 : 0) }
+        return need > wingWidth
+    }
+
+    /// The height the title's own line takes, with the space above it.
+    private var titleLineHeight: CGFloat { titleBelow ? 20 + 10 : 0 }
+
+    /// The chat's glyph, title and, open, the way to the list of chats and its project.
+    private var chatTitle: some View {
+        let (title, newChat, project) = headerTitle
+        return HStack(spacing: 7) {
+            if let title {
+                if newChat != nil {
+                    Image(systemName: "plus").font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(ui.routedTo == store.destination ? Color.accentColor : .secondary)
                         .transition(.blurReplace)
-                        .layoutPriority(1)
-                    if ui.layoutMode == .expanded {
-                        // The title opens the list of chats: a way in without ⌘K.
-                        Image(systemName: "chevron.down")
-                            .font(.system(size: 9, weight: .bold))
-                            .foregroundStyle(titleHovered ? .primary : .secondary)
-                            .rotationEffect(.degrees(ui.pickerOpen ? 180 : 0))
-                            .transition(.blurReplace)
+                } else if ui.routedTo != nil, ui.routedTo == store.targetThreadId {
+                    Image(systemName: "arrow.turn.down.right").font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(Color.accentColor)
+                        .transition(.blurReplace)
+                } else {
+                    // This chat's own state: a "!" here is this chat's request, not another's.
+                    StatusDotGlyph(indicator: store.targetIndicator)
+                        .transition(.blurReplace)
+                }
+                Text(title).font(.callout.weight(.semibold)).lineLimit(1)
+                    .id(store.destination) // a new thread blurs in instead of morphing letters
+                    .transition(.blurReplace)
+                    .layoutPriority(1)
+                if ui.layoutMode == .expanded {
+                    // The title opens the list of chats: a way in without ⌘K.
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundStyle(titleHovered ? .primary : .secondary)
+                        .rotationEffect(.degrees(ui.pickerOpen ? 180 : 0))
+                        .transition(.blurReplace)
+                }
+                if let from = ui.moveBack, ui.layoutMode == .expanded {
+                    // Calm: the accent arrow says the work came from another chat; a click
+                    // sends it back there.
+                    Button { ui.onMoveBack?() } label: {
+                        Image(systemName: "arrow.uturn.backward").font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(Color.accentColor)
+                            .frame(width: 18, height: 18).contentShape(Rectangle())
                     }
-                    if let from = ui.moveBack, ui.layoutMode == .expanded {
-                        // Calm: the accent arrow says the work came from another chat; a click
-                        // sends it back there.
-                        Button { ui.onMoveBack?() } label: {
-                            Image(systemName: "arrow.uturn.backward").font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(Color.accentColor)
-                                .frame(width: 18, height: 18).contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .help("Back to \(store.threads[from]?["title"].string ?? "the chat before")")
-                        .transition(.blurReplace.combined(with: .scale(0.6)))
-                    }
-                    if ui.layoutMode == .expanded, !project.isEmpty {
-                        Text(project).font(.callout).foregroundStyle(.secondary).lineLimit(1)
-                            .transition(.blurReplace)
-                    }
+                    .buttonStyle(.plain)
+                    .help("Back to \(store.threads[from]?["title"].string ?? "the chat before")")
+                    .transition(.blurReplace.combined(with: .scale(0.6)))
+                }
+                if ui.layoutMode == .expanded, !project.isEmpty {
+                    Text(project).font(.callout).foregroundStyle(.secondary).lineLimit(1)
+                        .transition(.blurReplace)
                 }
             }
-            .contentShape(Rectangle())
-            .onTapGesture { ui.onTitleTap?() }
-            .onHover { inside in
-                withAnimation(Motion.snappy) { titleHovered = inside }
-                // A click here is the title's: it must not also count as a click on the peek.
-                ui.overHeaderButton = inside
-            }
-            .help("Switch chat  \(Settings.showChatsKey.label)")
-            .animation(Motion.snappy, value: ui.pickerOpen)
-            .animation(Motion.snappy, value: ui.routedTo)
+        }
+        .contentShape(Rectangle())
+        .onTapGesture { ui.onTitleTap?() }
+        .onHover { inside in
+            withAnimation(Motion.snappy) { titleHovered = inside }
+            // A click here is the title's: it must not also count as a click on the peek.
+            ui.overHeaderButton = inside
+        }
+        .help("Switch chat  \(Settings.showChatsKey.label)")
+        .animation(Motion.snappy, value: ui.pickerOpen)
+        .animation(Motion.snappy, value: ui.routedTo)
+
+    }
+
+    /// The top row, as tall as the notch: the chat on the left of it, the buttons or the
+    /// chat's state on the right.
+    private var wings: some View {
+        let title = headerTitle.title, thread = store.targetThread
+        return HStack(spacing: 0) {
+            // The chat beside the notch, or on its own line under it when it does not fit.
+            Group { if !titleBelow { chatTitle } }
             .frame(width: wingWidth, alignment: .leading)
             Spacer(minLength: 0)
             Group {

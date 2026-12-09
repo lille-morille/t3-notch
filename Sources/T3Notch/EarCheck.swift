@@ -127,6 +127,11 @@ enum EarCheck {
             EarVariant.current = variant
             dot.variantChangedForCheck()
             let out = dir.appendingPathComponent(variant.rawValue)
+            // `--ear-titles`: only the stills of the island's header with a short and a long title.
+            if CommandLine.arguments.contains("--ear-titles") {
+                failures += await titles(variant, film: film, dir: out.appendingPathComponent("titles"))
+                continue
+            }
             failures += await cycle(variant, film: film, dir: out, filming: false)
             failures += await inputs(variant)
             failures += await words(variant, film: film, dir: out.appendingPathComponent("words"))
@@ -580,6 +585,33 @@ let strip = !filming ? nil : motion.name == "notice on" ? "strip-notice-appears.
         return failures
     }
 
+    /// Stills of the island's header, peeked and open, for a chat with a short title and one
+    /// with a long one, in `titles/`. Fails when the header's title is cut.
+    private static func titles(_ variant: EarVariant, film: Film, dir: URL) async -> [String] {
+        guard let store, let panel, let dot else { return ["no store"] }
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        panel.hide(cause: "check")
+        panel.ui.dotHiddenByUser = false
+        dot.endNoticeForCheck()
+        setWaiting(store, false)
+        for (name, title) in [("short", "Fix the login"), ("long", "Grok Bot for Personal Assistant Setup")] {
+            store.demoApply(["kind": "thread.updated", "location": "active", "thread": row(1, status: "idle", request: nil, title: title)])
+            store.focusedThreadId = Store.key("demo", "t1")
+            try? await Task.sleep(for: .seconds(0.8))
+            panel.peek(autoHide: false, compact: true, cause: "check")
+            try? await Task.sleep(for: .seconds(1))
+            film.still(dir.appendingPathComponent("\(name)-peek.png"))
+            panel.expand(cause: "check")
+            try? await Task.sleep(for: .seconds(1))
+            film.still(dir.appendingPathComponent("\(name)-open.png"))
+            panel.hide(cause: "check")
+            try? await Task.sleep(for: .seconds(0.8))
+        }
+        print("  titles: stills in \(dir.path)")
+        store.focusedThreadId = Store.key("demo", "t0")
+        return []
+    }
+
     /// What the ear said 60 ms into the notch hover, and in the peek it opened.
     private static var notchWords: String?, wordsAfterPeek: String?
 
@@ -694,10 +726,10 @@ let strip = !filming ? nil : motion.name == "notice on" ? "strip-notice-appears.
     }
 
     /// A chat row with this run status and, if any, a request of this kind.
-    private static func row(_ i: Int, status: String, request: String?) -> JSON {
+    private static func row(_ i: Int, status: String, request: String?, title: String? = nil) -> JSON {
         let stamp = stamps.string(from: Date().addingTimeInterval(Double(-i * 600)))
         return .object([
-            "id": .string("t\(i)"), "title": .string(i == 0 ? "Make the notch calm" : "Chat number \(i)"), "projectId": .string("p\(i % 3)"),
+"id": .string("t\(i)"), "title": .string(title ?? (i == 0 ? "Make the notch calm" : "Chat number \(i)")), "projectId": .string("p\(i % 3)"),
             "providerInstanceId": "claudeAgent", "lineage": ["parentThreadId": .null],
             "createdAt": .string(stamp), "updatedAt": .string(stamp), "latestUserMessageAt": .string(stamp),
             "latestRunStartedAt": .string(stamp), "latestRunCompletedAt": .null,

@@ -1931,9 +1931,15 @@ final class PanelController {
     private let wrongControl = WrongRouteControl()
     var wrongControlForCheck: WrongRouteControl { wrongControl }
     var pickerOpenForCheck: Bool { ui.pickerOpen }
+<<<<<<<<< Temporary merge branch 1
+    var clipperForCheck: ClipController? { clipper }
+||||||||| 6a3ecfd
+=========
+    var clipperForCheck: ClipController? { clipper }
     /// A key as the island's key monitor gets it, for a check whose window cannot become key.
     func keyForCheck(_ event: NSEvent) -> Bool { loggedKey(event) }
     var clipperForCheck: ClipController? { clipper }
+>>>>>>>>> Temporary merge branch 2
     var notchRectForCheck: NSRect { geometry.notchRect }
     /// ⏎ was pressed and routing decides where the selection lands; the landing waits for it.
     private var landingRoute: Task<Void, Never>?
