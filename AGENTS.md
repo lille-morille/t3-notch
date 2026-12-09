@@ -182,7 +182,10 @@ speed (`Motion.pace`) from an ear with the dot, with the count and with a title,
   [--select-route-delay s]` runs select mode on fake chats with a forced answer after the click.
   `--select-route-tab` added to `--select --select-dry --select-route suggested` opens the card with no
   click, writes a note, takes the suggestion with ⇥ and ⏎ through the event queue, and exits 0 on a pass.
-  It works on a locked screen. A chat chosen in select mode is reported to T3 only when the mode ends
+  It works on a locked screen. `--select-new-chat [--select-shot <folder>]` added to the same flags feeds
+  ⌘N to the card's key tap from the note field and from the chat list, runs the projects' keys, picks a
+  project with ⏎, and checks that the card stays open with the note, the selection and a "New chat in"
+  route; with `--select-shot` it saves the picker and the card as PNG files. A chat chosen in select mode is reported to T3 only when the mode ends
   (`Store.holdsT3Opens`): T3 comes to the front when it shows a chat, and the card would lose the keyboard.
   `--sent-notice [routed]` shows the closed notch's notice of a sent selection on fake chats. It starts
   the app: on fry use `--render-card`, which draws the notices too (`sent-routed-wrong-key` has the
@@ -435,7 +438,12 @@ focused place. ⎋ goes back to the chats when it came from them, ⌫ in an empt
 Unlike T3, the list opens also with one project or none: with none it says why in one line
 (`Store.newChatEmptyReason`: T3 not running, connecting, still loading, or no projects) and fills in as the
 projects load, so ⌘N never fails without a word. In peek the island takes no keys, so ⌘N stays the app's in
-front. Each named shortcut that reaches the island (⎋, ⌘ with a key, ⌃J/K/N/P) writes one line in the `keys`
+front. Select mode's comment card has the same ⌘N (`ClipController.showProjects`), from its note field and
+from its chat list: the same list, ranking and keys, on the card's own `PickerState`. The card runs its own
+`IslandKeyTap` while it is open, so ⌘N never reaches the app in front; only ⌘N opens the projects (⌃N is
+"down"). The ranking takes the selection's facts and picture (`reportCapture`) and the note as the draft. A
+pick makes the new-chat key the card's chat: the route row says "New chat in <project>" with the project's
+icon, the note and the selection stay, and ⏎ sends as before. Each named shortcut that reaches the island (⎋, ⌘ with a key, ⌃J/K/N/P) writes one line in the `keys`
 log category (`KeyLog`): handled, passed on, or refused, and why (the window is not key, the tour, the card or
 the composer's list has the keys, an input method is composing). Typed text is never logged. Read it with
 `/usr/bin/log show --last 10m --predicate 'category == "keys"'`. While the island is open
