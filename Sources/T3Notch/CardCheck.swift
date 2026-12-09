@@ -19,6 +19,8 @@ enum SelectRouteCheck {
     nonisolated(unsafe) static var kind: Kind?
     /// `--sent-notice [routed]`: shows the notice of a sent selection on the fake chats.
     nonisolated(unsafe) static var notice: Bool?
+    /// `--select-route-typing`: the card keeps its parts' frames (`measuredForCheck`).
+    nonisolated(unsafe) static var measuring = false
     private static let stayId = "card-stay"
     private static let modelId = "card-model"
     /// The answer the card shows now, and whether the user swapped it.
@@ -33,6 +35,7 @@ enum SelectRouteCheck {
         }
         guard let i = args.firstIndex(of: "--select-route") else { return }
         kind = args.indices.contains(i + 1) ? Kind(rawValue: args[i + 1]) ?? .routed : .routed
+        measuring = args.contains("--select-route-typing")
         Store.demo = true
     }
 
@@ -61,7 +64,7 @@ enum SelectRouteCheck {
 
     /// The forced answer comes to the card a moment after the capture, as a real one would.
     static func arm(_ kind: Kind, select: inout ClipController.Select, panel: PanelController,
-                    show: @escaping (CardRoute) -> Void) {
+                    show: @escaping (CardRoute?) -> Void) {
         let args = CommandLine.arguments
         let delay = args.firstIndex(of: "--select-route-delay").flatMap {
             args.indices.contains($0 + 1) ? Double(args[$0 + 1]) : nil
@@ -74,7 +77,7 @@ enum SelectRouteCheck {
         select.onCapture = { image, app, window, host, path, element, pickedBy in
             capture(image, app, window, host, path, element, pickedBy)
             DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
-                guard shown == nil else { return }
+                guard shown == nil, !measuring else { return }
                 shown = route
                 show(route)
             }
@@ -87,12 +90,13 @@ enum SelectRouteCheck {
         }
         if args.contains("--select-route-tab") { tabCheck(panel: panel, stay: stay, model: model) }
         if args.contains("--select-new-chat") { newChatCheck(panel: panel) }
+        if measuring { typingCheck(panel: panel, stay: stay, show: { shown = $0; show($0) }) }
         // The model's choice (not the user's) lands: the island marks where it went.
         let pick = select.onPick
         select.onPick = { [weak panel] image, rect, comment, now in
             if let r = shown, r.toModel, !r.chosen, let panel {
-                panel.store.focusedThreadId = model.key
-                panel.showRouted(model.key)
+                panel.store.focusedThreadId = r.model.key
+                panel.showRouted(r.model.key)
             }
             pick(image, rect, comment, now)
         }
@@ -360,6 +364,145 @@ enum SelectRouteCheck {
         }
     }
 
+    /// `--select-route-typing` (with `--select --select-dry --select-route suggested`): a click
+    /// on a made-up selection opens the card, and a 60-character note is typed one key at a time,
+    /// about 9 keys a second. Meanwhile six routing answers come, each through the rule the app
+    /// uses (`Routing.hold`): a weaker answer for another chat must leave the card as it is, so
+    /// it changes three times. After the note, ⇥ takes the other chat and a sure answer comes:
+    /// the card must not change. On each frame of the display it reads where the card's parts
+    /// are laid out (`measuredForCheck`) and the card window's frame. Nothing but the typed text
+    /// may move: the card's and the field's top-left corners, the row's height and width, the
+    /// hint, the name's start and the chip's end stay put; the row moves down only as the field
+    /// grows a line; and the name keeps its width while its text stays the same. Prints the
+    /// largest move of each part, and exits 0 on a pass, 1 on a fail.
+    private static func typingCheck(panel: PanelController, stay: CardRoute.Chat, show: @escaping (CardRoute?) -> Void) {
+        @Sendable func log(_ s: String) { print("select-route-typing: " + s); fflush(stdout) }
+        @Sendable func done(_ ok: Bool, _ why: String) {
+            log((ok ? "PASS" : "FAIL") + " " + why)
+            exit(ok ? 0 : 1)
+        }
+        let model = Store.key("demo", modelId), other = Store.key("demo", "card-other")
+        let titles = [stay.key: stay.title, model: "Dark mode for settings", other: "Flaky login test in CI"]
+        func answer(_ p: [String: Double]) -> RouteAnswer {
+            RouteAnswer(pick: p.max { $0.value < $1.value }!.key, probabilities: p, seconds: 0)
+        }
+        // (seconds after the card opens, the answer). Held: the answer the card shows.
+        let answers: [(Double, RouteAnswer)] = [
+            (0.5, answer([model: 0.45, stay.key: 0.35, other: 0.2])),   // suggests the model's chat
+            (1.5, answer([model: 0.7, stay.key: 0.2, other: 0.1])),     // moves there
+            (2.5, answer([stay.key: 0.5, model: 0.4, other: 0.1])),     // stay, but not clearly
+            (3.5, answer([other: 0.42, model: 0.33, stay.key: 0.25])),  // another chat, not clearly
+            (4.5, answer([other: 0.65, model: 0.2, stay.key: 0.15])),   // another chat, clearly: moves
+            (5.5, answer([model: 0.4, other: 0.35, stay.key: 0.25])),   // back, not clearly
+        ]
+        let expected = 3
+        var held: RouteAnswer?
+        var changes = 0
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { @MainActor [weak panel] in
+            guard let panel, let clipper = panel.clipperForCheck else { return done(false, "select mode did not start") }
+            let state = clipper.stateForCheck
+            let screen = NSScreen.screens.first.map { ScreenSpace.rect(of: $0) } ?? .zero
+            clipper.annotateForCheck(CGRect(x: screen.minX + 200, y: screen.minY + 150, width: 300, height: 120))
+            let note = "Move the save button under the form, and make it full width."
+            precondition(note.count == 60)
+            var editor: NSTextView?
+            var samples: [(t: Double, f: [String: CGRect], window: CGRect, name: String, chip: String?)] = []
+            let start = ContinuousClock.now
+            let probe = FrameProbe { [weak clipper] in
+                guard let clipper, let window = clipper.cardWindowForCheck else { return }
+                let t = (ContinuousClock.now - start).seconds
+                samples.append((t, state.framesForCheck, window.frame,
+                                state.route?.destination.title ?? state.destination, state.route?.other.title))
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                guard let window = clipper.cardWindowForCheck else { return done(false, "no card window") }
+                if !(window.firstResponder is NSTextView), let field = window.contentView?.firstEditableText {
+                    window.makeFirstResponder(field) // a locked screen gives no window the keyboard
+                }
+                guard let e = window.firstResponder as? NSTextView else { return done(false, "the note field has no focus") }
+                editor = e
+                probe.start(on: window)
+                let opened = ContinuousClock.now
+                for (at, a) in answers {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + at) {
+                        let before = held
+                        held = Routing.hold(held, a, lastOpened: stay.key)
+                        let route = held.flatMap { CardRoute.from($0, lastOpened: stay, title: { titles[$0] }) }
+                        if route != state.route { changes += 1 }
+                        log(String(format: "%.1f s: answer %@ p %.2f -> card %@%@", (ContinuousClock.now - opened).seconds,
+                                   Routing.short(a.pick), a.probabilities[a.pick] ?? 0,
+                                   route.map { ($0.toModel ? "moved to " : "suggests ") + Routing.short($0.model.key) } ?? "nothing",
+                                   before != nil && held?.pick == before?.pick && held?.probabilities == before?.probabilities ? " (held)" : ""))
+                        show(route)
+                    }
+                }
+                for (i, ch) in note.enumerated() {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.1 + Double(i) * 0.11) {
+                        editor?.insertText(String(ch), replacementRange: editor?.selectedRange ?? NSRange(location: 0, length: 0))
+                    }
+                }
+                // After the note: ⇥ takes the other chat, then a sure answer must change nothing.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 7.0) {
+                    log("note \(state.comment.count) characters; ⇥")
+                    guard let w = clipper.cardWindowForCheck, let e = NSEvent.keyEvent(
+                        with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                        windowNumber: w.windowNumber, context: nil, characters: "\t", charactersIgnoringModifiers: "\t",
+                        isARepeat: false, keyCode: UInt16(kVK_Tab)) else { return done(false, "no card window") }
+                    NSApp.postEvent(e, atStart: false)
+                }
+                var afterTab: CardRoute?
+                DispatchQueue.main.asyncAfter(deadline: .now() + 7.6) {
+                    afterTab = state.route
+                    show(CardRoute.from(answer([model: 0.97, stay.key: 0.02, other: 0.01]), lastOpened: stay, title: { titles[$0] }))
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 8.4) {
+                    probe.stop()
+                    judge(samples: samples, afterTab: afterTab, state: state, note: note)
+                }
+            }
+        }
+        @MainActor func judge(samples: [(t: Double, f: [String: CGRect], window: CGRect, name: String, chip: String?)],
+                              afterTab: CardRoute?, state: ClipState, note: String) {
+            let full = samples.filter { s in ["card", "field", "row", "name", "hint"].allSatisfy { s.f[$0] != nil } }
+            guard let first = full.first, full.count > 100 else { return done(false, "only \(full.count) frames measured") }
+            var worst: [String: Double] = [:]
+            func moved(_ part: String, _ d: Double) { worst[part] = max(worst[part] ?? 0, abs(d)) }
+            var chipEnd: Double?
+            // The text changes in the state a frame before its layout: count a name's width from
+            // the third frame with the same text.
+            var sameText = 0
+            for (s, prev) in zip(full, [first] + full.dropLast()) {
+                sameText = s.name == prev.name ? sameText + 1 : 0
+                let card = s.f["card"]!, field = s.f["field"]!, row = s.f["row"]!, name = s.f["name"]!, hint = s.f["hint"]!
+                moved("window", hypot(s.window.minX - first.window.minX, s.window.maxY - first.window.maxY))
+                moved("card top-left", hypot(card.minX - first.f["card"]!.minX, card.minY - first.f["card"]!.minY))
+                moved("card width", card.width - first.f["card"]!.width)
+                moved("field top-left", hypot(field.minX - first.f["field"]!.minX, field.minY - first.f["field"]!.minY))
+                moved("row height", row.height - CommentCard.rowHeight)
+                moved("row width", row.width - first.f["row"]!.width)
+                moved("row below field", (row.minY - field.maxY) - (first.f["row"]!.minY - first.f["field"]!.maxY))
+                moved("card height beyond field", (card.height - field.height) - (first.f["card"]!.height - first.f["field"]!.height))
+                moved("hint", hypot(hint.minX - first.f["hint"]!.minX, hint.width - first.f["hint"]!.width))
+                moved("name start", name.minX - first.f["name"]!.minX)
+                if sameText >= 2, let p = prev.f["name"] { moved("name width, same text", name.width - p.width) }
+                if let chip = s.f["chip"] {
+                    if let end = chipEnd { moved("chip end", chip.maxX - end) } else { chipEnd = chip.maxX }
+                }
+            }
+            let fps = Double(full.count) / max(full.last!.t - first.t, 0.001)
+            log(String(format: "%d frames, %.0f a second; field %.0f -> %.0f pt high", full.count, fps,
+                       first.f["field"]!.height, full.last!.f["field"]!.height))
+            for (part, d) in worst.sorted(by: { $0.key < $1.key }) { log(String(format: "  %-26@ largest move %5.1f pt", part as NSString, d)) }
+            log("card changed \(changes) times (expected \(expected)); after ⇥ \(afterTab.map { Routing.short($0.destination.key) } ?? "none"), now \(state.route.map { Routing.short($0.destination.key) } ?? "none")")
+            let bad = worst.filter { $0.value > 0.5 }.map(\.key).sorted()
+            guard state.comment == note else { return done(false, "the note is \"\(state.comment)\"") }
+            guard bad.isEmpty else { return done(false, "moved while typing: " + bad.joined(separator: ", ")) }
+            guard changes == expected else { return done(false, "the card changed \(changes) times, not \(expected): weaker answers replaced it") }
+            guard afterTab?.chosen == true, state.route == afterTab else { return done(false, "an answer after ⇥ changed the card") }
+            done(true, "typing moved nothing, weaker answers left the card, and ⇥ was final")
+        }
+    }
+
     // MARK: Pictures
 
     /// A made-up selection: a page with a blue bar and two lines.
@@ -520,4 +663,27 @@ enum SelectRouteCheck {
         .environment(\.colorScheme, .dark), "rows-new-chat.png")
         exit(0)
     }
+}
+
+/// Calls `tick` on each frame of the display a window is on (`--select-route-typing`).
+@MainActor
+final class FrameProbe: NSObject {
+    private let tick: @MainActor () -> Void
+    private var link: CADisplayLink?
+
+    init(_ tick: @escaping @MainActor () -> Void) { self.tick = tick }
+
+    func start(on window: NSWindow) {
+        guard let view = window.contentView else { return }
+        let link = view.displayLink(target: self, selector: #selector(frame(_:)))
+        link.add(to: .main, forMode: .common)
+        self.link = link
+    }
+
+    func stop() {
+        link?.invalidate()
+        link = nil
+    }
+
+    @objc private func frame(_ link: CADisplayLink) { tick() }
 }

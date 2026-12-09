@@ -26,6 +26,29 @@ enum Routing {
     static let sureAt = 0.9
     /// The longest a selection waits for an answer after ⏎.
     static let deadline: Duration = .milliseconds(1500)
+
+    /// How much more a later answer must give its chat than the chat the card shows, to replace it.
+    static let holdMargin = 0.15
+
+    /// The answer the card goes on showing when `new` comes while `shown` shows, and where the
+    /// selection lands at ⏎: a chat the card shows (moved there or suggested) stays until an
+    /// answer beats it clearly. So the card does not change for a weaker answer, and the
+    /// selection goes where the card said. `new` replaces it when:
+    /// - the card shows no other chat;
+    /// - `new` shows the same chat (it then says how sure: moved or suggested);
+    /// - `new` shows another chat and gives it `holdMargin` more than the shown chat;
+    /// - `new` shows no chat, and stays with the last opened chat by `holdMargin` more than the
+    ///   shown chat, or gives the shown chat less than `suggestAt - holdMargin`.
+    nonisolated static func hold(_ shown: RouteAnswer?, _ new: RouteAnswer, lastOpened: String) -> RouteAnswer {
+        guard let shown, let chat = shown.destination(lastOpened: lastOpened) ?? shown.suggestion(lastOpened: lastOpened)
+        else { return new }
+        let next = new.destination(lastOpened: lastOpened) ?? new.suggestion(lastOpened: lastOpened)
+        if next == chat { return new }
+        let p = new.probabilities[chat] ?? 0, top = new.probabilities[new.pick] ?? 0
+        if next != nil { return top >= p + holdMargin ? new : shown }
+        let stays = new.pick == lastOpened && top >= p + holdMargin
+        return stays || p < suggestAt - holdMargin ? new : shown
+    }
     /// The most chats the model chooses from.
     static let maxChats = 30
     /// The picture's longest side, in pixels.
@@ -652,6 +675,7 @@ final class RouteSession {
         sentChats = nil
         trace = nil
         shownGuess = nil
+        held = nil
         let picture = SendableImage(image)
         // The latest messages read so far; the ones still loading may come before the call.
         let chats = store?.routeMessages.fill(self.chats) ?? self.chats
@@ -671,7 +695,7 @@ final class RouteSession {
                 guard let self, self.generation == mine, let guess else { return }
                 self.shownGuess = guess
                 if !self.manual {
-                    self.onAnswer?(guess)
+                    self.show(guess)
                     Routing.log.notice("local guess shown at once, sure=\(guess.isSure, privacy: .public)")
                 }
             }
@@ -723,7 +747,7 @@ final class RouteSession {
                 self.trace?.local = local != nil
                 if case .success(let a) = outcome, found.hard == nil { self.trace?.answer = a }
                 Self.note(outcome, stage: "early", jpeg: jpeg, lastOpened: last)
-                if case .success(let a) = outcome, !self.manual { self.onAnswer?(a) }
+                if case .success(let a) = outcome, !self.manual { self.show(a) }
             }
             return outcome
         }
@@ -747,7 +771,7 @@ final class RouteSession {
                 await MainActor.run { [weak self] in
                     Self.note(outcome, stage: "comment", lastOpened: last)
                     if case .success(let a) = outcome { self?.trace?.answer = a; self?.trace?.selection.comment = comment }
-                    if case .success(let a) = outcome, self?.manual == false { self?.onAnswer?(a) }
+                    if case .success(let a) = outcome, self?.manual == false { self?.show(a) }
                 }
                 return outcome
             }
@@ -759,6 +783,8 @@ final class RouteSession {
             if answer == nil, case .success(let a)? = await valueOf(early, within: left()) { answer = a }
             // No answer in time: the guess the card shows, so the selection lands where it says.
             if answer == nil { answer = self.shownGuess }
+            // Each answer went through `show`: the selection lands where the card says.
+            answer = self.held ?? answer
             second?.cancel()
             early.cancel()
             let to = answer?.destination(lastOpened: last)
@@ -809,6 +835,24 @@ final class RouteSession {
 
     /// The guess the card showed at once, before the searches and the call.
     private var shownGuess: RouteAnswer?
+    /// The answer the card shows now (`Routing.hold`), and where the selection lands at ⏎.
+    private var held: RouteAnswer?
+
+    /// An answer came: it goes to the card unless the one there holds against it.
+    private func show(_ a: RouteAnswer) {
+        let next = Routing.hold(held, a, lastOpened: lastOpened)
+        guard next.pick == a.pick, next.probabilities == a.probabilities else {
+            Routing.log.notice("""
+                card held pick=\(Routing.short(next.pick), privacy: .public) \
+                p=\(String(format: "%.2f", a.probabilities[next.pick] ?? 0), privacy: .public) \
+                over pick=\(Routing.short(a.pick), privacy: .public) \
+                p=\(String(format: "%.2f", a.probabilities[a.pick] ?? 0), privacy: .public)
+                """)
+            return
+        }
+        held = a
+        onAnswer?(a)
+    }
 
     /// A local guess as an answer: a sure one moves the selection, another is a suggestion.
     nonisolated static func answer(_ g: (key: String, sure: Bool)) -> RouteAnswer {

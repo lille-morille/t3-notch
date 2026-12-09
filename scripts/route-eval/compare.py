@@ -20,6 +20,8 @@ import re
 import statistics
 from collections import Counter
 
+from score import hold
+
 KINDS = ["right", "wrong", "left alone", "moved off", "failed"]
 
 
@@ -31,11 +33,12 @@ def answer(stage):
 
 
 def final(rec, has_comment, sure=0.9):
-    """The app's flow: the early answer when it was sure or there is no comment, else the comment call's."""
+    """The app's flow: the early answer when it was sure or there is no comment, else the comment
+    call's held against the early one (`score.hold`)."""
     by = {s["stage"]: s for s in rec["stages"]}
     early = answer(by.get("early"))
     if has_comment and (early is None or early[1] < sure) and answer(by.get("comment")):
-        return answer(by["comment"])
+        return hold(early, answer(by["comment"]), rec["lastOpened"])
     return early
 
 

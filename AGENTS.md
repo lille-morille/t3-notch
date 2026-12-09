@@ -209,7 +209,12 @@ speed (`Motion.pace`) from an ear with the dot, with the count and with a title,
   [--select-route-delay s]` runs select mode on fake chats with a forced answer after the click.
   `--select-route-tab` added to `--select --select-dry --select-route suggested` opens the card with no
   click, writes a note, takes the suggestion with ⇥ and ⏎ through the event queue, and exits 0 on a pass.
-  It works on a locked screen. `--select-new-chat [--select-shot <folder>]` added to the same flags feeds
+  It works on a locked screen. `--select-route-typing` added to the same flags types a 60-character note
+  one key at a time while six routing answers come through `Routing.hold`, then takes the other chat with
+  ⇥ and sends a sure answer. On each display frame it reads the card's parts as laid out
+  (`measuredForCheck`): nothing but the typed text may move (the row has fixed slots for the name, the
+  chip and the hint while routing runs), weaker answers must leave the card as it is, and ⇥ is final.
+  Run it after a change to the card or to how answers reach it. `--select-new-chat [--select-shot <folder>]` added to the same flags feeds
   ⌘N to the card's key tap from the note field and from the chat list, runs the projects' keys, picks a
   project with ⏎, and checks that the card stays open with the note, the selection and a "New chat in"
   route; with `--select-shot` it saves the picker and the card as PNG files. A chat chosen in select mode is reported to T3 only when the mode ends
@@ -557,8 +562,10 @@ The `route` log also says, per select, what routing decided and what came of it,
 only (no title, note or screen content): `session` (candidates, how many have a message, settled,
 opened and active in the last hour) or `no routing for this select: <why>`; `messages N of M`; for each
 call `pick=lastOpened|<id> p lastOpenedP lastOpenedRank options card=move|suggest|stay|below-suggest`;
-`card moved|suggested|nothing`; `chosen by hand: cycle|list|tab`; `select ended with no send`; the
-`verdict` with its destination; and `landed accepted|chosen|corrected`.
+`card moved|suggested|nothing`; `card held pick= over pick=` when a later answer did not beat the
+shown one by `Routing.holdMargin` (`Routing.hold`: the card keeps it, and the selection lands there);
+`chosen by hand: cycle|list|tab`; `select ended with no send`; the `verdict` with its destination; and
+`landed accepted|chosen|corrected`.
 
 To score routing on your own past selections, run `python3 -I scripts/route-eval/generate.py`, then
 `scripts/route-eval/run.sh`; it prints the difference to the previous run. The cases are private and live
