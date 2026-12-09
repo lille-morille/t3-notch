@@ -322,6 +322,7 @@ MainActor.assumeIsolated { PickCheck.runIfAsked() }
 // source finds on a case, and quit (see Picking/SelectCase.swift, SelectViz.swift).
 MainActor.assumeIsolated { SelectCaseCapture.runIfAsked() }
 MainActor.assumeIsolated { SelectViz.runIfAsked() }
+MainActor.assumeIsolated { SelectEval.runIfAsked() }
 
 // `--new-chat-payload` and `--picker-check` print what a new chat would get and quit (see NewChatCheck.swift).
 MainActor.assumeIsolated { NewChatCheck.runIfAsked() }

@@ -129,7 +129,8 @@ speed (`Motion.pace`) from an ear with the dot, with the count and with a title,
   both. What is under the pointer comes from `ScreenPicker` (see "The picker").
 - `Sources/T3Notch/Picking/`: the picker (`ScreenPicker.swift`), its sources (`AXSource.swift`,
   `PageSource.swift`, `ImageSource.swift`), the chain they share (`ElementChain.swift`), screen space and pictures
-  (`ScreenFrames.swift`), and `--pick-check` (`PickCheck.swift`).
+  (`ScreenFrames.swift`), `--pick-check` (`PickCheck.swift`) and select mode's eval (`SelectCase.swift`,
+  `SelectViz.swift`, `SelectEval.swift`).
 - `Sources/T3Notch/SelectTrigger.swift`: reports while the select keys are held in any app. They are ⌃⌥ by
   default; the settings window records others (two or more of ⌃⌥⇧⌘, `Settings.selectHoldKeys`).
 - `Sources/T3Notch/SelectMode.swift`: select mode's event tap and comment field. The
@@ -405,6 +406,15 @@ click-through overlay over the screens (faintly red, so a picture with red in it
 `--pick-dot x,y` adds a small T3 Notch window there, `--pick-shot <file>` saves the frozen picture, and
 `--pick-settle` holds the pointer still for 0.8 s at each point. `--pick-context` prints the record a comment
 on the last pick would send and the eval case routing would keep.
+
+Select mode's eval (`Picking/SelectCase.swift`, `SelectViz.swift`, `SelectEval.swift`) replays the picker on
+frozen screens. Cases hold real screen content, so they live in `~/.local/share/t3-notch/select-eval/`
+(mode 700/600), never in the repo. `--select-case <dir> [name=x,y[:kind] ...]` saves the main screen, the
+Accessibility chain at each point and every element on screen. `--select-expect <dir> name=spec ...` sets the
+box each point should pick (`ax:N`, `line`, `word`, `line+N` or `x,y,w,h`, alternatives joined by `|`, an
+optional `@iou`). `--select-eval [dir ...]` prints one table: the source that won, the box, its overlap with
+the expected box and the result (pass, cut, small, big or miss). A box whose edge runs through a word's ink
+always fails. `--select-viz <dir>` draws what each source finds.
 
 ## Moving a draft
 
