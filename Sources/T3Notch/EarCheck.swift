@@ -127,19 +127,15 @@ enum EarCheck {
             EarVariant.current = variant
             dot.variantChangedForCheck()
             let out = dir.appendingPathComponent(variant.rawValue)
-            // `--ear-header`: only the stills of each top row (`HeaderInfo`) and a sheet of them.
+            // `--ear-header`: only the top row's pass.
             if CommandLine.arguments.contains("--ear-header") {
                 failures += await header(film: film, dir: out.appendingPathComponent("header"))
-                continue
-            }
-            // `--ear-titles`: only the stills of the island's header with a short and a long title.
-            if CommandLine.arguments.contains("--ear-titles") {
-                failures += await titles(variant, film: film, dir: out.appendingPathComponent("titles"))
                 continue
             }
             failures += await cycle(variant, film: film, dir: out, filming: false)
             failures += await inputs(variant)
             failures += await words(variant, film: film, dir: out.appendingPathComponent("words"))
+            failures += await header(film: film, dir: out.appendingPathComponent("header"))
 
             if !CommandLine.arguments.contains("--ear-no-film") {
                 failures += await cycle(variant, film: film, dir: out, filming: true)
@@ -590,37 +586,10 @@ let strip = !filming ? nil : motion.name == "notice on" ? "strip-notice-appears.
         return failures
     }
 
-    /// Stills of the island's header, peeked and open, for a chat with a short title and one
-    /// with a long one, in `titles/`. Fails when the header's title is cut.
-    private static func titles(_ variant: EarVariant, film: Film, dir: URL) async -> [String] {
-        guard let store, let panel, let dot else { return ["no store"] }
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        panel.hide(cause: "check")
-        panel.ui.dotHiddenByUser = false
-        dot.endNoticeForCheck()
-        setWaiting(store, false)
-        for (name, title) in [("short", "Fix the login"), ("long", "Grok Bot for Personal Assistant Setup")] {
-            store.demoApply(["kind": "thread.updated", "location": "active", "thread": row(1, status: "idle", request: nil, title: title)])
-            store.focusedThreadId = Store.key("demo", "t1")
-            try? await Task.sleep(for: .seconds(0.8))
-            panel.peek(autoHide: false, compact: true, cause: "check")
-            try? await Task.sleep(for: .seconds(1))
-            film.still(dir.appendingPathComponent("\(name)-peek.png"))
-            panel.expand(cause: "check")
-            try? await Task.sleep(for: .seconds(1))
-            film.still(dir.appendingPathComponent("\(name)-open.png"))
-            panel.hide(cause: "check")
-            try? await Task.sleep(for: .seconds(0.8))
-        }
-        print("  titles: stills in \(dir.path)")
-        store.focusedThreadId = Store.key("demo", "t0")
-        return []
-    }
-
-    /// Stills of each top row (`HeaderInfo`), peeked and open, with a short and a long title,
-    /// on a list of chats as Henrik's might be: 2 others work, 1 asks a question, 3 are done and
-    /// not seen. The focused chat ended 4 minutes ago on Claude Opus 5.5. Then `sheet.png`, the
-    /// variants side by side.
+    /// The top row on a list of chats as Henrik's might be: 2 others work, 1 asks a question, 3
+    /// are done and not seen. Stills with a short and a long title, peeked and open, in
+    /// `header/`. Fails when the counts show the waiting chat that the elsewhere row names, or
+    /// leave out one it does not name.
     private static func header(film: Film, dir: URL) async -> [String] {
         guard let store, let panel, let dot else { return ["no store"] }
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -631,7 +600,6 @@ let strip = !filming ? nil : motion.name == "notice on" ? "strip-notice-appears.
         func at(_ minutes: Double) -> JSON { .string(stamps.string(from: now.addingTimeInterval(-minutes * 60))) }
         func put(_ i: Int, status: String, request: String? = nil, title: String? = nil, ended: Double? = nil, seen: Double? = nil) {
             guard case .object(var o) = row(i, status: status, request: request, title: title) else { return }
-            o["modelSelection"] = ["instanceId": "claudeAgent", "model": "claude-opus-5-5"]
             if let ended { o["latestRunCompletedAt"] = at(ended) }
             if let seen { o["lastVisitedAt"] = at(seen) }
             store.demoApply(["kind": "thread.updated", "location": "active", "thread": .object(o)])
@@ -642,78 +610,46 @@ let strip = !filming ? nil : motion.name == "notice on" ? "strip-notice-appears.
         put(4, status: "idle", request: "user_input")
         for i in [5, 6, 7] { put(i, status: "idle", ended: Double(i * 3), seen: 120) }
         for i in 8..<12 { put(i, status: "idle", ended: 200, seen: 100) }
-        let models = ["claudeAgent/claude-opus-5-5": "Claude Opus 5.5"]
-        var cells: [[URL]] = []
-        for info in HeaderInfo.allCases {
-            panel.ui.headerInfo = info
-            var row: [URL] = []
-            for (name, title) in [("long", "Grok Bot for Personal Assistant Setup"), ("short", "Fix the login")] {
-                put(1, status: "idle", title: title, ended: 4, seen: 1)
-                store.focusedThreadId = Store.key("demo", "t1")
-                panel.ui.composer.vocabulary.models = models
-                try? await Task.sleep(for: .seconds(0.8))
-                panel.peek(autoHide: false, compact: true, cause: "check")
-                try? await Task.sleep(for: .seconds(1))
-                let peek = dir.appendingPathComponent("\(info.rawValue)-\(name)-peek.png")
-                film.still(peek)
-                panel.expand(cause: "check")
-                try? await Task.sleep(for: .seconds(0.6))
-                // Opening asks the server for its models; the fake store has none.
-                panel.ui.composer.vocabulary.models = models
-                try? await Task.sleep(for: .seconds(0.6))
-                let open = dir.appendingPathComponent("\(info.rawValue)-\(name)-open.png")
-                film.still(open)
-                panel.hide(cause: "check")
-                try? await Task.sleep(for: .seconds(0.8))
-                row += [peek, open]
-            }
-            cells.append(row)
+        var failures: [String] = []
+        func expect(_ what: String, _ want: Store.ChatCounts) {
+            let got = HeaderCounts.shownForCheck
+            if got != want { failures.append("header counts, \(what): \(got.map { "\($0)" } ?? "none") instead of \(want)") }
         }
-        panel.ui.headerInfo = HeaderInfo.current
+        // "Question: Chat number 4" names the waiting chat: the counts leave it out.
+        let named = Store.ChatCounts(working: 2, done: 3)
+        for (name, title) in [("long", "Grok Bot for Personal Assistant Setup"), ("short", "Fix the login")] {
+            put(1, status: "idle", title: title, ended: 4, seen: 1)
+            store.focusedThreadId = Store.key("demo", "t1")
+            try? await Task.sleep(for: .seconds(0.8))
+            panel.peek(autoHide: false, compact: true, cause: "check")
+            try? await Task.sleep(for: .seconds(1))
+            film.still(dir.appendingPathComponent("\(name)-peek.png"))
+            expect("\(name) title, peek", named)
+            panel.expand(cause: "check")
+            try? await Task.sleep(for: .seconds(1))
+            film.still(dir.appendingPathComponent("\(name)-open.png"))
+            expect("\(name) title, open", named)
+            panel.hide(cause: "check")
+            try? await Task.sleep(for: .seconds(0.8))
+        }
+        // The list of chats covers the row: the question counts again.
+        panel.expand(cause: "check")
+        try? await Task.sleep(for: .seconds(1))
+        panel.setPicker(true)
+        try? await Task.sleep(for: .seconds(0.8))
+        expect("open, the list of chats over the row", Store.ChatCounts(working: 2, question: 1, done: 3))
+        panel.setPicker(false)
+        // Two waiting chats: the row says how many and names none, so the counts keep both.
+        put(8, status: "idle", request: "approval")
+        try? await Task.sleep(for: .seconds(0.8))
+        film.still(dir.appendingPathComponent("two-waiting-open.png"))
+        expect("open, two waiting chats", Store.ChatCounts(working: 2, question: 1, approve: 1, done: 3))
+        panel.hide(cause: "check")
+        try? await Task.sleep(for: .seconds(0.8))
         for i in 0..<12 { store.demoApply(["kind": "thread.updated", "location": "active", "thread": thread(i, waits: false)]) }
         store.focusedThreadId = Store.key("demo", "t0")
-        sheet(cells, columns: ["long title, peek", "long title, open", "short title, peek", "short title, open"],
-              rows: HeaderInfo.allCases.map { "headerInfo \($0.rawValue)" }, to: dir.appendingPathComponent("sheet.png"))
         print("  header: stills in \(dir.path)")
-        return []
-    }
-
-    /// The stills in a grid, each cell the top 150 pt of its still (the top row and the title
-    /// line), labelled, on the menu bar's grey.
-    private static func sheet(_ cells: [[URL]], columns: [String], rows: [String], to url: URL) {
-        let images = cells.map { $0.map { NSImage(contentsOf: $0) } }
-        let cellW = images.flatMap { $0 }.compactMap { $0?.size.width }.max() ?? 700, cellH: CGFloat = 150
-        let labelW: CGFloat = 110, headH: CGFloat = 28, gap: CGFloat = 16
-        let size = NSSize(width: labelW + CGFloat(columns.count) * (cellW + gap) + gap,
-                          height: headH + CGFloat(rows.count) * (cellH + gap) + gap)
-        let scale: CGFloat = 2
-        guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(size.width * scale), pixelsHigh: Int(size.height * scale),
-                                         bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
-                                         colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) else { return }
-        rep.size = size
-        NSGraphicsContext.saveGraphicsState()
-        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
-        NSColor(white: 0.93, alpha: 1).setFill()
-        NSRect(origin: .zero, size: size).fill()
-        let label: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 13, weight: .medium), .foregroundColor: NSColor(white: 0.25, alpha: 1)]
-        for (c, name) in columns.enumerated() {
-            (name as NSString).draw(at: NSPoint(x: labelW + gap + CGFloat(c) * (cellW + gap), y: size.height - headH + 6), withAttributes: label)
-        }
-        for (r, name) in rows.enumerated() {
-            let top = size.height - headH - CGFloat(r) * (cellH + gap)
-            (name as NSString).draw(at: NSPoint(x: gap, y: top - 24), withAttributes: label)
-            for (c, image) in images[r].enumerated() {
-                guard let image else { continue }
-                let x = labelW + gap + CGFloat(c) * (cellW + gap) + (cellW - image.size.width) / 2
-                let h = min(cellH, image.size.height)
-                // The top of the still: in AppKit's image space, y counts up from the bottom.
-                image.draw(in: NSRect(x: x, y: top - h, width: image.size.width, height: h),
-                           from: NSRect(x: 0, y: image.size.height - h, width: image.size.width, height: h), operation: .sourceOver, fraction: 1)
-            }
-        }
-        NSGraphicsContext.restoreGraphicsState()
-        try? rep.representation(using: .png, properties: [:])?.write(to: url)
-        print("  wrote \(url.path)")
+        return failures
     }
 
     /// What the ear said 60 ms into the notch hover, and in the peek it opened.

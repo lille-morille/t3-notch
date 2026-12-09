@@ -53,12 +53,12 @@ animate `NotchShape.progress` only. The body starts as the whole closed bar (the
   switch, read at launch: the defaults key `earLayout` (`a` dot and text right, the default; `b` dot left,
   text right; `c` dot right, title under the notch; `d` even ears, title under the notch), or the launch
   argument `-earLayout c`. It has no setting in the app.
-- `Sources/T3Notch/HeaderInfo.swift`: what the island's top row shows beside the notch, a hidden dev switch
-  the same way: the defaults key `headerInfo` or the launch argument `-headerInfo b` (`a` as before; `b` the
-  other chats by state, `Store.otherCounts()`; `c` this chat's model and turn time; `d` the project left and
-  the counts right). `HeaderCounts` reads every chat, so keep it a child view: the island must not draw
-  again on each chat change. `--ear-check <dir> --ear-variant d --ear-header` writes a still of each
-  variant (short and long title, peek and open) on a fake list of chats, and `sheet.png` with them side by side.
+- `Sources/T3Notch/HeaderCounts.swift`: the island's top row. The chat's title has its own line under the
+  notch; the left wing has the project (`HeaderProject`) and, open, the other chats by state
+  (`HeaderCounts`, `Store.otherCounts`), which are in the right wing in the peek. The counts leave out the
+  waiting chat that the elsewhere row names ("Question: <chat>"): each fact shows once. `HeaderCounts` reads
+  every chat, so keep it a child view: the island must not draw again on each chat change.
+  `--ear-check <dir> --ear-variant d --ear-header` runs only the top row's pass of the ear check.
 - `Sources/T3Notch/EarCheck.swift`: `--ear-check <dir> [--ear-variant a|b|c|d|all] [--ear-no-film]` puts the
   ear and the island through every motion that involves the ear (dot, count, notice, open, close, peek) on a
   fake store, measures the black shape's reach on each frame of the display (120 a second; from pixels for
