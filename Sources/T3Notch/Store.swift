@@ -547,6 +547,7 @@ final class Store {
     /// Watches `server-runtime.json` and connects while T3 runs.
     func start() {
         guard !Store.demo else { return }
+        ProjectIcons.shared.store = self
         checkPresence()
         // A socket to another machine is dead after sleep, and says so only 40 s later.
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
@@ -872,7 +873,7 @@ final class Store {
     }
 
     /// The base address and token for an environment's HTTP routes, such as attachments.
-    private func http(for environmentId: String?) -> (URL, String?)? {
+    func http(for environmentId: String?) -> (URL, String?)? {
         guard let environmentId else { return nil }
         if environmentId == self.environmentId { return runtime.map { ($0.httpBase, Auth.storedToken()) } }
         guard let env = linked[environmentId], let base = env.httpBase else { return nil }

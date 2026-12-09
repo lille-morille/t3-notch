@@ -1,6 +1,7 @@
 import AppKit
+import SwiftUI
 
-/// `T3Notch --composer-live at [query] [--chat <thread id>] [--machine <name>]`: the `@` list. (`--composer-live projects`: what ⌘N lists, see `newChatProjects`.)
+/// `T3Notch --composer-live at [query] [--chat <thread id>] [--machine <name>]`: the `@` list. (`--composer-live projects [--shot <folder>]`: what ⌘N lists, see `newChatProjects`.)
 /// against the real servers, with the saved tokens, and quits. It runs the app's own store and
 /// search code read-only (`Store.readOnly`): no token is minted, no pairing asked for, nothing
 /// is written in T3 or on disk, and the running app is left alone.
@@ -26,7 +27,7 @@ enum ComposerLive {
         Store.readOnly = true
         ComposerCandidates.echo = true
         Task { @MainActor in
-            if projects { await newChatProjects() } else { await run(query: query, chat: value("--chat"), machine: value("--machine")) }
+            if projects { await newChatProjects(shot: value("--shot")) } else { await run(query: query, chat: value("--chat"), machine: value("--machine")) }
             exit(0)
         }
         Task { @MainActor in
@@ -54,7 +55,9 @@ enum ComposerLive {
 
     /// `--composer-live projects`: what ⌘N would list on the real servers, by machine, from the
     /// first moment after the start until the links have loaded. Counts only, no names.
-    private static func newChatProjects() async {
+    /// With `--shot <folder>`, it also draws the ⌘N rows and the ⌘K rows with their project
+    /// icons to that folder, and prints which icon each project shows (with its name).
+    private static func newChatProjects(shot: String?) async {
         say("read-only; bundle \(Bundle.main.bundleIdentifier ?? "none (bare binary: no island settings)")")
         guard T3Runtime.current() != nil else { say("T3 is not running here"); return }
         let store = Store()
@@ -102,6 +105,39 @@ enum ComposerLive {
         }
         routing.start(store: store, picker: picker, draft: "", clips: [], frontApp: NSWorkspace.shared.frontmostApplication)
         try? await Task.sleep(for: .seconds(1.5))
+        if let shot { await drawRows(store, to: URL(fileURLWithPath: shot)) }
+    }
+
+    /// The ⌘N and ⌘K rows as the island draws them, once every icon has loaded (a still does
+    /// not run the rows' own loading).
+    private static func drawRows(_ store: Store, to dir: URL) async {
+        let picker = Array(store.newChatPickerRows(query: "", ranking: NewChatRanking()))
+        let chats = Array(store.pickerRows(query: "").filter { $0["newChat"].bool != true }.prefix(12))
+        func project(_ row: JSON) -> JSON? { store.projects[Store.projectKey(for: row)] }
+        var seen = Set<String>()
+        let projects = (picker + chats).compactMap(project).filter { seen.insert($0["key"].string ?? "").inserted }
+        let started = Date()
+        for p in projects { await ProjectIcons.shared.load(ProjectIcon.look(p)) }
+        say(String(format: "icons loaded in %.1f s", Date().timeIntervalSince(started)))
+        for p in projects {
+            say("  \(p["title"].string ?? "-")\(p["environmentLabel"].string.map { " (\($0))" } ?? ""): \(ProjectIcons.shared.shown(p))")
+        }
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        func write(_ rows: [JSON], _ name: String) {
+            let view = VStack(alignment: .leading, spacing: 2) {
+                ForEach(Array(rows.enumerated()), id: \.offset) { _, r in ThreadRow(thread: r, project: project(r), now: Date()) }
+            }
+            .padding(10).frame(width: 400).background(.black, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .environment(\.colorScheme, .dark)
+            let renderer = ImageRenderer(content: view)
+            renderer.scale = 2
+            guard let image = renderer.nsImage, let tiff = image.tiffRepresentation,
+                  let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) else { return }
+            try? png.write(to: dir.appendingPathComponent(name))
+            say("wrote \(name)")
+        }
+        write(picker, "live-new-chat-picker.png")
+        write(chats, "live-chat-list.png")
     }
 
     private static func run(query: String, chat wantedChat: String?, machine: String?) async {

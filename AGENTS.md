@@ -267,6 +267,16 @@ T3's sidebar order (`packages/client-runtime/src/state/threadSort.ts`): pinned b
 active by `activeOrderKey`, then settled or snoozed ones by latest activity. Rows mirror
 `apps/web/src/components/sidebar/SidebarThreadRow.tsx` (`ThreadRow.swift`).
 
+Every project icon is `ProjectIcon` (`ProjectIcon.swift`), a port of T3's
+`apps/web/src/components/ProjectFavicon.tsx`, so the island draws the same icon as T3 for each project:
+the icon set in T3 (monogram, emoji or Lucide, in Tailwind 4's 400 shade on the dark island), else the
+favicon T3 serves through `assets.createUrl` (`project-favicon`), else T3's monogram of the name in the
+colour the name gives (`projectMonogram.ts`, `projectIdentity.ts`). The Lucide icons are the ones T3 ships:
+`LucideIcons.swift` is made by `scripts/lucide-icons.mjs` from the lucide-react version in T3's
+`pnpm-lock.yaml`; make it again when T3 moves to a newer one. `ProjectIcons` draws the icons off the main
+thread when a row first shows them, keeps them for the app's life, keeps favicons on disk with T3's
+revision, and asks T3 again after 30 minutes. Nothing runs while no row shows a project.
+
 ## Fixing a protocol break
 
 1. Diff `packages/contracts` between `BuildInfo.builtAgainstT3Commit` and the running T3 version.
@@ -381,7 +391,9 @@ menu (⌘N for a new window). Typing and other keys pass untouched; the tap is o
 (`--idle-check` fails otherwise). A pinned island you left for another app takes no keys. The `island` log
 says who has the keyboard at each open, 0.3 s later and at each change of the panel's key state, and a close
 names the app that took over. `T3Notch --composer-live projects` prints, read-only,
-what ⌘N lists on the real servers per machine from the first moment after the start, and the ranking. Nothing is made in T3 before the send:
+what ⌘N lists on the real servers per machine from the first moment after the start, and the ranking.
+With `--shot <folder>` it also draws the ⌘N rows and the ⌘K rows with the real project icons there, and
+prints each project's name with the icon it shows (favicon, Lucide, monogram). Nothing is made in T3 before the send:
 `Store.send` to a new-chat key calls `launchChat`, which stores the pictures with a new thread id (as T3's
 composer does), builds the message with `messageParts` (the same as a send to a chat) and calls
 `orchestration.launchThread` on the project's own server (so a linked environment works too, with its
