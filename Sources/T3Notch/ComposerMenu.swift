@@ -29,6 +29,8 @@ struct ComposerItem: Identifiable, Equatable {
     var tint: Color?
     /// A check mark at the end of the row: the chat's current model.
     var current = false
+    /// A project row's project, for its icon (`ProjectIcon`).
+    var project: JSON?
 
     var symbol: String {
         switch kind {
@@ -412,7 +414,7 @@ final class ComposerCandidates {
             let title = p["title"].string ?? (root as NSString).lastPathComponent
             guard q.isEmpty || title.lowercased().contains(q) || (root as NSString).lastPathComponent.lowercased().contains(q) else { return nil }
             return (ComposerItem(id: "project:\(root)", kind: .project, label: title, detail: "Project",
-                                 insert: ComposerSyntax.fileLink(root) + " "), p["updatedAt"].epochMs ?? 0)
+                                 insert: ComposerSyntax.fileLink(root) + " ", project: p), p["updatedAt"].epochMs ?? 0)
         }
         let sorted = q.isEmpty ? rows.sorted { $0.1 > $1.1 } : rows.sorted { $0.0.label.lowercased() < $1.0.label.lowercased() }
         return sorted.prefix(5).map(\.0)
@@ -1095,9 +1097,13 @@ private struct ComposerRows: View {
         VStack(alignment: .leading, spacing: 0) {
             ForEach(Array(menu.items.enumerated()), id: \.element.id) { i, item in
                 HStack(spacing: 8) {
-                    Image(systemName: item.symbol)
-                        .font(.system(size: 11)).foregroundStyle(item.tint ?? Self.secondary)
-                        .frame(width: 16)
+                    if let project = item.project {
+                        ProjectIcon(project: project)
+                    } else {
+                        Image(systemName: item.symbol)
+                            .font(.system(size: 11)).foregroundStyle(item.tint ?? Self.secondary)
+                            .frame(width: 16)
+                    }
                     Text(item.label).font(.system(size: 13, weight: .medium)).lineLimit(1)
                         .foregroundStyle(item.kind == .notice ? Self.secondary : Self.primary)
                         .layoutPriority(1)

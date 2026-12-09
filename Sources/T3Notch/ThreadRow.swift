@@ -97,25 +97,8 @@ struct ThreadRow: View {
 
     // MARK: Pieces
 
-    /// The project's own icon setting when it has one (T3 uses Lucide icons, mapped here to
-    /// SF Symbols), else a monogram badge standing in for its favicon.
-    @ViewBuilder private var projectIcon: some View {
-        let icon = project?["projectIcon"]
-        if let name = icon?["name"].string, icon?["kind"].string == "lucide" {
-            Image(systemName: Self.symbol(forLucide: name)).font(.system(size: 12))
-                .foregroundStyle(Self.color(icon?["color"].string))
-                .frame(width: 16, height: 16)
-        } else if let title = project?["title"].string {
-            Text(Self.monogram(title))
-                .font(.system(size: 8, weight: .bold))
-                .foregroundStyle(.orange)
-                .frame(width: 16, height: 16)
-                .background(RoundedRectangle(cornerRadius: 4, style: .continuous).fill(.orange.opacity(0.18)))
-        } else {
-            Image(systemName: "square.dashed").font(.system(size: 12)).foregroundStyle(.secondary)
-                .frame(width: 16, height: 16)
-        }
-    }
+    /// T3's icon for the project (`ProjectIcon`).
+    private var projectIcon: some View { ProjectIcon(project: project) }
 
     @ViewBuilder private var trailingStatus: some View {
         if isNewChat {
@@ -180,38 +163,6 @@ struct ThreadRow: View {
     // MARK: Helpers
 
     private static let machineName = Host.current().localizedName ?? "This Mac"
-
-    /// Lucide icon names T3 projects use, as the nearest SF Symbol.
-    static func symbol(forLucide name: String) -> String {
-        switch name {
-        case "message-square-dashed": return "square.dashed"
-        case "folder": return "folder"
-        case "code", "code-xml": return "chevron.left.forwardslash.chevron.right"
-        case "terminal": return "terminal"
-        case "globe": return "globe"
-        case "book", "book-open": return "book"
-        case "star": return "star"
-        case "heart": return "heart"
-        default: return "folder"
-        }
-    }
-
-    static func color(_ name: String?) -> Color {
-        switch name {
-        case "red": return .red
-        case "orange": return .orange
-        case "yellow": return .yellow
-        case "green": return .green
-        case "blue": return .blue
-        case "purple", "violet": return .purple
-        case "pink": return .pink
-        default: return .secondary
-        }
-    }
-
-    static func monogram(_ name: String) -> String {
-        String(name.filter { $0.isLetter || $0.isNumber }.prefix(2)).uppercased()
-    }
 
     /// T3's `formatElapsedDurationLabel`: just now, 12s, 5m, 3h, 2d.
     static func elapsed(since ms: Double, now: Date) -> String {
