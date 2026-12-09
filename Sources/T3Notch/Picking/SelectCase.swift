@@ -3,8 +3,9 @@ import ApplicationServices
 
 // Select mode's eval cases: a frozen screen, what Accessibility said at some points, and what
 // the pick there should be. The picker's logic runs on a case with no live screen, so a case
-// gives the same answer on any Mac. Cases hold real screen content: they live in
-// `~/.local/share/t3-notch/select-eval/`, never in the repo.
+// gives the same answer on any Mac. Cases with real screen content live in
+// `~/.local/share/t3-notch/select-eval/`, never in the repo. Synthetic cases (made-up text,
+// drawn by `SelectSynth`) live in the repo, in `scripts/select-eval/`.
 
 /// One frozen screen and its points.
 struct SelectCase: Codable {
@@ -49,6 +50,10 @@ struct SelectCase: Codable {
         var expect: Box?
         /// Other boxes that count as right (a word where the line is expected, say).
         var alts: [Box]?
+        /// A unit that wraps: the boxes it should be, one per line (then `expect` is their union).
+        var parts: [Box]?
+        /// The text the pick should carry, spaces ignored (a link's full URL).
+        var text: String?
         var minIoU: Double?
         var p: CGPoint { CGPoint(x: x, y: y) }
     }
@@ -85,7 +90,16 @@ struct SelectCase: Codable {
 
 /// What the picker offers at a point of a case, and the level it starts on.
 struct ReplayedPick {
-    struct Level { let frame: CGRect; let source: PickSource; let label: String? }
+    struct Level {
+        let frame: CGRect
+        let source: PickSource
+        let label: String?
+        /// One box per line when it wraps.
+        var parts: [CGRect]? = nil
+        var text: String? = nil
+        /// The boxes it covers: its parts, or its frame.
+        var boxes: [CGRect] { parts ?? [frame] }
+    }
     var levels: [Level]
     var winner: Int
     var won: Level? { levels.indices.contains(winner) ? levels[winner] : nil }
@@ -116,7 +130,8 @@ enum SelectReplay {
         let levels = r.frames.indices.map { i in
             ReplayedPick.Level(frame: r.frames[i],
                                source: r.isPicture(at: i) ? (r.text(at: i) != nil ? .ocr : .vision) : r.role(at: i) != nil ? .ax : .window,
-                               label: r.labels.indices.contains(i) ? r.labels[i] : nil)
+                               label: r.labels.indices.contains(i) ? r.labels[i] : nil,
+                               parts: r.parts(at: i), text: r.text(at: i))
         }
         return ReplayedPick(levels: levels, winner: min(max(r.preferred ?? 0, 0), max(levels.count - 1, 0)))
     }

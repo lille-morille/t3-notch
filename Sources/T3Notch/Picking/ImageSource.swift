@@ -79,7 +79,7 @@ final class ImageSource: ChainSource, @unchecked Sendable {
         guard chain.pid != 0, !chain.frames.isEmpty, !chain.dom.contains(where: { $0 != nil }),
               let i = screens.firstIndex(where: { $0.rect.contains(p) }), let map = map(at: i) else { return chain }
         switch kind(of: chain) {
-        case .element: return pillAround(chain, map: map)
+        case .element: return linkAround(chain, at: p, screen: i, map: map) ?? pillAround(chain, map: map)
         case .image: return textInImage(chain, at: p, screen: i)
         case .coarse: return coarse(chain, at: p, screen: i, map: map)
         }
@@ -156,14 +156,28 @@ final class ImageSource: ChainSource, @unchecked Sendable {
     /// The text unit under `p` in a coarse pick: the word, the line, the paragraph and a pill
     /// around the line, smallest first, and the one that wins. Nil when no text is under `p`.
     private func textLevels(at p: CGPoint, lines: [ScreenText.Line], within outer: CGRect, screen i: Int,
-                            map: EdgeMap) -> (levels: [(CGRect, String)], preferred: Int)? {
+                            map: EdgeMap) -> (levels: [(CGRect, String)], preferred: Int, parts: [Int: [CGRect]])? {
         let inside = runs(lines.filter { outer.insetBy(dx: -2, dy: -2).contains($0.frame) }, screen: i)
         guard let k = TextLayout.line(at: p, in: inside) else { return nil }
         let line = inside[k]
         let boxes = line.words
         var levels: [(CGRect, String)] = []
-        if let w = TextLayout.word(at: p, in: line), boxes.indices.contains(w), boxes.count > 1 {
+        var parts: [Int: [CGRect]] = [:]
+        let w = TextLayout.word(at: p, in: line)
+        if let w, boxes.indices.contains(w), boxes.count > 1 {
             levels.append((boxes[w].insetBy(dx: -1, dy: -1), line.wordTexts.indices.contains(w) ? line.wordTexts[w] : line.text))
+        }
+        // A link or another inline unit wins whole, also when it wraps over lines.
+        var unitLevel: Int?
+        if let w, let unit = TextLayout.inlineUnit(at: k, word: w, in: inside, color: { self.inkColor(in: $0, map: map) }) {
+            let bounds = unit.parts.reduce(CGRect.null) { $0.union($1) }
+            if let last = levels.last, unit.parts.count == 1, last.0.isSame(as: bounds) {
+                unitLevel = levels.count - 1
+            } else if unit.parts.count > 1 || !bounds.isSame(as: line.frame.insetBy(dx: -1, dy: -1)) {
+                levels.append((bounds, unit.text))
+                if unit.parts.count > 1 { parts[levels.count - 1] = unit.parts }
+                unitLevel = levels.count - 1
+            }
         }
         func box(of l: ScreenText.Line) -> CGRect { l.frame.insetBy(dx: -1, dy: -1) }
         let lineBox = box(of: line)
@@ -178,7 +192,7 @@ final class ImageSource: ChainSource, @unchecked Sendable {
             levels.append((pill, line.text))
             preferred = levels.count - 1
         }
-        return (levels, preferred)
+        return (levels, unitLevel ?? preferred, parts)
     }
 
     /// The average color of the ink in `r`, at one pixel per point: the pixels most unlike the
@@ -233,6 +247,27 @@ final class ImageSource: ChainSource, @unchecked Sendable {
         return box.offsetBy(dx: m.rect.minX, dy: m.rect.minY)
     }
 
+    /// A link (`AXLink`, at the pointer or just above it) wins whole. When it wraps, its frame
+    /// covers other text, so its parts are the lines of the unit the picture's text finds there,
+    /// and its text is that unit's (the full URL).
+    private func linkAround(_ chain: ElementChain, at p: CGPoint, screen i: Int, map: EdgeMap) -> ElementChain? {
+        guard let li = (0..<min(3, chain.frames.count)).first(where: { chain.role(at: $0) == "AXLink" }) else { return nil }
+        var r = chain
+        r.preferred = li
+        let link = chain.frames[li]
+        let (lines, pending) = text(near: p, screen: i)
+        r.textPending = pending
+        let inside = runs(lines.filter { link.insetBy(dx: -3, dy: -3).intersects($0.frame) }, screen: i)
+        guard let k = TextLayout.line(at: p, in: inside), let w = TextLayout.word(at: p, in: inside[k]),
+              let unit = TextLayout.inlineUnit(at: k, word: w, in: inside, color: { self.inkColor(in: $0, map: map) }),
+              unit.parts.allSatisfy({ link.insetBy(dx: -3, dy: -3).contains($0) }) else { return r }
+        while r.parts.count < r.frames.count { r.parts.append(nil) }
+        while r.texts.count < r.frames.count { r.texts.append(nil) }
+        if unit.parts.count > 1 { r.parts[li] = unit.parts }
+        r.texts[li] = unit.text
+        return r
+    }
+
     /// An element's text drawn on a pill or button: the ancestor that is the pill wins.
     private func pillAround(_ chain: ElementChain, map: EdgeMap) -> ElementChain {
         guard chain.role(at: 0) == "AXStaticText", (chain.preferred ?? 0) == 0, chain.frames.count > 1,
@@ -270,7 +305,7 @@ final class ImageSource: ChainSource, @unchecked Sendable {
         let outer = chain.frames[0]
         let (lines, pending) = text(near: p, screen: i)
         if let text = textLevels(at: p, lines: lines, within: outer, screen: i, map: map) {
-            var r = adding(text.levels, picture: true, to: chain, preferred: text.preferred)
+            var r = adding(text.levels, picture: true, to: chain, preferred: text.preferred, parts: text.parts)
             r.textPending = pending
             return r
         }
@@ -293,7 +328,8 @@ final class ImageSource: ChainSource, @unchecked Sendable {
     }
 
     /// `chain` with `levels` (smallest first) put in front. `picture` marks them as read text.
-    private func adding(_ levels: [(CGRect, String)], picture text: Bool, to chain: ElementChain, preferred: Int) -> ElementChain {
+    private func adding(_ levels: [(CGRect, String)], picture text: Bool, to chain: ElementChain, preferred: Int,
+                        parts: [Int: [CGRect]] = [:]) -> ElementChain {
         var r = chain
         let n = chain.frames.count
         r.frames = levels.map(\.0) + chain.frames
@@ -307,6 +343,7 @@ final class ImageSource: ChainSource, @unchecked Sendable {
         r.roles = levels.map { _ in nil } + (0..<n).map { chain.role(at: $0) }
         r.texts = levels.map { text ? $0.1 : nil } + (0..<n).map { chain.text(at: $0) }
         r.fromPicture = levels.map { _ in true } + (0..<n).map { chain.isPicture(at: $0) }
+        r.parts = levels.indices.map { parts[$0] } + (0..<n).map { chain.parts(at: $0) }
         r.preferred = preferred
         return r
     }

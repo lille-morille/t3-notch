@@ -150,10 +150,20 @@ struct InkMap {
         if let start { groups.append((start, last)) }
         if let widest = groups.max(by: { $0.1 - $0.0 < $1.1 - $1.0 }) {
             bx0 = widest.0; bx1 = widest.1
+            // The 2 pt margin can take in the descenders of the line above or the ascenders of
+            // the line below: keep only the bands of rows (split at rows with no ink) that
+            // reach into `r` itself.
+            let ry0 = Int(((r.minY - screen.minY) * scale).rounded(.down)), ry1 = Int(((r.maxY - screen.minY) * scale).rounded(.up))
             by0 = Int.max; by1 = -1
+            var band: (Int, Int)?
+            func keep(_ b: (Int, Int)) { if b.1 >= ry0, b.0 <= ry1 { by0 = min(by0, b.0); by1 = max(by1, b.1) } }
             for y in y0...y1 {
-                for x in bx0...bx1 where abs(Int(gray[y * w + x]) - bg) > 48 { by0 = min(by0, y); by1 = max(by1, y) }
+                if (bx0...bx1).contains(where: { abs(Int(gray[y * w + $0]) - bg) > 48 }) {
+                    band = (band?.0 ?? y, y)
+                } else if let b = band { keep(b); band = nil }
             }
+            if let b = band { keep(b) }
+            guard by1 >= by0 else { return nil }
         }
         return CGRect(x: screen.minX + CGFloat(bx0) / scale, y: screen.minY + CGFloat(by0) / scale,
                       width: CGFloat(bx1 - bx0 + 1) / scale, height: CGFloat(by1 - by0 + 1) / scale)
@@ -197,10 +207,19 @@ enum TextLayout {
                     let all = union(words)
                     let total = max(1, names.map(\.count).reduce(0, +) + names.count - 1)
                     var x = all.minX
-                    words = names.map { n in
+                    let guess = names.map { n in
                         let w = all.width * CGFloat(n.count) / CGFloat(total)
                         defer { x += w + all.width / CGFloat(total) }
                         return CGRect(x: x, y: all.minY, width: w, height: all.height)
+                    }
+                    // More words read than the ink has (the fast pass splits a long word, such
+                    // as a URL): the ink has no space there, so the names that fall on one ink
+                    // word make that word, with no space between them.
+                    let home = guess.map { g in words.indices.min { abs(words[$0].midX - g.midX) < abs(words[$1].midX - g.midX) }! }
+                    if names.count > words.count, Set(home).count == words.count {
+                        names = words.indices.map { j in names.indices.filter { home[$0] == j }.map { names[$0] }.joined() }
+                    } else {
+                        words = guess
                     }
                 }
                 return ScreenText.Line(frame: union(words), text: names.joined(separator: " "), words: words, wordTexts: names)
@@ -240,13 +259,33 @@ enum TextLayout {
             guard gap >= -h * 0.3, gap <= h * 0.5 else { return "gap" }
             guard abs(a.minX - b.minX) <= max(h, 10) else { return "start" }
             guard a.width >= 0.7 * max(a.width, b.width) else { return "short" }
-            if let ca = color(a), let cb = color(b), zip(ca, cb).map({ abs($0 - $1) }).reduce(0, +) > 90 { return "color" }
+            if !sharesInk(upper, lower) { return "color" }
             // A comment beside code, and a column of numbers, are not one paragraph.
             func comment(_ s: String) -> Bool { ["//", "#", "/*", "*", "--", ";"].contains { s.hasPrefix($0) } }
             guard comment(upper.text) == comment(lower.text) else { return "comment" }
             func number(_ s: String) -> Bool { !s.isEmpty && s.allSatisfy { $0.isNumber || $0 == "." } }
             guard !number(upper.text), !number(lower.text) else { return "number" }
             return "yes"
+        }
+        /// The ink colors of a line's words, each with the share of the words' width it covers.
+        /// A whole line's color mixes its colors (a link beside body text), so lines compare
+        /// by these instead.
+        func palette(_ l: ScreenText.Line) -> [([Int], CGFloat)] {
+            let total = l.words.map(\.width).reduce(0, +)
+            guard total > 0 else { return color(l.frame).map { [($0, 1)] } ?? [] }
+            var out: [([Int], CGFloat)] = []
+            for word in l.words {
+                guard let c = color(word) else { continue }
+                if let i = out.firstIndex(where: { distance($0.0, c) <= 90 }) { out[i].1 += word.width / total } else { out.append((c, word.width / total)) }
+            }
+            return out
+        }
+        /// The two lines have a color in common: at least a tenth of each, and half of one (a
+        /// line that is mostly a wrapped link still holds some of the body's text).
+        func sharesInk(_ a: ScreenText.Line, _ b: ScreenText.Line) -> Bool {
+            let pa = palette(a), pb = palette(b)
+            guard !pa.isEmpty, !pb.isEmpty else { return true }
+            return pa.contains { ca in pb.contains { cb in min(ca.1, cb.1) >= 0.1 && max(ca.1, cb.1) >= 0.5 && distance(ca.0, cb.0) <= 90 } }
         }
         func next(after i: Int, below: Bool) -> Int? {
             let f = lines[i].frame
@@ -263,9 +302,124 @@ enum TextLayout {
     }
 }
 
+extension TextLayout {
+    /// The inline unit that holds word `w` of line `k`, when it is more than the word or wraps:
+    /// a link, a mention, a code span. Its parts are one box per line it is on, and its text.
+    ///
+    /// - A URL (a word that starts with `http://`, `https://`, `www.` or holds `://`) runs to the
+    ///   next space. When it ends its row and the row below starts with more URL characters of
+    ///   the same ink color, it wraps on: that word is part of it, with no space between.
+    /// - Else words of one ink color that differs from their line's text (a link's title, a
+    ///   mention) are one unit, across a wrap too, joined with spaces.
+    ///
+    /// `color` gives the ink color of a box (nil when unknown).
+    static func inlineUnit(at k: Int, word w: Int, in lines: [ScreenText.Line],
+                           color: (CGRect) -> [Int]?) -> (parts: [CGRect], text: String)? {
+        func name(_ l: Int, _ i: Int) -> String {
+            lines[l].wordTexts.indices.contains(i) ? lines[l].wordTexts[i] : ""
+        }
+        guard lines[k].words.indices.contains(w) else { return nil }
+        let ink = color(lines[k].words[w])
+        func same(_ r: CGRect) -> Bool {
+            guard let ink, let c = color(r) else { return ink == nil }
+            return distance(ink, c) <= 90
+        }
+        // Rows: the runs of one screen line (a line splits into runs at wide gaps).
+        func row(of l: Int) -> [Int] {
+            let f = lines[l].frame
+            return lines.indices.filter { abs(lines[$0].frame.midY - f.midY) < min(f.height, lines[$0].frame.height) / 2 }
+                .sorted { lines[$0].frame.minX < lines[$1].frame.minX }
+        }
+        func rowLeft(_ l: Int) -> CGFloat { row(of: l).map { lines[$0].frame.minX }.min() ?? lines[l].frame.minX }
+        /// The row that a row wraps onto: just below, about one height, starting where it starts.
+        func below(_ l: Int) -> Int? {
+            let f = lines[l].frame, left = rowLeft(l)
+            return lines.indices.filter { j in
+                let g = lines[j].frame, h = min(f.height, g.height)
+                return g.midY > f.maxY - 1 && g.minY - f.maxY <= 0.6 * h && max(f.height, g.height) / max(h, 1) <= 1.35
+                    && abs(g.minX - left) <= max(h, 10)
+            }.min { lines[$0].frame.minY < lines[$1].frame.minY }
+        }
+        func above(_ l: Int) -> Int? {
+            let f = lines[l].frame
+            let rows = lines.indices.filter { j in
+                let g = lines[j].frame, h = min(f.height, g.height)
+                return g.midY < f.minY + 1 && f.minY - g.maxY <= 0.6 * h && max(f.height, g.height) / max(h, 1) <= 1.35
+                    && abs(rowLeft(j) - f.minX) <= max(h, 10)
+            }
+            guard let nearest = rows.max(by: { lines[$0].frame.maxY < lines[$1].frame.maxY }) else { return nil }
+            return row(of: nearest).last // the run at the row's end
+        }
+        func endsRow(_ l: Int, _ i: Int) -> Bool { i == lines[l].words.count - 1 && row(of: l).last == l }
+        func startsRow(_ l: Int, _ i: Int) -> Bool { i == 0 && row(of: l).first == l }
+
+        // A URL, over its wraps.
+        if urlChars(name(k, w)) {
+            var chain = [(k, w)]
+            while !urlStart(name(chain[0].0, chain[0].1)), startsRow(chain[0].0, chain[0].1),
+                  let j = above(chain[0].0), let last = lines[j].words.indices.last,
+                  urlChars(name(j, last)), same(lines[j].words[last]) {
+                chain.insert((j, last), at: 0)
+            }
+            if urlStart(name(chain[0].0, chain[0].1)) {
+                while chain.count < 8, endsRow(chain.last!.0, chain.last!.1), let j = below(chain.last!.0),
+                      !lines[j].words.isEmpty, urlChars(name(j, 0)), !urlStart(name(j, 0)), same(lines[j].words[0]) {
+                    chain.append((j, 0))
+                }
+                return (chain.map { lines[$0.0].words[$0.1].insetBy(dx: -1, dy: -1) },
+                        chain.map { name($0.0, $0.1) }.joined())
+            }
+        }
+
+        // Words of one color unlike their line's text.
+        guard let ink, let main = color(lines[k].frame), distance(ink, main) > 90 else { return nil }
+        var spans = [(k, w, w)] // line, first word, last word
+        while spans[0].1 > 0, same(lines[spans[0].0].words[spans[0].1 - 1]) { spans[0].1 -= 1 }
+        while spans[0].2 < lines[k].words.count - 1, same(lines[k].words[spans[0].2 + 1]) { spans[0].2 += 1 }
+        while spans.count < 8, spans[0].1 == 0, startsRow(spans[0].0, 0), let j = above(spans[0].0),
+              let last = lines[j].words.indices.last, same(lines[j].words[last]) {
+            var first = last
+            while first > 0, same(lines[j].words[first - 1]) { first -= 1 }
+            spans.insert((j, first, last), at: 0)
+            if first > 0 { break }
+        }
+        while spans.count < 8, endsRow(spans.last!.0, spans.last!.2), let j = below(spans.last!.0),
+              !lines[j].words.isEmpty, same(lines[j].words[0]) {
+            var last = 0
+            while last < lines[j].words.count - 1, same(lines[j].words[last + 1]) { last += 1 }
+            spans.append((j, 0, last))
+            if last < lines[j].words.count - 1 { break }
+        }
+        // One whole line is the line's level already.
+        if spans.count == 1, spans[0].1 == 0, spans[0].2 == lines[k].words.count - 1 { return nil }
+        return (spans.map { lines[$0.0].words[$0.1...$0.2].reduce(CGRect.null) { $0.union($1) }.insetBy(dx: -1, dy: -1) },
+                spans.map { s in (s.1...s.2).map { name(s.0, $0) }.joined(separator: " ") }.joined(separator: " "))
+    }
+
+    static func urlStart(_ s: String) -> Bool {
+        let l = s.lowercased()
+        return l.hasPrefix("http://") || l.hasPrefix("https://") || l.hasPrefix("www.") || l.contains("://")
+    }
+
+    static func urlChars(_ s: String) -> Bool {
+        let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~:/?#[]@!$&'()*+,;=%")
+        return s.count >= 2 && s.unicodeScalars.allSatisfy(allowed.contains)
+    }
+
+    static func distance(_ a: [Int], _ b: [Int]) -> Int { zip(a, b).map { abs($0 - $1) }.reduce(0, +) }
+}
+
 /// Overlap and cuts between boxes, for the picker and its eval.
 enum SelectGeometry {
     static func area(_ r: CGRect) -> Double { r.isNull || r.isEmpty ? 0 : Double(r.width * r.height) }
+
+    /// Intersection over union of two sets of boxes (the parts of a wrapped unit), each set's
+    /// boxes apart from each other.
+    static func iou(_ a: [CGRect], _ b: [CGRect]) -> Double {
+        let inter = a.flatMap { x in b.map { area(x.intersection($0)) } }.reduce(0, +)
+        let union = a.map(area).reduce(0, +) + b.map(area).reduce(0, +) - inter
+        return union > 0 ? inter / union : 0
+    }
 
     /// Intersection over union.
     static func iou(_ a: CGRect, _ b: CGRect) -> Double {

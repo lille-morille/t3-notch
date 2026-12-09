@@ -120,7 +120,7 @@ enum SelectViz {
             cand.dot(pt.p)
             if let w = pick.won {
                 let color = sourceColor(w.source)
-                win.box(w.frame, color, width: 2)
+                for b in w.boxes { win.box(b, color, width: 2) } // a wrapped unit: one box per line
                 win.dot(pt.p)
                 let tag = "\(pt.name): \(w.source.rawValue) \(Int(w.frame.width))x\(Int(w.frame.height))"
                 win.text(tag, at: CGPoint(x: w.frame.minX, y: max(screen.minY, w.frame.minY - 10)), color: color, size: 8, background: true)
@@ -142,7 +142,7 @@ enum SelectViz {
         for l in lines { for w in l.words { merged.box(w, NSColor.systemYellow.withAlphaComponent(0.6), width: 0.7) } }
         for pt in samples {
             guard let w = SelectReplay.today(c, pt, image: images).won else { continue }
-            merged.box(w.frame, sourceColor(w.source), width: 2)
+            for b in w.boxes { merged.box(b, sourceColor(w.source), width: 2) }
             merged.dot(pt.p)
         }
         merged.legend("6 · Merged", [

@@ -302,6 +302,19 @@ final class ScreenPicker {
         }
     }
 
+    /// The pick's line boxes when it is more than one box: words dragged over, or a link or
+    /// other inline unit that wraps. The overlay outlines these in place of the frame.
+    var lines: [CGRect]? {
+        if let textRun { return textRun.lines.count > 1 ? textRun.lines : nil }
+        guard region == nil, preset == nil, let h = selection, let i = index(of: h) else { return nil }
+        return chainParts.indices.contains(i) ? chainParts[i] : nil
+    }
+
+    /// The text of the level at `frame` (the read text or the link's URL), for `--pick-check`.
+    func text(of frame: CGRect) -> String? {
+        index(of: frame).flatMap { chainTexts.indices.contains($0) ? chainTexts[$0] : nil }
+    }
+
     /// The dragged words' text and line boxes (for `--pick-check`).
     var dragText: String? { textRun?.text }
     var dragLines: [CGRect] { textRun?.lines ?? [] }
@@ -535,6 +548,8 @@ final class ScreenPicker {
     @ObservationIgnored private var chainPicture: [Bool] = []
     /// The text read from the picture at each level (nil where none was read).
     @ObservationIgnored private var chainTexts: [String?] = []
+    /// The line boxes of each level that wraps (a link over two lines), nil elsewhere.
+    private var chainParts: [[CGRect]?] = []
     /// The drag over text: where it started, the newest point not yet asked about, whether an
     /// answer is on its way, and the chain where it started (for the pick's context).
     @ObservationIgnored private var dragStart: CGPoint?
@@ -584,17 +599,17 @@ final class ScreenPicker {
     private func setChain(_ result: ElementChain) {
         probe = result
         let labels = result.labels.count == result.frames.count ? result.labels : result.frames.map { _ in nil }
-        var unique: [(CGRect, AXUIElement?, String?, DOMNode?, Bool, String?)] = []
+        var unique: [(CGRect, AXUIElement?, String?, DOMNode?, Bool, String?, [CGRect]?)] = []
         for (i, r) in result.frames.enumerated().reversed() where !unique.contains(where: { $0.0.isSame(as: r) }) {
             unique.append((r, result.elements.indices.contains(i) ? result.elements[i] : nil, labels[i], result.dom(at: i),
-                           result.isPicture(at: i), result.text(at: i)))
+                           result.isPicture(at: i), result.text(at: i), result.parts(at: i)))
         }
         unique.reverse()
         // One level above the window: the whole screen it is on.
         if let outer = unique.last?.0,
            let screen = screens.max(by: { area($0.intersection(outer)) < area($1.intersection(outer)) }),
            !unique.contains(where: { $0.0.isSame(as: screen) }) {
-            unique.append((screen, nil, "Screen", nil, false, nil))
+            unique.append((screen, nil, "Screen", nil, false, nil, nil))
         }
         chain = unique.map(\.0)
         chainElements = unique.map(\.1)
@@ -602,6 +617,7 @@ final class ScreenPicker {
         chainDOM = unique.map(\.3)
         chainPicture = unique.map(\.4)
         chainTexts = unique.map(\.5)
+        chainParts = unique.map(\.6)
         preferred = result.preferred.flatMap { p in
             result.frames.indices.contains(p) ? chain.firstIndex(where: { $0.isSame(as: result.frames[p]) }) : nil
         }

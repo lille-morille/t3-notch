@@ -41,9 +41,14 @@ struct ElementChain: @unchecked Sendable {
     var fromPicture: [Bool] = []
     /// The text of each frame that was read from the picture (nil elsewhere).
     var texts: [String?] = []
+    /// A frame that wraps over lines (a link, a mention): one box per line (nil elsewhere).
+    var parts: [[CGRect]?] = []
     /// The picture's text was read only roughly so far (the whole screen's pass is still on
     /// its way): ask again in a moment for the finer pick.
     var textPending = false
+
+    /// The line boxes of the frame at `i`, when it wraps.
+    func parts(at i: Int) -> [CGRect]? { parts.indices.contains(i) ? parts[i] : nil }
 
     /// The text read from the picture at `i`, if any.
     func text(at i: Int) -> String? { texts.indices.contains(i) ? texts[i] : nil }
@@ -71,6 +76,7 @@ struct ElementChain: @unchecked Sendable {
         r.preferred = page.preferred ?? 0
         r.fromPicture = []
         r.texts = []
+        r.parts = []
         return r
     }
 }

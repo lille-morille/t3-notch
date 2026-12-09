@@ -1058,10 +1058,13 @@ final class ClipState {
         return screenPicker.selection
     }
 
-    /// The lines of the words a drag over text selects, while they are the highlight.
+    /// The line boxes of the highlight when it spans lines: words a drag over text selects, or
+    /// a link that wraps.
     var textLines: [CGRect]? {
-        guard let run = screenPicker.textRun, let h = highlight, run.bounds.isSame(as: h) else { return nil }
-        return run.lines
+        guard hoveredSaved == nil, let h = highlight else { return nil }
+        if let run = screenPicker.textRun, run.bounds.isSame(as: h) { return run.lines }
+        guard drag == nil, let s = screenPicker.selection, s.isSame(as: h) else { return nil }
+        return screenPicker.lines
     }
 
     /// Select mode: what the comment is about. A drag in progress is not it yet, so the

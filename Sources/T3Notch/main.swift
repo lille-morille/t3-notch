@@ -323,6 +323,7 @@ MainActor.assumeIsolated { PickCheck.runIfAsked() }
 MainActor.assumeIsolated { SelectCaseCapture.runIfAsked() }
 MainActor.assumeIsolated { SelectViz.runIfAsked() }
 MainActor.assumeIsolated { SelectEval.runIfAsked() }
+MainActor.assumeIsolated { SelectSynth.runIfAsked() }
 
 // `--new-chat-payload` and `--picker-check` print what a new chat would get and quit (see NewChatCheck.swift).
 MainActor.assumeIsolated { NewChatCheck.runIfAsked() }

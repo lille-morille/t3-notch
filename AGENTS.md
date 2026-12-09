@@ -404,6 +404,16 @@ returns a better one. Their order, timeouts, the tree switches and the merge liv
 - Where the tree stops at something coarse (no element, a container of 150x100 pt or more, an image),
   `ImageSource` reads the text in the picture with Vision (`ScreenText.swift`). Text under the pointer gives
   the word, the line and the paragraph or pill around it. These are `ocr` picks, and they carry the text.
+- A link is one text unit, and so is another inline unit (a code span, a mention, a label in its own
+  color). With the pointer anywhere on it, it wins whole, also when it wraps: a wrapped unit is its line
+  fragments (`ElementChain.parts`; `ScreenPicker.lines` gives the overlay one box per line, not one box
+  that covers other text), and its text is the whole unit (the full URL). With Accessibility, the unit is the `AXLink`; Chromium gives it one frame
+  over both lines, so the fragments come from the picture's words inside that frame. From the picture
+  (`TextLayout.inlineUnit`): a word that starts a URL (`http://`, `https://`, `www.`, or holds `://`) runs to
+  the next space and on over a wrap when it ends its row and the row below starts with more URL characters
+  in the same ink color. Else a run of words in one color unlike the line's text is the unit, over wraps too.
+  Lines join into a paragraph when they have an ink color in common (a line that is mostly a link still
+  holds some body text). Where the ink has no space, words the fast pass split (a long URL) join again.
   Only where there is no text does it add parts of the picture: the edges near the point joined at six
   distances, and the flat area of one color. A part whose edge cuts a word is dropped. These are `vision` picks.
   The accurate pass over the whole screen runs off the main thread when select mode starts (120 to 210 ms on
@@ -428,12 +438,19 @@ the other and prints the words, one box per line, and their text.
 
 Select mode's eval (`Picking/SelectCase.swift`, `SelectViz.swift`, `SelectEval.swift`) replays the picker on
 frozen screens. Cases hold real screen content, so they live in `~/.local/share/t3-notch/select-eval/`
-(mode 700/600), never in the repo. `--select-case <dir> [name=x,y[:kind] ...]` saves the main screen, the
-Accessibility chain at each point and every element on screen. `--select-expect <dir> name=spec ...` sets the
-box each point should pick (`ax:N`, `line`, `word`, `line+N` or `x,y,w,h`, alternatives joined by `|`, an
-optional `@iou`). `--select-eval [dir ...]` prints one table: the source that won, the box, its overlap with
-the expected box and the result (pass, cut, small, big or miss). A box whose edge runs through a word's ink
-always fails. `--select-viz <dir>` draws what each source finds.
+(mode 700/600), never in the repo. Synthetic cases hold made-up text only, so they live in the repo, in
+`scripts/select-eval/`: `--select-synth scripts/select-eval` draws them again (`SelectSynth.swift`), and
+`--select-eval scripts/select-eval/*` runs them. `--select-case <dir> [name=x,y[:kind] ...]` saves the main
+screen, the Accessibility chain at each point and every element on screen, and `--select-add <dir>
+name=x,y[:kind] from=point` adds a point with the chain of another. `--select-expect <dir> name=spec ...` sets
+the box each point should pick (`ax:N`, `line`, `word`, `line+N` or `x,y,w,h`, alternatives joined by `|`, an
+optional `@iou`), the fragments of a wrapped unit (`parts:B+B`, each `B` a box or `word@x,y`) and its text
+(`text:T`, or `text:words@x,y+x,y` for the words read there). `--select-eval [dir ...] [--logic fast]`
+prints one table: the source that won, the box, its overlap with the expected box (over the fragments, when
+there are some) and the result (pass, cut, small, big, miss, or text when the box passes and the text does
+not). A box whose edge runs through a word's ink always fails. `--logic fast` scores the first answer, from
+the fast text pass. `--select-inspect <dir> name|x,y ...` prints the text and the pick at points, and
+`--select-viz <dir>` draws what each source finds.
 
 ## Moving a draft
 
