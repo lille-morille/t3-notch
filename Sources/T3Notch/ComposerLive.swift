@@ -1,6 +1,7 @@
 import AppKit
+import SwiftUI
 
-/// `T3Notch --composer-live at [query] [--chat <thread id>] [--machine <name>]`: the `@` list
+/// `T3Notch --composer-live at [query] [--chat <thread id>] [--machine <name>]`: the `@` list. (`--composer-live projects [--shot <folder>]`: what ⌘N lists, see `newChatProjects`.)
 /// against the real servers, with the saved tokens, and quits. It runs the app's own store and
 /// search code read-only (`Store.readOnly`): no token is minted, no pairing asked for, nothing
 /// is written in T3 or on disk, and the running app is left alone.
@@ -21,11 +22,12 @@ enum ComposerLive {
         }
         var rest = Array(args[(i + 1)...].prefix { !$0.hasPrefix("--") })
         if rest.first == "at" { rest.removeFirst() }
+        let projects = rest.first == "projects"
         let query = rest.first ?? ""
         Store.readOnly = true
         ComposerCandidates.echo = true
         Task { @MainActor in
-            await run(query: query, chat: value("--chat"), machine: value("--machine"))
+            if projects { await newChatProjects(shot: value("--shot")) } else { await run(query: query, chat: value("--chat"), machine: value("--machine")) }
             exit(0)
         }
         Task { @MainActor in
@@ -49,6 +51,93 @@ enum ComposerLive {
             try? await Task.sleep(for: .milliseconds(200))
         }
         return ok()
+    }
+
+    /// `--composer-live projects`: what ⌘N would list on the real servers, by machine, from the
+    /// first moment after the start until the links have loaded. Counts only, no names.
+    /// With `--shot <folder>`, it also draws the ⌘N rows and the ⌘K rows with their project
+    /// icons to that folder, and prints which icon each project shows (with its name).
+    private static func newChatProjects(shot: String?) async {
+        say("read-only; bundle \(Bundle.main.bundleIdentifier ?? "none (bare binary: no island settings)")")
+        guard T3Runtime.current() != nil else { say("T3 is not running here"); return }
+        let store = Store()
+        let start = Date()
+        store.start()
+        var last = ""
+        func sample() {
+            var parts = ["this Mac \(store.connection)"]
+            func n(_ env: String) -> (all: Int, listed: Int) {
+                (store.projects.keys.filter { $0.hasPrefix(env + "/") }.count,
+                 store.newChatProjects.filter { ($0["key"].string ?? "").hasPrefix(env + "/") }.count)
+            }
+            if let env = store.environmentId { let c = n(env); parts.append("\(c.listed) of \(c.all) projects") }
+            for env in store.linked.values.sorted(by: { $0.label < $1.label }) {
+                let c = n(env.id)
+                parts.append("\(env.label) \(env.state): \(c.listed) of \(c.all)")
+            }
+            let listed = store.newChatProjects.count
+            let line = "⌘N lists \(listed)" + (listed == 0 ? " and says \"\(store.newChatEmptyReason(query: ""))\"" : "")
+                + "; " + parts.joined(separator: ", ")
+            if line != last { say(String(format: "%5.1f s  ", Date().timeIntervalSince(start)) + line); last = line }
+        }
+        let end = Date().addingTimeInterval(30)
+        while Date() < end {
+            sample()
+            if store.connection == .connected, !store.linked.isEmpty,
+               store.linked.values.allSatisfy({ $0.state != .connecting }), Date().timeIntervalSince(start) > 8 { break }
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        sample()
+        // Why a project is left out, by reason.
+        let all = store.projects.values
+        say("left out: \(all.filter { ($0["workspaceRoot"].string ?? "").hasSuffix("/.t3/scratch") }.count) scratch, "
+            + "\(all.filter { !$0["deletedAt"].isNull }.count) deleted, \(all.filter { $0["key"].string == nil }.count) with no key")
+        // The ranking on the real projects, with no draft (so no model call) and no selection.
+        let picker = PickerState()
+        picker.showProjects(fromList: false)
+        let routing = NewChatRouting()
+        routing.onOffer = { why, r in
+            let rows = store.newChatPickerRows(query: "", ranking: r)
+            let top = rows.first
+            say("ranking (\(why)): \(rows.count) rows; top row: \(top?["current"].bool == true ? "current" : "not current")"
+                + (top?["sure"].bool == true ? ", sure" : "") + (top?["environmentLabel"].string != nil ? ", on a linked machine" : ", on this Mac")
+                + "; \(Set(r.probabilities.values.map { ($0 * 100).rounded() }).count) distinct scores; local \(routing.localMicros) µs")
+        }
+        routing.start(store: store, picker: picker, draft: "", clips: [], frontApp: NSWorkspace.shared.frontmostApplication)
+        try? await Task.sleep(for: .seconds(1.5))
+        if let shot { await drawRows(store, to: URL(fileURLWithPath: shot)) }
+    }
+
+    /// The ⌘N and ⌘K rows as the island draws them, once every icon has loaded (a still does
+    /// not run the rows' own loading).
+    private static func drawRows(_ store: Store, to dir: URL) async {
+        let picker = Array(store.newChatPickerRows(query: "", ranking: NewChatRanking()))
+        let chats = Array(store.pickerRows(query: "").filter { $0["newChat"].bool != true }.prefix(12))
+        func project(_ row: JSON) -> JSON? { store.projects[Store.projectKey(for: row)] }
+        var seen = Set<String>()
+        let projects = (picker + chats).compactMap(project).filter { seen.insert($0["key"].string ?? "").inserted }
+        let started = Date()
+        for p in projects { await ProjectIcons.shared.load(ProjectIcon.look(p)) }
+        say(String(format: "icons loaded in %.1f s", Date().timeIntervalSince(started)))
+        for p in projects {
+            say("  \(p["title"].string ?? "-")\(p["environmentLabel"].string.map { " (\($0))" } ?? ""): \(ProjectIcons.shared.shown(p))")
+        }
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        func write(_ rows: [JSON], _ name: String) {
+            let view = VStack(alignment: .leading, spacing: 2) {
+                ForEach(Array(rows.enumerated()), id: \.offset) { _, r in ThreadRow(thread: r, project: project(r), now: Date()) }
+            }
+            .padding(10).frame(width: 400).background(.black, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .environment(\.colorScheme, .dark)
+            let renderer = ImageRenderer(content: view)
+            renderer.scale = 2
+            guard let image = renderer.nsImage, let tiff = image.tiffRepresentation,
+                  let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) else { return }
+            try? png.write(to: dir.appendingPathComponent(name))
+            say("wrote \(name)")
+        }
+        write(picker, "live-new-chat-picker.png")
+        write(chats, "live-chat-list.png")
     }
 
     private static func run(query: String, chat wantedChat: String?, machine: String?) async {

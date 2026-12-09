@@ -312,6 +312,16 @@ T3's sidebar order (`packages/client-runtime/src/state/threadSort.ts`): pinned b
 active by `activeOrderKey`, then settled or snoozed ones by latest activity. Rows mirror
 `apps/web/src/components/sidebar/SidebarThreadRow.tsx` (`ThreadRow.swift`).
 
+Every project icon is `ProjectIcon` (`ProjectIcon.swift`), a port of T3's
+`apps/web/src/components/ProjectFavicon.tsx`, so the island draws the same icon as T3 for each project:
+the icon set in T3 (monogram, emoji or Lucide, in Tailwind 4's 400 shade on the dark island), else the
+favicon T3 serves through `assets.createUrl` (`project-favicon`), else T3's monogram of the name in the
+colour the name gives (`projectMonogram.ts`, `projectIdentity.ts`). The Lucide icons are the ones T3 ships:
+`LucideIcons.swift` is made by `scripts/lucide-icons.mjs` from the lucide-react version in T3's
+`pnpm-lock.yaml`; make it again when T3 moves to a newer one. `ProjectIcons` draws the icons off the main
+thread when a row first shows them, keeps them for the app's life, keeps favicons on disk with T3's
+revision, and asks T3 again after 30 minutes. Nothing runs while no row shows a project.
+
 ## Fixing a protocol break
 
 1. Diff `packages/contracts` between `BuildInfo.builtAgainstT3Commit` and the running T3 version.
@@ -396,7 +406,39 @@ A new chat in a project has a key like a chat's: `new:<env>/<projectId>` (`Store
 `title(of:)` and `canReach` take both kinds.
 
 The chat list adds a "New chat" row (`Store.newChatRow`, drawn by `ThreadRow`) after the chats for each
-project whose name the search has; with no search there are none. Nothing is made in T3 before the send:
+project whose name the search has; with no search there are none. ⌘N (`showNewChatPicker`, as T3's
+`chat.new`) turns the same list into the projects (`PickerState.projects`, rows from
+`Store.newChatPickerRows`, drawn by `ThreadRow` as T3's "New thread in..." rows), alone or from the chat
+list. The rows are ranked by how likely the new chat belongs to each project (`NewChatRanking.swift`), and
+the top one is highlighted. `NewChatRouting` starts with each ⌘N: routing's local guess
+(`RouteSignals.quick`, `localGuess`, scored as `RouteSession.answer`) on the composer's latest selection,
+else on the window in front (`previousApp`, its title read off the main thread), with the chat scores added
+up per project (`fold`, per machine). The rest of the mass goes by hints: the window or the draft names the
+project (weight 4 each), the routing rules name it (1.5), and 0.5 spread over all. With no signal all are
+equal, and the order is the chat in view's project ("Current"), then the latest chat (`Store.newChatOrder`).
+Only with a draft or a selection does a call to the decision model run, in the background. Every result goes
+to `PickerState.offer`: it moves the rows only before the user's first key or pointer move; after that a
+result waits until the search changes. The top row has a quiet mark only when routing alone gives it
+`Routing.sureAt`. A pick is not a routing correction: the corrections store maps a selection's place to a
+chat, and a ⌘N pick has no selection. ⏎ makes its new-chat key the
+focused place. ⎋ goes back to the chats when it came from them, ⌫ in an empty search always (as T3).
+Unlike T3, the list opens also with one project or none: with none it says why in one line
+(`Store.newChatEmptyReason`: T3 not running, connecting, still loading, or no projects) and fills in as the
+projects load, so ⌘N never fails without a word. In peek the island takes no keys, so ⌘N stays the app's in
+front. Each named shortcut that reaches the island (⎋, ⌘ with a key, ⌃J/K/N/P) writes one line in the `keys`
+log category (`KeyLog`): handled, passed on, or refused, and why (the window is not key, the tour, the card or
+the composer's list has the keys, an input method is composing). Typed text is never logged. Read it with
+`/usr/bin/log show --last 10m --predicate 'category == "keys"'`. While the island is open
+(not peeking) a key tap (`IslandKeyTap`, on select mode's `EventTap`) hands the island's own shortcuts
+(`KeyLog.islandOwns`) to `handleKey` before any app sees them, and keeps the ones it uses from the app
+in front: a non-activating panel does not make the app active, and the active app can own a ⌘ key in its
+menu (⌘N for a new window). Typing and other keys pass untouched; the tap is off while the island is closed
+(`--idle-check` fails otherwise). A pinned island you left for another app takes no keys. The `island` log
+says who has the keyboard at each open, 0.3 s later and at each change of the panel's key state, and a close
+names the app that took over. `T3Notch --composer-live projects` prints, read-only,
+what ⌘N lists on the real servers per machine from the first moment after the start, and the ranking.
+With `--shot <folder>` it also draws the ⌘N rows and the ⌘K rows with the real project icons there, and
+prints each project's name with the icon it shows (favicon, Lucide, monogram). Nothing is made in T3 before the send:
 `Store.send` to a new-chat key calls `launchChat`, which stores the pictures with a new thread id (as T3's
 composer does), builds the message with `messageParts` (the same as a send to a chat) and calls
 `orchestration.launchThread` on the project's own server (so a linked environment works too, with its
@@ -491,13 +533,15 @@ folder to start clean. Quit the copy after each check. The fake chat has two qui
 
 ## Checking the composer
 
-`T3Notch --composer-menu [at|skill|slash|mention|newchat|hash|commands|model]` (from `.build/release/`, in the checkout: the file
+`T3Notch --composer-menu [at|skill|slash|mention|newchat|hash|commands|model|projects]` (from `.build/release/`, in the checkout: the file
 rows are its files) opens the island on a fake store with the message field focused and the mention list
 open on fake chats, projects, skills and commands. It never connects to T3 and sends nothing. `slash` also
 prints the list mid-message and with T3's skills option off; `mention` types older `@path` mentions and
 counts the chips; `newchat` sends to a new chat in the fake project and prints its `$`, `/` and `@`
 rows. `hash` lists fake pull requests for `#`, a number and words; `commands` runs `/clear`, `/btw` and
-an empty `/side`; `model` steps into `/model`'s list, backs out with ⎋ and takes a model. The chat
+an empty `/side`; `model` steps into `/model`'s list, backs out with ⎋ and takes a model; `projects`
+runs the ⌘N picker's keys (⌘K, ⌘N, ⎋, ⌃N, ⌃P, ⌫, a search, ⏎) and prints the list after each, and with
+`--composer-shot <folder>` saves a picture of each state there. The chat
 commands print what the island would dispatch, and nothing leaves the app. Add `--composer-pick` to take the highlighted item, `--composer-keys` to post a key
 sequence (↓, ⌃N, ↑, ⎋, Tab, ⌫, ⌘Z) and print the draft after each key, and `--composer-shot <png>` to
 save the island once the list is at rest, with `screencapture` (glass and all; without Screen Recording
@@ -513,7 +557,7 @@ whose worktree is gone (`workspace_root_not_found`) searches its project's folde
 back to `git ls-files`. A bare `@` also lists projects and machines, so the list never stays shut.
 
 `T3Notch --composer-live at [query] [--chat <thread id>] [--machine <name>]` runs that `@` path against
-the real servers with the saved tokens, read-only (`Store.readOnly`: no new token, no pairing, no writes),
+the real servers with the saved tokens (`projects` in place of `at`: what ⌘N lists, see New chats), read-only (`Store.readOnly`: no new token, no pairing, no writes),
 and quits. It prints the scopes each server grants, the chat's machine and folder, the `composer` log
 lines, and the rows by kind: a count and the first title. Run it from inside the installed app
 (`Contents/MacOS/T3Notch`) to use the island's chat; it does not touch the running copy. The app logs the

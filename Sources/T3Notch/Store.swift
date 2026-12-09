@@ -92,6 +92,8 @@ final class Store {
     @ObservationIgnored var routeChatsCache: (version: Int, lastOpened: String, chats: [RouteChat])?
     @ObservationIgnored var projectActivityCache: (revision: Int, latest: [String: Double])?
     @ObservationIgnored var rulesNameCache: (rules: String, names: [String: Bool]) = ("", [:])
+    /// The new-chat picker's rows, with what they were made from (`newChatPickerRows`).
+    @ObservationIgnored var newChatPickerCache: (version: Int, query: String, ranking: NewChatRanking, rows: [JSON])?
 
     /// How many rows each environment has, kept with each change to `rows`.
     @ObservationIgnored private var rowCounts: [String: Int] = [:]
@@ -448,7 +450,9 @@ final class Store {
     var onDemoAnswer: (([String: JSON]) -> Bool)?
 
     func demoConnect() { connection = .connected; environmentId = "demo" }
-    func demoApply(_ item: JSON, environmentId: String = "demo") { applyShell(item, environmentId: environmentId) }
+    func demoApply(_ item: JSON, environmentId: String = "demo", label: String? = nil) {
+        applyShell(item, environmentId: environmentId, label: label)
+    }
     func demoSetRequestItem(_ requestId: String, _ item: JSON) { requestItems[requestId] = item }
 
     // The subscribed thread's live detail. `subscribedThreadId` is a key.
@@ -635,6 +639,7 @@ if doneElsewhere.count >= 2 { return DotCause(words: "\(doneElsewhere.count) cha
     /// Watches `server-runtime.json` and connects while T3 runs.
     func start() {
         guard !Store.demo else { return }
+        ProjectIcons.shared.store = self
         checkPresence()
         // A socket to another machine is dead after sleep, and says so only 40 s later.
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
@@ -960,7 +965,7 @@ if doneElsewhere.count >= 2 { return DotCause(words: "\(doneElsewhere.count) cha
     }
 
     /// The base address and token for an environment's HTTP routes, such as attachments.
-    private func http(for environmentId: String?) -> (URL, String?)? {
+    func http(for environmentId: String?) -> (URL, String?)? {
         guard let environmentId else { return nil }
         if environmentId == self.environmentId { return runtime.map { ($0.httpBase, Auth.storedToken()) } }
         guard let env = linked[environmentId], let base = env.httpBase else { return nil }

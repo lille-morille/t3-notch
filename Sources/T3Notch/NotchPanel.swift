@@ -245,8 +245,31 @@ final class PanelController {
             return event
         }
         localKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            guard let self, self.panel.isKeyWindow else { return event }
-            return MainActor.assumeIsolated { self.handleKey(event) } ? nil : event
+            guard let self else { return event }
+            return MainActor.assumeIsolated {
+                guard self.panel.isKeyWindow else {
+                    // Another window of the app has the keyboard while the island shows.
+                    if self.ui.mode != .hidden, let name = KeyLog.shortcut(event) {
+                        KeyLog.note(name, "refused: the island window is not key")
+                    }
+                    return false
+                }
+                // The tap has handed this shortcut to the island already, and let it through
+                // because the island does not use it.
+                if self.keyTap.isRunning, KeyLog.islandOwns(event) { return false }
+                return self.loggedKey(event)
+            } ? nil : event
+        }
+        keyTap.onShortcut = { [weak self] event, name in self?.tapKey(event, name) ?? false }
+        // When the island's panel gets or loses the keyboard, in the `island` log.
+        for (name, what) in [(NSWindow.didBecomeKeyNotification, "got"), (NSWindow.didResignKeyNotification, "lost")] {
+            NotificationCenter.default.addObserver(forName: name, object: panel, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self, self.ui.mode != .hidden else { return }
+                    if what == "got" { self.keysElsewhere = false } // a click in the island
+                    self.logKeyFocus("\(what) key")
+                }
+            }
         }
         ui.onAdvanceQuestion = { [weak self] in self?.advanceQuestion() }
         ui.onPreviousQuestion = { [weak self] in self?.previousQuestion() }
@@ -353,7 +376,7 @@ final class PanelController {
     /// ⌘⏎ in the chat list, or its row's button: the whole draft (text and every selection)
     /// goes to that chat, after what waits there. The island goes with it.
     func moveDraft(toRow index: Int) {
-        let rows = store.pickerRows(query: ui.picker.query)
+        let rows = store.pickerRows(ui.picker)
         guard rows.indices.contains(index), let dest = rows[index]["key"].string else { return }
         moveDraft(to: dest)
     }
@@ -423,11 +446,14 @@ final class PanelController {
         let workspace = NSWorkspace.shared.notificationCenter
         workspace.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil,
                               queue: .main) { [weak self] note in
-            let pid = (note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.processIdentifier
+            let activated = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+            let pid = activated?.processIdentifier
+            let app = activated?.bundleIdentifier ?? "-"
             MainActor.assumeIsolated {
                 guard let self, pid != ProcessInfo.processInfo.processIdentifier,
                       Date() > self.store.showingInT3Until else { return }
-                self.leave(cause: "other app")
+                self.keysElsewhere = true
+                self.leave(cause: "other app: \(app)")
             }
         }
         workspace.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil,
@@ -463,7 +489,14 @@ final class PanelController {
         let p = NSEvent.mouseLocation
         if let screen = NSScreen.screens.first(where: { NSMouseInRect(p, $0.frame, false) }),
            p.y >= screen.frame.maxY - NotchGeometry.forScreen(screen).notchSize.height { return }
-        leave(cause: "click outside")
+        keysElsewhere = true
+        // A click this monitor hears went to another app. On the island's own place it means
+        // the island let the click through.
+        let onIsland = NSScreen.screens.first.flatMap { primary in
+            IslandWindow.current.map { $0.rect.contains(CGPoint(x: p.x, y: primary.frame.maxY - p.y)) }
+        } ?? false
+        let front = NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "-"
+        leave(cause: onIsland ? "click on the island went to \(front)" : "click outside, in \(front)")
     }
 
     /// Closes the island without taking focus back from where you went. `always`: also a
@@ -868,6 +901,30 @@ final class PanelController {
 
     private let islandLog = Logger(subsystem: Bundle.main.bundleIdentifier ?? "dev.t3notch.app", category: "island")
 
+    /// Who has the keyboard: the island's panel, the app, the front app and the field.
+    private func logKeyFocus(_ when: String) {
+        let key = NSApp.keyWindow.map { $0 === panel ? "island" : String(describing: type(of: $0)) } ?? "none"
+        let responder = panel.firstResponder.map { String(describing: type(of: $0)) } ?? "none"
+        islandLog.notice("""
+            keyboard \(when, privacy: .public): island key \(self.panel.isKeyWindow, privacy: .public), \
+            app active \(NSApp.isActive, privacy: .public), key window \(key, privacy: .public), \
+            front app \(NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "-", privacy: .public), \
+            field \(responder, privacy: .public), key tap \(self.keyTap.isRunning, privacy: .public)
+            """)
+    }
+
+    /// A shortcut the key tap saw while the island is open. The island takes it when it holds
+    /// the keyboard (not pinned while you work in another app, and no other window of the app
+    /// is key) and uses it; else it goes on to the app in front.
+    private func tapKey(_ event: NSEvent, _ name: String) -> Bool {
+        let front = NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "-"
+        KeyLog.note(name, "tap saw it: front app \(front), island key \(panel.isKeyWindow), app active \(NSApp.isActive)")
+        if let key = NSApp.keyWindow, key !== panel { KeyLog.note(name, "passed on: another window of the app is key"); return false }
+        if keysElsewhere { KeyLog.note(name, "passed on: you are in another app"); return false }
+        guard ui.mode == .expanded, clipper == nil else { return false }
+        return loggedKey(event)
+    }
+
     func expand(cause: String? = nil, file: String = #fileID, line: Int = #line) {
         if ui.mode != .expanded { logIsland("open", cause, file, line) }
         peekHideTask?.cancel()
@@ -884,6 +941,12 @@ final class PanelController {
         rememberFrontApp()
         present()
         panel.makeKey()
+        keysElsewhere = false
+        logKeyFocus("at open")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+            guard let self, self.ui.mode == .expanded else { return }
+            self.logKeyFocus("0.3 s after open")
+        }
         animateMode(.expanded, afterLayout: wasHidden)
         startDraftSync()
         // No chat focused: open straight onto the list of chats.
@@ -921,6 +984,8 @@ final class PanelController {
 
     /// The app that had keyboard focus before the island took it.
     private var previousApp: NSRunningApplication?
+    /// Ranks the projects in the new-chat picker (⌘N).
+    let newChatRouting = NewChatRouting()
     /// Set by the app delegate: opens the settings window.
     var onOpenSettings: (() -> Void)?
 
@@ -1350,6 +1415,7 @@ final class PanelController {
 
     private func updateMouseMonitors() {
         let open = ui.mode != .hidden
+        keyTap.setRunning(ui.mode == .expanded)
         let hover = !open && Settings.expandOnHover && store.targetThreadId != nil && !ui.notchScreenFullscreen
         let mask: NSEvent.EventTypeMask = open ? [.mouseMoved, .leftMouseDragged] : []
         hoverSensor.setActive(hover)
@@ -1485,12 +1551,24 @@ final class PanelController {
     }
 
     /// Overlay shortcuts. Returns true when the key was handled.
+    /// `handleKey`, with a `keys` log line for a named shortcut (`KeyLog`).
+    private func loggedKey(_ event: NSEvent) -> Bool {
+        keyNote = nil
+        let used = handleKey(event)
+        if let name = KeyLog.shortcut(event) {
+            KeyLog.note(name, (used ? "handled" : "passed on") + (keyNote.map { ": " + $0 } ?? ""))
+        }
+        return used
+    }
+
     private func handleKey(_ event: NSEvent) -> Bool {
-        if handleOnboardingKey(event) { return true }
+        if handleOnboardingKey(event) { keyNote = "the tour has the keys"; return true }
         // An input method is composing: every key is its own until the text is in.
-        if (panel.firstResponder as? NSTextView)?.hasMarkedText() == true { return false }
-        if ui.composer.isOpen, panel.firstResponder is DraftTextView, let used = handleComposerKey(event) { return used }
-        if let used = handleCardKey(event) { return used }
+        if (panel.firstResponder as? NSTextView)?.hasMarkedText() == true { keyNote = "an input method is composing"; return false }
+        if ui.composer.isOpen, panel.firstResponder is DraftTextView, let used = handleComposerKey(event) {
+            keyNote = "the composer's list has the keys"; return used
+        }
+        if let used = handleCardKey(event) { keyNote = "the question card has the keys"; return used }
         // ⌃N, ⌃P and ⌃K are text keys while there is text to move in.
         if let step = Self.vimStep(event), ui.pickerOpen || (ui.draft.isEmpty && ui.editingClip == nil) {
             if ui.pickerOpen { movePicker(by: step) } else { scrollReply(by: step) }
@@ -1517,13 +1595,17 @@ final class PanelController {
             && requestSeen.map { $0.id == request?.id && Date().timeIntervalSince($0.at) > 0.3 } == true
         switch event.keyCode {
         case 53: // Esc backs out one level, then closes. It never answers the agent.
-            if ui.pickerOpen { setPicker(false); return true }
+            if ui.pickerOpen { closePickerLevel(); return true }
             if let open = ui.editingClip { // back to the message
                 withAnimation(Motion.content) { ui.editingClip = nil }
                 if ui.clips.contains(where: { $0.id == open }) { focusTextField(); return true }
             }
             if ui.reveal > 0 { ui.returnToReply(); return true } // back from the history
             hide(cause: "Esc"); return true
+        case 45 where mods == .command: // ⌘N: a new chat, in the project you pick (T3's `chat.new`)
+            showNewChatPicker(); return true
+        case 51 where ui.pickerOpen && ui.picker.projects && ui.picker.query.isEmpty && mods.isEmpty:
+            backToChats(); return true // ⌫ in an empty search goes back to the chats, as in T3
         case 13 where mods == .command: // ⌘W
             hide(cause: "Cmd-W"); return true
         case 6 where mods == .command && moveFits: // ⌘Z right after a move takes it back
@@ -1840,10 +1922,18 @@ final class PanelController {
     private(set) var lastSend: RouteLearning.Send?
     /// The wrong-route shortcut opened the chat list: a pick sends the note there.
     private var wrongRoutePending: (send: RouteLearning.Send, failure: URL?)?
+    /// Hands the island's shortcuts to it while it is open (`IslandKeyTap`).
+    let keyTap = IslandKeyTap()
+    /// The open island is pinned and you went to another app: its keys are that app's.
+    private var keysElsewhere = false
+    /// What the `keys` log adds to the shortcut that is being handled (`loggedKey`).
+    private var keyNote: String?
     private let wrongControl = WrongRouteControl()
     var wrongControlForCheck: WrongRouteControl { wrongControl }
     var pickerOpenForCheck: Bool { ui.pickerOpen }
     var clipperForCheck: ClipController? { clipper }
+    /// A key as the island's key monitor gets it, for a check whose window cannot become key.
+    func keyForCheck(_ event: NSEvent) -> Bool { loggedKey(event) }
     var notchRectForCheck: NSRect { geometry.notchRect }
     /// ⏎ was pressed and routing decides where the selection lands; the landing waits for it.
     private var landingRoute: Task<Void, Never>?
@@ -2232,7 +2322,7 @@ final class PanelController {
 
     /// Picks the highlighted chat in the open list (what ⏎ does there).
     func pickHighlighted() {
-        let rows = store.pickerRows(query: ui.picker.query)
+        let rows = store.pickerRows(ui.picker)
         guard rows.indices.contains(ui.picker.index) else { return }
         if let pending = wrongRoutePending, let dest = rows[ui.picker.index]["key"].string {
             setPicker(false)
@@ -2245,6 +2335,34 @@ final class PanelController {
             ui.picker.query = ""
         }
         focusTextField()
+    }
+
+    /// ⌘N, as T3's `chat.new`: the list shows the projects, likeliest first and highlighted
+    /// (`NewChatRouting`), so ⏎ starts the new chat where it most likely belongs. The list always
+    /// opens, also with one project or none: with none it says why in one line
+    /// (`Store.newChatEmptyReason`) and fills in as the projects load.
+    func showNewChatPicker() {
+        let count = store.newChatProjects.count
+        keyNote = count == 0 ? "no projects: " + store.newChatEmptyReason(query: "") : "\(count) projects"
+        if ui.pickerOpen && ui.picker.projects { keyNote = "the projects already show"; return }
+        let fromList = ui.pickerOpen
+        ui.composer.close()
+        withAnimation(Motion.content) {
+            ui.pickerOpen = true
+            ui.picker.showProjects(fromList: fromList)
+            newChatRouting.start(store: store, picker: ui.picker, draft: ui.draft, clips: ui.clips, frontApp: previousApp)
+        }
+        focusTextField()
+    }
+
+    /// Esc in the list: from the projects back to the chats when they came from there, else
+    /// the list closes.
+    private func closePickerLevel() {
+        if ui.picker.projects && ui.picker.projectsFromList { backToChats() } else { setPicker(false) }
+    }
+
+    private func backToChats() {
+        withAnimation(Motion.content) { ui.picker.reset(to: store.targetRow) }
     }
 
     func setPicker(_ open: Bool) {

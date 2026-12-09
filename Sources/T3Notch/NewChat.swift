@@ -113,6 +113,35 @@ extension Store {
         }.map(Self.newChatRow)
     }
 
+    // MARK: - The new-chat picker (⌘N)
+
+    /// The projects to start a new chat in, for a search, likeliest first (`newChatOrder`, from
+    /// `NewChatRouting`). A project matches on its name, its folder or its machine. Each is a
+    /// new-chat row (`newChatRow`) that `ThreadRow` draws as a project: "Current" for the chat
+    /// in view's project, and a quiet mark on the top row when routing is sure of it.
+    func newChatPickerRows(query: String, ranking: NewChatRanking) -> [JSON] {
+        let q = query.lowercased()
+        if let c = newChatPickerCache, c.version == shellVersion, c.query == q, c.ranking == ranking { return c.rows }
+        let rows = newChatOrder(ranking).filter { p in
+            q.isEmpty || [p["title"].string, p["workspaceRoot"].string, p["environmentLabel"].string]
+                .contains { ($0 ?? "").lowercased().contains(q) }
+        }.enumerated().map { i, p -> JSON in
+            guard case .object(var row) = Self.newChatRow(p) else { return Self.newChatRow(p) }
+            row["projectRow"] = true
+            row["title"] = .string(Self.shortPath(p["workspaceRoot"].string ?? ""))
+            if p["key"].string == ranking.current { row["current"] = true }
+            if i == 0, p["key"].string == ranking.sure { row["sure"] = true }
+            return .object(row)
+        }
+        newChatPickerCache = (shellVersion, q, ranking, rows)
+        return rows
+    }
+
+    /// A folder with the home folder as `~`, on this Mac or a linked one.
+    nonisolated static func shortPath(_ path: String) -> String {
+        path.replacingOccurrences(of: "^/(Users|home)/[^/]+", with: "~", options: .regularExpression)
+    }
+
     // MARK: - Routing
 
     /// At most this many projects go to the decision model as new chats.

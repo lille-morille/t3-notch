@@ -20,12 +20,19 @@ import AppKit
 /// `commands` types `/` (T3's own commands first), then runs `/clear`, a written `/side` and
 /// an empty `/side`, and prints the commands the island would send. `model` opens `/model`,
 /// steps into its list, backs out with Esc, and takes the second model.
+/// `projects` presses ⌘K, then ⌘N (the new-chat picker, with a project on a linked machine),
+/// Esc twice, ⌘N alone, ⌃N and ⌃P, ⌫, ⌘N, then types "sto" and ⏎, and prints the list after
+/// each. Then the ranking with fake routing signals: the front app on a chat in another
+/// project, an editor window that names one, a rule that names one, no signal (the fallback
+/// order), and a model answer that comes after ⌃N (the order holds until the search changes).
+/// With `--composer-shot <folder>` it saves 1-palette, 2-picker, 3-filtered, 4-new-chat,
+/// 5-front-app and 6-late-result there.
 ///
 /// `T3Notch --composer-payload` prints, and quits: the message command for a draft with one
 /// reference of each kind, and the formats for some hard cases (to compare with T3's code).
 @MainActor
 final class ComposerCheck {
-    enum Kind: String { case at, skill, slash, mention, newchat, hash, commands, model }
+    enum Kind: String { case at, skill, slash, mention, newchat, hash, commands, model, projects }
 
     nonisolated(unsafe) static var kind: Kind?
     static let pick = CommandLine.arguments.contains("--composer-pick")
@@ -143,6 +150,12 @@ final class ComposerCheck {
         panel.composerCandidates.demoPullRequests = ["p-check": Self.pullRequests]
         Store.onDemoCommand = { Self.log("would dispatch: " + String(decoding: $0.encoded(), as: UTF8.self)) }
         if kind == .newchat { store.focusedThreadId = Store.newChatKey(project: Store.key("demo", "p-check")) }
+        if kind == .projects {
+            store.demoApply(["kind": "snapshot", "snapshot": [
+                "snapshotSequence": .number(1), "threads": [],
+                "projects": [["id": "p-home", "title": "home", "workspaceRoot": "/home/dev/home"]],
+            ]], environmentId: "vps", label: "vps")
+        }
         store.onDemoSend = { text, steer, clips in Self.log("sent (demo, nothing left the app): \(text) steer=\(steer) clips=\(clips)") }
         DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
             self?.panel.expand()
@@ -158,6 +171,7 @@ final class ComposerCheck {
         guard let content = panel.panel.contentView, let field = find(content) else { Self.log("no message field"); return }
         if panel.panel.firstResponder !== field { panel.panel.makeFirstResponder(field) }
         guard panel.panel.firstResponder === field else { Self.log("the message field takes no focus"); return }
+        if kind == .projects { projectSteps(); return }
         let text = switch kind {
         case .at: "Look at @sto"
         case .skill: "Use $"
@@ -167,6 +181,7 @@ final class ComposerCheck {
         case .hash: "See #"
         case .commands: "/"
         case .model: "/mo"
+        case .projects: ""
         }
         field.insertText(text, replacementRange: field.selectedRange())
         Self.log("typed \(text)")
@@ -247,6 +262,130 @@ final class ComposerCheck {
                 Self.log("after \(steps[i].0): list open \(menu.isOpen), row \(menu.picker.index) of \(menu.items.count)"
                          + (menu.items.indices.contains(menu.picker.index) ? " (\(menu.items[menu.picker.index].label))" : "")
                          + ", island \(self.panel.ui.mode), draft \(self.panel.ui.draft)")
+                run(i + 1)
+            }
+        }
+        run(0)
+    }
+
+    /// `projects`: the new-chat picker through its real keys.
+    private func projectSteps() {
+        let ui = panel.ui
+        let folder = Self.shot
+        // The keys go through the app's event queue (`NSApp.postEvent`), so through AppKit and the
+        // island's key monitor, as a real press does. A locked screen gives no window the
+        // keyboard: then the monitor refuses them (the `keys` log says so) and each key goes to
+        // the island's key handler, then to the focused field, as the monitor and AppKit would.
+        func post(_ code: UInt16, _ characters: String, _ flags: NSEvent.ModifierFlags = []) {
+            guard !panel.panel.isKeyWindow else { self.post(code, characters, flags); return }
+            guard let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags,
+                                               timestamp: ProcessInfo.processInfo.systemUptime,
+                                               windowNumber: panel.panel.windowNumber, context: nil, characters: characters,
+                                               charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code) else { return }
+            if !panel.keyForCheck(event) { panel.panel.firstResponder?.keyDown(with: event) }
+        }
+        Self.log("island window key: \(panel.panel.isKeyWindow), key path: "
+                 + (panel.panel.isKeyWindow ? "NSApp.postEvent (real queue and key monitor)" : "the island's key handler (no key window here)"))
+        // The routing signals are fakes: no Accessibility read, none of the user's rules, no call.
+        let routing = panel.newChatRouting
+        routing.frontWindowForCheck = ("Finder", "")
+        routing.rulesForCheck = ""
+        routing.onOffer = { [weak self] why, r in
+            guard let self else { return }
+            let order = self.store.newChatOrder(r).map { p in
+                let key = p["key"].string ?? ""
+                return "\(p["title"].string ?? "-") \(String(format: "%.2f", r.probabilities[key] ?? 0))"
+                    + (key == r.sure ? " sure" : "") + (key == r.current ? " current" : "")
+            }
+            Self.log("  ranking (\(why)): " + order.joined(separator: ", ") + (ui.picker.touched ? " (held, the list was touched)" : ""))
+        }
+        // Each case starts from the chat in view, with the list closed.
+        func fresh(_ window: (String, String) = ("Finder", ""), rules: String = "", draft: String = "",
+                   answer: (Double, [String: Double])? = nil, focus: String? = Store.key("demo", Self.threadId)) {
+            panel.setPicker(false)
+            store.focusedThreadId = focus
+            ui.draft = draft
+            routing.frontWindowForCheck = window
+            routing.rulesForCheck = rules
+            routing.answerForCheck = answer.map { (delay: $0.0, probabilities: $0.1) }
+        }
+        func type(_ text: String) -> () -> Void {
+            { for c in text { post([Character("s"): 1, "t": 17, "o": 31][c] ?? 0, String(c)) } }
+        }
+        let steps: [(String, () -> Void, String?)] = [
+            // One ⌘N through the app's event queue, whatever the window: with no key window the
+            // key monitor must refuse it and say so in the `keys` log.
+            ("⌘N through the event queue", { self.post(45, "n", .command) }, nil),
+            // One ⌘N into the session, as the keyboard sends it: the island's key tap must take
+            // it (the `keys` log says "tap saw it") and keep it from every app.
+            ("⌘N through the session", {
+                Self.log("key tap \(self.panel.keyTap.isRunning ? "on" : "off")")
+                let down = CGEvent(keyboardEventSource: nil, virtualKey: 45, keyDown: true)
+                let up = CGEvent(keyboardEventSource: nil, virtualKey: 45, keyDown: false)
+                down?.flags = .maskCommand
+                up?.flags = .maskCommand
+                down?.post(tap: .cghidEventTap)
+                up?.post(tap: .cghidEventTap)
+            }, nil),
+            // A locked screen gives the tap no keys: the same events go to its callback directly.
+            ("⌘N into the key tap's callback", {
+                func key(_ code: CGKeyCode, _ flags: CGEventFlags) -> CGEvent? {
+                    let e = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: true)
+                    e?.flags = flags
+                    return e
+                }
+                guard let plain = key(0, []), let copy = key(8, .maskCommand), let n = key(45, .maskCommand) else { return }
+                let start = ContinuousClock.now
+                var kept = 0
+                for _ in 0..<10_000 where self.panel.keyTap.feedForCheck(plain) { kept += 1 }
+                let each = (ContinuousClock.now - start).seconds / 10_000 * 1e9
+                Self.log("key tap: plain \"a\" kept \(kept) of 10000, \(Int(each)) ns each; "
+                         + "⌘C kept \(self.panel.keyTap.feedForCheck(copy)); ⌘N kept \(self.panel.keyTap.feedForCheck(n))")
+            }, "7-tap-n"),
+            ("⌘K", { self.panel.setPicker(false); post(40, "k", .command) }, "1-palette"),
+            ("⌘N", { post(45, "n", .command) }, "2-picker"),
+            ("Esc", { post(53, "\u{1B}") }, nil),
+            ("Esc", { post(53, "\u{1B}") }, nil),
+            ("⌘N alone", { post(45, "n", .command) }, nil),
+            ("⌃N", { post(45, "n", .control) }, nil),
+            ("⌃P", { post(35, "p", .control) }, nil),
+            ("⌫", { post(51, "\u{7F}") }, nil),
+            ("⌘N", { post(45, "n", .command) }, nil),
+            ("type sto", type("sto"), "3-filtered"),
+            ("⏎", { post(36, "\r") }, "4-new-chat"),
+            // Ranking: the app in front is T3 Code on a storybook chat, not the chat in view's
+            // project: routing is sure, so storybook leads with the mark.
+            ("front app T3 Code, ⌘N", { fresh(("T3 Code (Alpha)", "storybook / Stories for the onboarding")); post(45, "n", .command) }, "5-front-app"),
+            // An editor whose window names storybook: a hint, not routing, so no mark.
+            ("front app editor, ⌘N", { fresh(("Zed", "Button.tsx - storybook")); post(45, "n", .command) }, nil),
+            ("rule names home, ⌘N", { fresh(rules: "Server and dotfiles work goes to home."); post(45, "n", .command) }, nil),
+            ("equal, ⌘N", { fresh(); post(45, "n", .command) }, nil),
+            ("equal, no chat in view, ⌘N", { fresh(focus: nil); post(45, "n", .command) }, nil),
+            // A draft, so the model is asked; its answer (storybook) comes 1.5 s later, after ⌃N.
+            ("draft, ⌘N", { fresh(draft: "Fix the flaky snapshot test", answer: (1.5, [Store.key("demo", "check/odd id"): 0.95]))
+                post(45, "n", .command) }, nil),
+            ("⌃N before the late result", { post(45, "n", .control) }, "6-late-result"),
+            ("type o", type("o"), nil),
+        ]
+        func run(_ i: Int) {
+            guard i < steps.count else { fresh(); return }
+            Self.log("step: \(steps[i].0)")
+            steps[i].1()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+                let rows = self.store.pickerRows(ui.picker)
+                Self.log("after \(steps[i].0): list \(ui.pickerOpen ? (ui.picker.projects ? "projects" : "chats") : "closed")"
+                         + (ui.pickerOpen ? ", search \"\(ui.picker.query)\", row \(ui.picker.index) of \(rows.count)" : "")
+                         + (ui.pickerOpen && ui.picker.projects ? ", local ranking \(routing.localMicros) µs" : "")
+                         + ", destination \(self.store.destination ?? "-") (\(self.store.destinationTitle ?? "-"))"
+                         + ", message field focused \(self.panel.panel.firstResponder is DraftTextView)")
+                if ui.pickerOpen {
+                    for (n, r) in rows.prefix(8).enumerated() {
+                        let project = self.store.projects[Store.projectKey(for: r)]?["title"].string ?? "-"
+                        Self.log("  \(n == ui.picker.index ? ">" : " ") \(project) | \(r["title"].string ?? "")"
+                                 + (r["environmentLabel"].string.map { " | on \($0)" } ?? "") + (r["current"].bool == true ? " | current" : "") + (r["sure"].bool == true ? " | sure" : ""))
+                    }
+                }
+                if let folder, let name = steps[i].2 { self.save(to: folder + "/" + name + ".png") }
                 run(i + 1)
             }
         }

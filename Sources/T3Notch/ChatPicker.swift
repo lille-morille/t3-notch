@@ -5,7 +5,10 @@ import SwiftUI
 @Observable
 @MainActor
 final class PickerState {
-    var query = ""
+    var query = "" {
+        // A new search on the projects ranks by the newest routing result (`offer`).
+        didSet { if projects && query != oldValue { touched = true; if let n = newest { ranking = n; newest = nil } } }
+    }
     var index = 0
     /// How many rows the list shows after filtering, so key navigation stays in range.
     var count = 0
@@ -16,6 +19,22 @@ final class PickerState {
     /// The pointer's place in the list's own area, and how far the list is scrolled.
     @ObservationIgnored var pointer: CGPoint?
     @ObservationIgnored var scrollY: CGFloat = 0
+    /// The list shows the projects to start a new chat in (⌘N, as T3's "New thread in..."),
+    /// not the chats.
+    var projects = false
+    /// The projects came from the chat list, so Esc goes back there; else Esc closes the list.
+    @ObservationIgnored var projectsFromList = false
+    /// The projects' order (`NewChatRouting`). After the user's first key or pointer move it
+    /// holds until the search changes; a later result waits in `newest`.
+    var ranking = NewChatRanking()
+    @ObservationIgnored var newest: NewChatRanking?
+    @ObservationIgnored var touched = false
+
+    /// A routing result: the rows move and the top one is highlighted, unless the user has
+    /// moved in the list or typed, so a row never jumps under the user.
+    func offer(_ r: NewChatRanking) {
+        if touched { newest = r } else if r != ranking { ranking = r; index = 0 }
+    }
 
     /// Highlights the row under the pointer, so ⏎ opens the chat you point at.
     func pickUnderPointer() {
@@ -24,20 +43,36 @@ final class PickerState {
         guard let i = rowFrames.first(where: { $0.value.minY <= y && y < $0.value.maxY })?.key,
               i < count, i != index else { return }
         byPointer = true
+        touched = true
         index = i
     }
 
     /// ⌃J, ⌃K, ↑ and ↓: the highlight moves, and the list scrolls to it.
     func move(by step: Int) {
         byPointer = false
+        touched = true
         index = min(max(index + step, 0), max(count - 1, 0)) // the highlight animates itself
     }
 
     /// The list opens (or closes) on this row, with no search.
     func reset(to row: Int) {
         byPointer = false
+        projects = false
         index = row
         query = ""
+    }
+
+    /// The projects, on the first row: the likeliest project (`Store.newChatPickerRows`).
+    func showProjects(fromList: Bool) {
+        byPointer = false
+        projects = false
+        query = ""
+        projects = true
+        projectsFromList = fromList
+        index = 0
+        ranking = NewChatRanking()
+        newest = nil
+        touched = false
     }
 }
 
@@ -53,11 +88,19 @@ struct ChatPicker: View {
     var onMove: ((Int) -> Void)? = nil
 
     var body: some View {
-        let rows = store.pickerRows(query: ui.query)
+        let rows = store.pickerRows(ui)
         VStack(alignment: .leading, spacing: 10) { // room between the search field and the list
-            TextField("", text: $ui.query)
+            TextField("", text: $ui.query, prompt: ui.projects ? Text("New chat in…") : nil)
                 .textFieldStyle(.plain).font(.system(size: 14))
                 .padding(.horizontal, 14).padding(.vertical, 10)
+                // T3's mark of its "New thread in..." level. An overlay, so the text never moves.
+                .overlay(alignment: .trailing) {
+                    if ui.projects {
+                        Image(systemName: "square.and.pencil").font(.system(size: 12))
+                            .foregroundStyle(.secondary).padding(.trailing, 14)
+                            .transition(.blurReplace)
+                    }
+                }
                 .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 16))
                 .glassEffectID("field", in: glass)
                 .onSubmit { onPick(ui.index) }
@@ -67,6 +110,13 @@ struct ChatPicker: View {
                     ZStack(alignment: .topLeading) {
                         PickerHighlight(ui: ui, proxy: proxy)
                         PickerRows(rows: rows, projects: store.projects, ui: ui, onPick: onPick, onMove: onMove)
+                        // ⌘N with no project to show: one line that says why, never a bare beep.
+                        if ui.projects && rows.isEmpty {
+                            Text(store.newChatEmptyReason(query: ui.query))
+                                .font(.system(size: 12)).foregroundStyle(.secondary)
+                                .padding(.horizontal, 10).padding(.vertical, 7)
+                                .transition(.opacity)
+                        }
                     }
                     .coordinateSpace(.named("pickerRows"))
                 }
@@ -95,7 +145,15 @@ struct ChatPicker: View {
             }
         }
         .animation(Motion.content, value: ui.query)
+        .animation(Motion.content, value: ui.projects)
         .onChange(of: rows.count, initial: true) { _, n in ui.count = n }
+    }
+}
+
+extension Store {
+    /// The rows the island's list shows: the chats for its search, or the projects for a new chat.
+    func pickerRows(_ ui: PickerState) -> [JSON] {
+        ui.projects ? newChatPickerRows(query: ui.query, ranking: ui.ranking) : pickerRows(query: ui.query)
     }
 }
 
