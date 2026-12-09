@@ -639,8 +639,12 @@ let strip = !filming ? nil : motion.name == "notice on" ? "strip-notice-appears.
         try? await Task.sleep(for: .seconds(0.8))
         expect("open, the list of chats over the row", Store.ChatCounts(working: 2, question: 1, done: 3))
         panel.setPicker(false)
-        // Two waiting chats: the row says how many and names none, so the counts keep both.
+        // A new approval takes the focus of a calm chat: the row still names the question.
         put(8, status: "idle", request: "approval")
+        try? await Task.sleep(for: .seconds(0.8))
+        expect("open, a new approval took the focus", named)
+        // Back on chat 1, two others wait: the row says how many and names none, so the counts keep both.
+        store.focusedThreadId = Store.key("demo", "t1")
         try? await Task.sleep(for: .seconds(0.8))
         film.still(dir.appendingPathComponent("two-waiting-open.png"))
         expect("open, two waiting chats", Store.ChatCounts(working: 2, question: 1, approve: 1, done: 3))
