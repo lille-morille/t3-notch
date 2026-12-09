@@ -75,6 +75,15 @@ enum Routing {
     }
 
     static let log = Logger(subsystem: Bundle.main.bundleIdentifier ?? "dev.t3notch.app", category: "route")
+
+    /// A chat key in the `route` log: the first 8 characters of its thread id ("new:" and the
+    /// project's for a new chat). Ids only: no title, message or screen content goes to the log.
+    nonisolated static func short(_ key: String?) -> String {
+        guard let key else { return "none" }
+        let new = Store.isNewChat(key)
+        let id = key.split(separator: "/").last.map(String.init) ?? key
+        return (new ? "new:" : "") + String(id.prefix(8))
+    }
 }
 
 // MARK: - The key, in the Keychain
@@ -560,6 +569,24 @@ final class RouteSession {
         self.chats = chats
         self.client = DecisionClient(key: key)
         self.store = store
+        let real = chats.filter { !$0.isNew }
+        Routing.log.notice("""
+            session lastOpened=\(Routing.short(last), privacy: .public) \
+            listed=\(real.first?.key == last, privacy: .public) candidates=\(real.count, privacy: .public) \
+            newChats=\(chats.count - real.count, privacy: .public) \
+            withMessage=\(real.filter { !($0.lastMessage ?? "").isEmpty }.count, privacy: .public) \
+            settled=\(real.filter { $0.status == "settled" }.count, privacy: .public) \
+            openedLastHour=\(real.filter { ($0.openedAt?.timeIntervalSinceNow ?? -.infinity) > -3600 }.count, privacy: .public) \
+            activeLastHour=\(real.filter { ($0.activityAt?.timeIntervalSinceNow ?? -.infinity) > -3600 }.count, privacy: .public)
+            """)
+    }
+
+    /// Why a select start makes no routing session, for the log; nil when it would make one.
+    static func unavailable(_ store: Store) -> String? {
+        if !Routing.enabled { return "routing off" }
+        if RouteKey.read() == nil { return "no key" }
+        if store.targetThreadId == nil { return "no chat" }
+        return nil
     }
 
     /// Select mode started: open the connection while the keys are held, so the call at the
@@ -583,8 +610,31 @@ final class RouteSession {
 
     /// The chat was chosen by hand (the card's list or ⇥). The selection's picture and signals
     /// are still kept, to learn from the choice; no new call is made.
-    func chooseManually() {
+    func chooseManually(_ how: String, chat: String?) {
+        if !manual || chat != chosenByHand {
+            Routing.log.notice("""
+                chosen by hand: \(how, privacy: .public) chat=\(Routing.short(chat), privacy: .public) \
+                lastOpened=\(chat == self.lastOpened, privacy: .public) \
+                shown=\(Routing.short(self.shownPick), privacy: .public)
+                """)
+        }
         manual = true
+        chosenByHand = chat
+    }
+    private var chosenByHand: String?
+    /// The other chat the card showed last (moved or suggested), for the log.
+    var shownPick: String?
+
+    /// For the log: the pick, whether it is the last opened chat, the last opened chat's score
+    /// and rank, and what the card makes of it.
+    nonisolated static func verdictFacts(_ a: RouteAnswer, lastOpened: String) -> String {
+        let p = a.probabilities[a.pick] ?? 0
+        let lo = a.probabilities[lastOpened] ?? 0
+        let rank = (a.ranked.firstIndex { $0.key == lastOpened }).map { String($0 + 1) } ?? "-"
+        let card = a.destination(lastOpened: lastOpened) != nil ? "move"
+            : a.suggestion(lastOpened: lastOpened) != nil ? "suggest" : a.pick == lastOpened ? "stay" : "below-suggest"
+        return "pick=\(a.pick == lastOpened ? "lastOpened" : Routing.short(a.pick)) p=\(String(format: "%.2f", p)) "
+            + "lastOpenedP=\(String(format: "%.2f", lo)) lastOpenedRank=\(rank) options=\(a.probabilities.count) card=\(card)"
     }
 
     /// The picture of a new selection: ask now, so the answer is there before the comment is
@@ -653,7 +703,7 @@ final class RouteSession {
                 self.earlyOutcome = outcome
                 self.trace?.local = local != nil
                 if case .success(let a) = outcome, found.hard == nil { self.trace?.answer = a }
-                Self.note(outcome, stage: "early", jpeg: jpeg)
+                Self.note(outcome, stage: "early", jpeg: jpeg, lastOpened: last)
                 if case .success(let a) = outcome, !self.manual { self.onAnswer?(a) }
             }
             return outcome
@@ -676,7 +726,7 @@ final class RouteSession {
             second = Task.detached(priority: .userInitiated) { [weak self] in
                 let outcome = await client.outcome(s, chats: chats, lastOpened: last)
                 await MainActor.run { [weak self] in
-                    Self.note(outcome, stage: "comment")
+                    Self.note(outcome, stage: "comment", lastOpened: last)
                     if case .success(let a) = outcome { self?.trace?.answer = a; self?.trace?.selection.comment = comment }
                     if case .success(let a) = outcome, self?.manual == false { self?.onAnswer?(a) }
                 }
@@ -696,10 +746,12 @@ final class RouteSession {
             if let answer, self.trace?.hard == false { self.trace?.answer = answer }
             self.trace?.selection.comment = comment
             self.landed(at: to ?? last)
+            let facts = answer.map { Self.verdictFacts($0, lastOpened: last) } ?? "no answer"
             Routing.log.notice("""
                 verdict \(to == nil ? "stay" : "moved", privacy: .public) \
                 after \(Int((ContinuousClock.now - started).seconds * 1000), privacy: .public) ms \
-                answered=\(answer != nil, privacy: .public)
+                answered=\(answer != nil, privacy: .public) to=\(Routing.short(to ?? last), privacy: .public) \
+                comment=\(!comment.isEmpty, privacy: .public) \(facts, privacy: .public)
                 """)
             return to
         }
@@ -715,6 +767,12 @@ final class RouteSession {
         let routedTo = t.answer.map { $0.destination(lastOpened: lastOpened) ?? lastOpened }
         let kind: RouteLearning.Kind = !manual ? .accepted
             : (routedTo.map { $0 != destination } ?? false) ? .corrected : .chosen
+        Routing.log.notice("""
+            landed \(kind.rawValue, privacy: .public) at=\(Routing.short(destination), privacy: .public) \
+            lastOpened=\(destination == self.lastOpened, privacy: .public) \
+            modelPick=\(Routing.short(t.answer?.pick), privacy: .public) hard=\(t.hard, privacy: .public) \
+            local=\(t.local, privacy: .public)
+            """)
         RouteSignals.remember(t.selection, destination, corrected: kind == .corrected)
         // A new chat gets the model the answer chose with it, when the user did not choose by hand.
         if Store.isNewChat(destination) {
@@ -746,7 +804,7 @@ final class RouteSession {
         return trace?.answer == nil ? "stayed" : "model"
     }
 
-    private static func note(_ outcome: Outcome, stage: String, jpeg: Double? = nil) {
+    private static func note(_ outcome: Outcome, stage: String, jpeg: Double? = nil, lastOpened: String) {
         switch outcome {
         case .success(let a):
             Routing.keyState = .works
@@ -757,6 +815,7 @@ final class RouteSession {
                 sure=\(a.isSure, privacy: .public) tokens=\(a.inputTokens ?? -1, privacy: .public) \
                 (\(shrink, privacy: .public)\(a.timing.summary, privacy: .public))
                 """)
+            Routing.log.notice("\(stage, privacy: .public) \(Self.verdictFacts(a, lastOpened: lastOpened), privacy: .public)")
         case .failure(let f):
             if case .refused = f { Routing.keyState = .refused }
             if case .noKey = f {} else if case .refused = f {} else { Routing.keyState = .failing }
