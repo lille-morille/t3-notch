@@ -129,11 +129,12 @@ speed (`Motion.pace`) from an ear with the dot, with the count and with a title,
   both. What is under the pointer comes from `ScreenPicker` (see "The picker").
 - `Sources/T3Notch/Picking/`: the picker (`ScreenPicker.swift`), its sources (`AXSource.swift`,
   `PageSource.swift`, `ImageSource.swift`), the chain they share (`ElementChain.swift`), screen space and pictures
-  (`ScreenFrames.swift`), and `--pick-check` (`PickCheck.swift`).
+  (`ScreenFrames.swift`), text in pictures (`ScreenText.swift`), `--pick-check` (`PickCheck.swift`) and select mode's eval (`SelectCase.swift`,
+  `SelectViz.swift`, `SelectEval.swift`).
 - `Sources/T3Notch/OwnAccessibility.swift`: an Accessibility call to T3 Notch's own process runs in this process,
   on the thread that makes it, and the app's views and SwiftUI's hosting views stop the app off the main thread
   (EXC_BREAKPOINT in `_dispatch_assert_queue_fail`). So every Accessibility call from a background queue that can
-  reach the app's own windows goes through `OwnAccessibility.run`: select mode's sources, the pick reader, the
+  reach the app's own windows goes through `OwnAccessibility.run`: select mode's sources, the text drag, the pick reader, the
   selection read and the new-chat front window read. An accessibility override in a view of the app is
   `nonisolated` and touches the view's state only on the main thread (`EarHitView`, `NotchApplication`).
   `--ax-thread-check <dir>` calls the app's accessibility API from a background thread at every view of every
@@ -394,6 +395,13 @@ started with `open` has its own permissions; one started from a shell uses the s
   screen content asked for ahead, the text selected in the app in front).
 - `point(at:accept:changed:)`, `pickNow(at:accept:then:)` and `select(region:)` pick. The result is
   `current: Pick?` (frame, label, `source`) and `levels: [Pick]`, smallest first.
+- `drag(from:to:)` and `endDrag()` follow a drag. A drag that starts on text selects whole words, from the
+  one under the press to the one under the pointer in reading order, as a text selection does (`dragsText`;
+  the overlay tints each line). It uses Accessibility text ranges where the element's ranges answer for the
+  point (Cocoa text such as TextEdit), and the words read from the picture everywhere else (Safari, whose
+  text markers have no reliable word ends, Chromium and Electron, whose ranges answer 0, and pictures).
+  The words are the pick (`source` `text`), and the record carries their text (`PickContext.pickedText`,
+  `text` in the record, as for an `ocr` pick). A drag that starts elsewhere stays a rectangle.
 - `scroll(_:)`, `move(_:)`, `sibling(_:)` and `step(_:)` grow, shrink and step to a sibling.
 - `capture(around:newWindows:)`, `clip(of:)`, `context(of:)` and `facts(quick:)` give the picture, the
   `Clip` and the element record for the send.
@@ -404,14 +412,35 @@ returns a better one. Their order, timeouts, the tree switches and the merge liv
 - Any window can be picked: other apps', the menu bar, menu bar items, the Dock and T3 Notch's own windows
   (the status dot, the settings window). Only the overlays are never picked and never in a picture
   (`hide(_:)`, `forget(_:)`, `OwnOverlays`). Above the normal window layer the window server's hit test
-  says whose element is under the point, because such windows can be larger than what they show.
+  says whose element is under the point, because such windows can be larger than what they show. T3 Notch's
+  own windows there are never asked about through Accessibility: the picker notes on the main thread which
+  of them take the pointer (`OwnPointerWindows`), picks the front one, and passes the ones that let clicks
+  through (the status dot's drawing). A window over the whole screen whose element at the point is only the
+  window itself (Notification Centre while banners show) is passed too, and the window under it is picked.
 - Electron apps build their page tree after `AXManualAccessibility`. Chromium browsers and apps on the
   Chromium Embedded Framework (Spotify) reject that and take `AXEnhancedUserInterface`. The picker turns
   that on at the first probe in such an app, asks again while the tree builds (up to about 1 s), and turns
   it off at `end()` if it was off before.
-- Where the tree stops at something coarse (no element, one of 150x100 pt or more, an image), `ImageSource`
-  adds parts of the picture taken at the start: the edges near the point joined at six distances, and the
-  flat area of one color. They are `vision` picks. The sent record says `picked_by` (`ax`, `dom`, `vision` or `region`), and
+- Text that Accessibility knows wins as the whole element at any size. A long paragraph is one unit.
+- Where the tree stops at something coarse (no element, a container of 150x100 pt or more, an image),
+  `ImageSource` reads the text in the picture with Vision (`ScreenText.swift`). Text under the pointer gives
+  the word, the line and the paragraph or pill around it. These are `ocr` picks, and they carry the text.
+- A link is one text unit, and so is another inline unit (a code span, a mention, a label in its own
+  color). With the pointer anywhere on it, it wins whole, also when it wraps: a wrapped unit is its line
+  fragments (`ElementChain.parts`; `ScreenPicker.lines` gives the overlay one box per line, not one box
+  that covers other text), and its text is the whole unit (the full URL). With Accessibility, the unit is the `AXLink`; Chromium gives it one frame
+  over both lines, so the fragments come from the picture's words inside that frame. From the picture
+  (`TextLayout.inlineUnit`): a word that starts a URL (`http://`, `https://`, `www.`, or holds `://`) runs to
+  the next space and on over a wrap when it ends its row and the row below starts with more URL characters
+  in the same ink color. Else a run of words in one color unlike the line's text is the unit, over wraps too.
+  Lines join into a paragraph when they have an ink color in common (a line that is mostly a link still
+  holds some body text). Where the ink has no space, words the fast pass split (a long URL) join again.
+  Only where there is no text does it add parts of the picture: the edges near the point joined at six
+  distances, and the flat area of one color. A part whose edge cuts a word is dropped. These are `vision` picks.
+  The accurate pass over the whole screen runs off the main thread when select mode starts (120 to 210 ms on
+  fry). Until it ends, a fast pass reads a 300 pt band of the screen's width around the pointer (11 to 15 ms),
+  and the picker asks again when the full text is in. The sent record says `picked_by` (`ax`, `dom`, `ocr`,
+  `vision` or `region`), and
   routing keeps it as `pickedBy` in its eval cases (`PickFacts` → `RouteSelection`). Scored on 322
   Accessibility boxes in seven apps: 51% at the first level picked, 72% within the levels, 1.3 ms a pick.
   Vision's subject, saliency and rectangle requests found 0 to 12%. SAM 2.1 tiny (Core ML, Apache-2.0)
@@ -423,9 +452,26 @@ no extension calls and no coordinate conversions. A new way of picking is a new 
 `T3Notch --pick-check x,y [x,y ...]` (from `.build/release/`) prints the pick, every level and the windows
 at each point (global points, top-left origin), and quits. It takes no event. Like select mode it puts a
 click-through overlay over the screens (faintly red, so a picture with red in it has the overlay).
-`--pick-dot x,y` adds a small T3 Notch window there, `--pick-shot <file>` saves the frozen picture, and
+`--pick-dot x,y` adds a small T3 Notch window there under a wider click-through one, as the status dot is, `--pick-shot <file>` saves the frozen picture, and
 `--pick-settle` holds the pointer still for 0.8 s at each point. `--pick-context` prints the record a comment
-on the last pick would send and the eval case routing would keep.
+on the last pick would send and the eval case routing would keep. `--pick-drag x,y x,y` drags from one point to
+the other and prints the words, one box per line, and their text.
+
+Select mode's eval (`Picking/SelectCase.swift`, `SelectViz.swift`, `SelectEval.swift`) replays the picker on
+frozen screens. Cases hold real screen content, so they live in `~/.local/share/t3-notch/select-eval/`
+(mode 700/600), never in the repo. Synthetic cases hold made-up text only, so they live in the repo, in
+`scripts/select-eval/`: `--select-synth scripts/select-eval` draws them again (`SelectSynth.swift`), and
+`--select-eval scripts/select-eval/*` runs them. `--select-case <dir> [name=x,y[:kind] ...]` saves the main
+screen, the Accessibility chain at each point and every element on screen, and `--select-add <dir>
+name=x,y[:kind] from=point` adds a point with the chain of another. `--select-expect <dir> name=spec ...` sets
+the box each point should pick (`ax:N`, `line`, `word`, `line+N` or `x,y,w,h`, alternatives joined by `|`, an
+optional `@iou`), the fragments of a wrapped unit (`parts:B+B`, each `B` a box or `word@x,y`) and its text
+(`text:T`, or `text:words@x,y+x,y` for the words read there). `--select-eval [dir ...] [--logic fast]`
+prints one table: the source that won, the box, its overlap with the expected box (over the fragments, when
+there are some) and the result (pass, cut, small, big, miss, or text when the box passes and the text does
+not). A box whose edge runs through a word's ink always fails. `--logic fast` scores the first answer, from
+the fast text pass. `--select-inspect <dir> name|x,y ...` prints the text and the pick at points, and
+`--select-viz <dir>` draws what each source finds.
 
 ## Moving a draft
 

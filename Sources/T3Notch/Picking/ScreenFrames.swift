@@ -140,6 +140,26 @@ enum OwnOverlays {
     }
 }
 
+/// T3 Notch's windows that take the pointer now, overlays left out. A clear window that takes
+/// the pointer (the status dot's hit area) is what a click there reaches; a window that lets
+/// clicks through (the dot's drawing, larger than the dot) is not. Set on the main thread
+/// before each probe, read on the probe's queue, so the picker never has to ask its own app
+/// through Accessibility (its main thread may be too busy to answer in time).
+enum OwnPointerWindows {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var value: Set<CGWindowID> = []
+
+    static var ids: Set<CGWindowID> {
+        lock.lock(); defer { lock.unlock() }; return value
+    }
+
+    @MainActor static func update() {
+        let now = Set(NSApp.windows.filter { $0.isVisible && !$0.ignoresMouseEvents && $0.alphaValue > 0 }
+            .map { CGWindowID($0.windowNumber) })
+        lock.lock(); value = now; lock.unlock()
+    }
+}
+
 extension CGRect {
     /// True when the two frames look the same on screen (less than 2pt apart on each side).
     func isSame(as o: CGRect) -> Bool {
