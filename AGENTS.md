@@ -57,7 +57,8 @@ animate `NotchShape.progress` only. The body starts as the whole closed bar (the
   the same way: the defaults key `headerInfo` or the launch argument `-headerInfo b` (`a` as before; `b` the
   other chats by state, `Store.otherCounts()`; `c` this chat's model and turn time; `d` the project left and
   the counts right). `HeaderCounts` reads every chat, so keep it a child view: the island must not draw
-  again on each chat change.
+  again on each chat change. `--ear-check <dir> --ear-variant d --ear-header` writes a still of each
+  variant (short and long title, peek and open) on a fake list of chats, and `sheet.png` with them side by side.
 - `Sources/T3Notch/EarCheck.swift`: `--ear-check <dir> [--ear-variant a|b|c|d|all] [--ear-no-film]` puts the
   ear and the island through every motion that involves the ear (dot, count, notice, open, close, peek) on a
   fake store, measures the black shape's reach on each frame of the display (120 a second; from pixels for
