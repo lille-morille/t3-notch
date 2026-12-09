@@ -616,9 +616,9 @@ let strip = !filming ? nil : motion.name == "notice on" ? "strip-notice-appears.
             // Old chats: none of them counts.
             put(5, status: "failed", ended: 300, seen: 200, ["lastError": "boom"])               // failed, seen since
             put(6, status: "failed", ended: 30, ["archivedAt": at(10)])                           // failed, archived
-            put(7, status: "failed", ended: 30, ["settledAt": at(10)])                            // failed, settled
+            put(7, status: "failed", ended: 30, ["settledOverride": "settled", "settledAt": at(10)]) // failed, settled
             put(8, status: "failed", ended: 30, ["lastErrorClass": "usage_limit"])               // a usage limit
-            put(9, status: "running", ["settledAt": at(10)])                                      // runs, settled
+            put(9, status: "running", ["settledOverride": "settled", "settledAt": at(10)])        // runs, settled
             put(10, status: "running", ["snoozedUntil": .string(stamps.string(from: now.addingTimeInterval(3600)))]) // runs, snoozed
             put(11, status: "running", ["lineage": ["parentThreadId": "t2"]])                     // a child of chat 2
             for i in 12..<16 { put(i, status: "idle", ended: Double(i), seen: 400) }             // finished, never opened again
@@ -689,6 +689,81 @@ let strip = !filming ? nil : motion.name == "notice on" ? "strip-notice-appears.
         for i in 12..<16 { store.demoApply(["kind": "thread.removed", "threadId": .string("t\(i)")]) }
         store.focusedThreadId = Store.key("demo", "t0")
         print("  header: stills in \(dir.path)")
+        return failures + (await places(store))
+    }
+
+    /// Every place that shows a chat's state reads `Store.chatState` and `Store.shown`, as T3's
+    /// sidebar does: the list rows' words, the ear's count, the elsewhere row's words, and the
+    /// dot and its words for the focused chat. Chats 20 and up, removed at the end.
+    private static func places(_ store: Store) async -> [String] {
+        var failures: [String] = []
+        let now = Date()
+        let soon = JSON.string(stamps.string(from: now.addingTimeInterval(3600)))
+        let seen = JSON.string(stamps.string(from: now.addingTimeInterval(60)))
+        func chat(_ i: Int, _ status: String, _ request: String? = nil, _ more: [String: JSON] = [:]) -> JSON {
+            guard case .object(var o) = row(i, status: status, request: request) else { return .null }
+            o.merge(more) { $1 }
+            return .object(o)
+        }
+        // The list rows: T3's words, settled chats too.
+        let rows: [(String, JSON, String?)] = [
+            ("a usage limit", chat(20, "failed", nil, ["lastErrorClass": "usage_limit"]), "Limited"),
+            ("a failure not seen", chat(20, "failed"), "Failed"),
+            ("a failure seen since", chat(20, "failed", nil, ["lastVisitedAt": seen]), nil),
+            ("a settled failure seen since", chat(20, "failed", nil, ["lastVisitedAt": seen, "settledOverride": "settled"]), nil),
+            ("a sign-in refresh", chat(20, "idle", "auth_refresh"), nil),
+            ("a question the run works past", chat(20, "running", nil, ["pendingRuntimeRequest":
+                ["id": "r20", "kind": "user_input", "blocking": false]]), "Awaiting Input"),
+            ("an approval", chat(20, "running", "approval"), "Pending Approval"),
+            ("a guest's message", chat(20, "idle", nil, ["pendingGuestMessageCount": .number(1)]), "Guest Request"),
+            ("work the agent waits on", chat(20, "running", nil, ["pendingBackgroundTasks": [["kind": "subagent"]]]), "Waiting"),
+            ("a wait on another chat", chat(20, "running", nil, ["blockedOnThreadWait": true]), "Waiting"),
+            ("setting up", chat(20, "preparing"), "Setting up"),
+            ("a run that ended", chat(20, "idle"), nil),
+            ("a chat that never ran", chat(20, "failed", nil, ["latestRunId": .null]), nil),
+        ]
+        for (name, t, want) in rows where Store.chatState(t)?.label.0 != want {
+            failures.append("list row, \(name): \(Store.chatState(t)?.label.0 ?? "no words") instead of \(want ?? "no words")")
+        }
+        func put(_ t: JSON) { store.demoApply(["kind": "thread.updated", "location": "active", "thread": t]) }
+        func focus(_ i: Int) async {
+            store.focusedThreadId = Store.key("demo", "t\(i)")
+            try? await Task.sleep(for: .seconds(0.6))
+        }
+        // The ear's count: only chats T3 shows waiting in its active list.
+        put(chat(21, "running", "approval", ["settledOverride": "settled"]))                       // settled
+        let asked = JSON.string(stamps.string(from: now.addingTimeInterval(-600)))
+        put(chat(22, "running", nil, ["snoozedUntil": soon, "snoozedAt": seen, "pendingRuntimeRequest":   // snoozed, older question
+            ["id": "r22", "kind": "user_input", "createdAt": asked]]))
+        put(chat(23, "running", "approval", ["snoozedUntil": soon]))                                // snoozed: an approval wakes it
+        put(chat(24, "idle", "auth_refresh"))                                                       // a sign-in refresh
+        put(chat(25, "running", nil, ["pendingRuntimeRequest": ["id": "r25", "kind": "user_input", "blocking": false]]))
+        await focus(0)
+        let want = Set([23, 25].map { Store.key("demo", "t\($0)") })
+        if Set(store.waiting) != want {
+            failures.append("ear count: \(store.waiting.sorted()) instead of \(want.sorted())")
+        }
+        // The elsewhere row's words: what each waiting chat asks.
+        for (i, words) in [(23, "Approve"), (25, "Question")] where store.asks(Store.key("demo", "t\(i)")) != words {
+            failures.append("elsewhere row, chat \(i): \(store.asks(Store.key("demo", "t\(i)"))) instead of \(words)")
+        }
+        for i in 21...25 { store.demoApply(["kind": "thread.removed", "threadId": .string("t\(i)")]) }
+        // The dot and its words for the focused chat: a usage limit is not a failure.
+        put(chat(26, "failed", nil, ["lastErrorClass": "usage_limit", "title": "Limited chat"]))
+        await focus(26)
+        if store.indicator == .failed { failures.append("dot, a usage limit: red as a failure") }
+        if !store.dotCause().words.hasPrefix("Usage limit reached") {
+            failures.append("dot words, a usage limit: \(store.dotCause().words)")
+        }
+        put(chat(26, "failed", nil, ["lastVisitedAt": seen, "settledOverride": "settled"]))
+        try? await Task.sleep(for: .seconds(0.6))
+        if store.indicator == .failed { failures.append("dot, a settled failure seen since: red") }
+        put(chat(26, "failed"))
+        try? await Task.sleep(for: .seconds(0.6))
+        if store.indicator != .failed { failures.append("dot, a failure not seen: \(store.indicator) instead of red") }
+        store.demoApply(["kind": "thread.removed", "threadId": "t26"])
+        await focus(0)
+        print("  header: \(rows.count) list rows, ear count, elsewhere words, dot checked"); fflush(stdout)
         return failures
     }
 
@@ -805,15 +880,18 @@ let strip = !filming ? nil : motion.name == "notice on" ? "strip-notice-appears.
         row(i, status: i == 0 ? "running" : "idle", request: waits ? "approval" : nil)
     }
 
-    /// A chat row with this run status and, if any, a request of this kind.
+    /// A chat row with this run status and, if any, a request of this kind. "idle" is a run
+    /// that ended: T3 sends "completed" for it (a thread at "idle" shows as waiting).
     private static func row(_ i: Int, status: String, request: String?, title: String? = nil) -> JSON {
         let stamp = stamps.string(from: Date().addingTimeInterval(Double(-i * 600)))
+        let runs: Set<String> = ["preparing", "starting", "running", "waiting"]
+        let status = status == "idle" ? "completed" : status
         return .object([
 "id": .string("t\(i)"), "title": .string(title ?? (i == 0 ? "Make the notch calm" : "Chat number \(i)")), "projectId": .string("p\(i % 3)"),
             "providerInstanceId": "claudeAgent", "lineage": ["parentThreadId": .null],
             "createdAt": .string(stamp), "updatedAt": .string(stamp), "latestUserMessageAt": .string(stamp),
             "latestRunStartedAt": .string(stamp), "latestRunCompletedAt": .null,
-"status": .string(status), "activityRunStatus": .string(status),
+"status": .string(status), "activityRunStatus": runs.contains(status) ? .string(status) : .null,
             "deletedAt": .null, "archivedAt": .null, "settledAt": .null, "pinnedAt": .null,
             "branch": .null, "opens": ["openedAt": .number(Date().timeIntervalSince1970 * 1000)],
 "pendingRuntimeRequest": request.map { ["id": .string("r\(i)\($0)"), "kind": .string($0), "blocking": true] } ?? .null,

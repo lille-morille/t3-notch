@@ -56,13 +56,19 @@ animate `NotchShape.progress` only. The body starts as the whole closed bar (the
 - `Sources/T3Notch/HeaderCounts.swift`: the island's top row. The chat's title has its own line under the
   notch; the left wing has the project (`HeaderProject`) and, open, the other chats by state
   (`HeaderCounts`, `Store.otherCounts`), which are in the right wing in the peek: question, approve, failed
-  and working, only as T3's sidebar shows that state now (`Store.headerState`, from T3's
-  `resolveSidebarRowStatus`), for chats of its active list: not settled, snoozed, archived or a child, and a
-  failure only until T3 has shown the chat since. The counts leave out the waiting chat that the elsewhere
-  row names ("Question: <chat>"): each fact shows once. `--header-live [--titles]` prints the counts on the
-  real chats, read-only, and why the others do not count. `HeaderCounts` reads
-  every chat, so keep it a child view: the island must not draw again on each chat change.
-  `--ear-check <dir> --ear-variant d --ear-header` runs only the top row's pass of the ear check.
+  and working, for chats of T3's active list (`Store.shown`: not settled, snoozed, archived or a child). The
+  counts leave out the waiting chat that the elsewhere row names ("Question: <chat>"): each fact shows once.
+  `HeaderCounts` reads every chat, so keep it a child view: the island must not draw again on each chat
+  change. `--ear-check <dir> --ear-variant d --ear-header` runs only the top row's pass of the ear check.
+- One status rule: every place that shows a chat's state reads `Store.chatState` (T3's
+  `resolveSidebarRowStatus`: a usage limit is "Limited", not a failure; a failure shows only until T3 shows
+  the chat again) and `Store.shown` (T3's `resolveSidebarThreadSection`: settled only by
+  `settledOverride`). The places: the list rows (`ThreadRow.status`, words in `ChatState.label`), the top
+  row's counts, the ear's count and its waiting set (`Store.waits`), the elsewhere row (`Store.asks`), and
+  the dot and its words (`Store.indicator(for:)`, `dotCause`). Do not add a second rule. The ear's done dot
+  stays event based (`unseenReply`, `doneElsewhere`). `--header-live [--titles]` prints, on the real chats
+  and read-only, how many chats each place shows other than the rules before it. The header pass of the ear
+  check checks each place on fixtures.
 - `Sources/T3Notch/EarCheck.swift`: `--ear-check <dir> [--ear-variant a|b|c|d|all] [--ear-no-film]` puts the
   ear and the island through every motion that involves the ear (dot, count, notice, open, close, peek) on a
   fake store, measures the black shape's reach on each frame of the display (120 a second; from pixels for

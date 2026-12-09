@@ -58,7 +58,7 @@ final class Store {
         rows[key] = row
         routeIndex.set(key, row)
         if key == focusedThreadId { targetRevision &+= 1 }
-        let waits = row.map(Self.waits) ?? false
+        let waits = row.map { Self.waits($0) } ?? false
         if waits != waitingKeys.contains(key) {
             if waits { waitingKeys.insert(key) } else { waitingKeys.remove(key) }
             waitingRevision &+= 1
@@ -77,7 +77,8 @@ final class Store {
         rowCounts = [:]
         for key in new.keys { if let env = key.split(separator: "/").first { rowCounts[String(env), default: 0] += 1 } }
         targetRevision &+= 1
-        let waits = Set(new.compactMap { Self.waits($0.value) ? $0.key : nil })
+        let now = Date().timeIntervalSince1970 * 1000
+        let waits = Set(new.compactMap { Self.waits($0.value, now: now) ? $0.key : nil })
         if waits != waitingKeys {
             waitingKeys = waits
             waitingRevision &+= 1
@@ -107,9 +108,10 @@ final class Store {
     private var waitingRevision = 0
 
     /// A chat of the list that waits for a blocking approval or answer.
-    private static func waits(_ t: JSON) -> Bool {
-        let request = t["pendingRuntimeRequest"]
-        return request["id"].string != nil && (request["blocking"].bool ?? true) && listed(t)
+    /// It waits for your answer or approval, as T3's sidebar shows it, and shows in its lists.
+    static func waits(_ t: JSON, now: Double = Date().timeIntervalSince1970 * 1000) -> Bool {
+        let state = chatState(t)
+        return (state == .approval || state == .input) && shown(t, now: now)
     }
 
     /// Projects of every environment, by `key(env, id)`.
@@ -507,12 +509,13 @@ final class Store {
     private func computeIndicator() -> Indicator {
         // Always at least a grey dot, so the overlay can be opened with the mouse.
         guard connection == .connected, targetThread != nil else { return protocolBreak != nil ? .broken : .idle }
-        if let request = pendingRequest { return request.kind == "user_input" ? .awaitingInput : .needsYou }
+        let state = targetState
+        if state == .input { return .awaitingInput }
+        if state == .approval { return .needsYou }
         if protocolBreak != nil { return .broken }
         // Another chat waits for you: that weighs more than this chat's run.
         if !waitingElsewhere.isEmpty { return .needsYou }
-        if isTargetActive { return .running }
-        if targetStatus == "failed" { return .failed }
+        if let own = Self.indicator(for: state, targetThread) { return own }
         if unseenReply || !doneElsewhere.isEmpty { return .done }
         return .idle
     }
@@ -521,11 +524,28 @@ final class Store {
     /// protocol break, which the island shows on rows of their own.
     var targetIndicator: Indicator {
         guard connection == .connected, targetThread != nil else { return .idle }
-        if let request = pendingRequest { return request.kind == "user_input" ? .awaitingInput : .needsYou }
-        if isTargetActive { return .running }
-        if targetStatus == "failed" { return .failed }
+        let state = targetState
+        if state == .input { return .awaitingInput }
+        if state == .approval { return .needsYou }
+        if let own = Self.indicator(for: state, targetThread) { return own }
         if unseenReply, unseenReplyKey == nil || unseenReplyKey == targetThreadId { return .done }
         return .idle
+    }
+
+    /// The focused chat's state (`chatState`).
+    var targetState: ChatState? { targetThread.flatMap(Self.chatState) }
+
+    /// The dot for a chat's work or failure, from `chatState`: working and setting up run, as
+    /// does waiting on another chat inside the turn (T3's window title says "Working" then); a
+    /// failure is red. A usage limit or a guest's request has no colour of its own: the words
+    /// say it (`dotCause`).
+    static func indicator(for state: ChatState?, _ t: JSON?) -> Indicator? {
+        switch state {
+        case .preparing, .working: .running
+        case .waiting: t?["blockedOnThreadWait"].bool == true ? .running : nil
+        case .failed: .failed
+        default: nil
+        }
     }
 
     /// What the dot says, in words, and the chat it is about.
@@ -545,15 +565,21 @@ final class Store {
             case .t3NotRunning: return DotCause(words: "T3 is not running")
             case .connecting: return DotCause(words: "Connecting to T3")
             case .failed: return DotCause(words: "Can't reach T3")
-            case .connected: return target == nil ? DotCause(words: "No chat chosen") : DotCause(words: "Idle: \(title(target))", key: target)
+            case .connected:
+                guard target != nil else { return DotCause(words: "No chat chosen") }
+                switch targetState {
+                case .limited: return DotCause(words: "Usage limit reached: \(title(target))", key: target)
+                case .request: return DotCause(words: "Guest request: \(title(target))", key: target)
+                default: return DotCause(words: "Idle: \(title(target))", key: target)
+                }
             }
         case .broken:
             return DotCause(words: "T3 protocol changed")
         case .awaitingInput, .needsYou:
             // The count beside the dot is this number: the words say what it counts.
 if waitingCount >= 2 { return DotCause(words: "\(waitingCount) chats wait for you") }
-            if let request = pendingRequest, let target {
-                return DotCause(words: "\(request.kind == "user_input" ? "Question" : "Approve"): \(title(target))", key: target)
+            if let target, let state = targetState, state == .input || state == .approval {
+                return DotCause(words: "\(state == .input ? "Question" : "Approve"): \(title(target))", key: target)
             }
             return elsewhereCause() ?? DotCause(words: "A chat waits for you")
         case .running:
@@ -585,14 +611,14 @@ if doneElsewhere.count >= 2 { return DotCause(words: "\(doneElsewhere.count) cha
 
     /// What a waiting chat asks of you: an answer or an approval.
     func asks(_ key: String) -> String {
-        threads[key]?["pendingRuntimeRequest"]["kind"].string == "user_input" ? "Question" : "Approve"
+        threads[key].map(Self.chatState) == .input ? "Question" : "Approve"
     }
 
-    /// The other chats of the list by state, for the island's top row (`HeaderCounts`): only what
-    /// T3's sidebar shows as that state now (`headerState`), for chats in its active list.
-    /// Questions and approvals are the chats of `waiting` (the ear's count), less the focused
-    /// one and `leaving`, the chat the island's elsewhere row already names. Counted once per
-    /// change of the chat list, only while the island shows it.
+    /// The other chats of the list by state, for the island's top row (`HeaderCounts`): what
+    /// `chatState` says, for chats `shown` in T3's lists. Questions and approvals are the chats
+    /// of `waiting` (the ear's count), less the focused one and `leaving`, the chat the island's
+    /// elsewhere row already names. Counted once per change of the chat list, only while the
+    /// island shows it.
     struct ChatCounts: Equatable {
         var working = 0, question = 0, approve = 0, failed = 0
     }
@@ -610,55 +636,102 @@ if doneElsewhere.count >= 2 { return DotCause(words: "\(doneElsewhere.count) cha
                 if asks(key) == "Question" { counts.question += 1 } else { counts.approve += 1 }
                 continue
             }
-            switch Self.headerState(t, now: now) {
-            case .working: counts.working += 1
+            guard Self.shown(t, now: now) else { continue }
+            switch Self.chatState(t) {
+            case .preparing, .working: counts.working += 1
             case .failed: counts.failed += 1
-            case nil: break
+            default: break
             }
         }
         countsCache = (shellVersion, target, leaving, waitingRevision, counts)
         return counts
     }
 
-    enum HeaderState { case working, failed }
+    // MARK: - A chat's state: T3's one rule
 
-    /// What T3's sidebar row shows for a chat that does not wait for you, when that is work or a
-    /// failure (`resolveSidebarRowStatus` on `presentThreadShell`), else nil. Only chats of the
-    /// active list count: not archived, deleted, settled, snoozed or a child shown under its
-    /// parent. A failure counts until T3 has shown the chat after it (`hasUnseenRunFailure`); a
-    /// usage limit is not a failure.
-    static func headerState(_ t: JSON, now: Double) -> HeaderState? {
-        guard listed(t), !t["pinnedAt"].isNull || isActiveRow(t, now: now) else { return nil }
+    /// A chat's state as T3's sidebar row shows it. Every place in the app that shows a chat's
+    /// state reads `chatState`: the rows of the list of chats, the top row's counts, the ear's
+    /// count and dot, the elsewhere row and the hover words. So they can not differ.
+    enum ChatState: Equatable {
+        case approval, input, request, waiting, preparing, working, limited, failed
+    }
+
+    /// T3's `resolveSidebarRowStatus` on `presentThreadShell` (T3 `4f7c529`): nil is T3's
+    /// "ready", a chat with no state to show. A usage limit is "limited", not a failure, also
+    /// once seen; a failure shows until T3 has shown the chat after it (`hasUnseenRunFailure`).
+    /// Without a subagent's request rolled up to its parent, which needs the child chats.
+    static func chatState(_ t: JSON) -> ChatState? {
+        let request = t["pendingRuntimeRequest"]
+        if request.object != nil {
+            // `hasPendingUserInput`, async questions too; `hasPendingApprovals`, not a sign-in refresh.
+            let kind = request["kind"].string
+            if kind == "user_input" { return .input }
+            if kind != "auth_refresh" { return .approval }
+        }
+        if (t["pendingGuestMessageCount"].double ?? 0) > 0 { return .request }
         let status = t["status"].string ?? ""
         // `shellRuntime`: background work the agent waits on parks the run at idle.
         let tasks = t["pendingBackgroundTasks"].array ?? []
         let parked = status != "failed" && tasks.contains {
             $0["awaited"].bool == true || ["subagent", "background_task"].contains($0["kind"].string ?? "")
         }
-        guard !t["latestRunId"].isNull || parked else { return nil }
+        // A chat that never ran has no runtime. (A row without the field, from a check, has run.)
+        if case .null? = t.object?["latestRunId"], !parked { return nil }
         let runtime = parked ? "idle" : (t["activityRunStatus"].string ?? status)
         switch runtime {
-        case "running" where t["blockedOnThreadWait"].bool == true: return nil // T3's "waiting"
-        case "preparing", "queued", "starting", "running", "waiting": return .working
+        case "running" where t["blockedOnThreadWait"].bool == true: return .waiting
+        case "preparing": return .preparing
+        case "queued", "starting", "running", "waiting": return .working
+        case "idle": return .waiting
         case "failed":
-            if t["lastErrorClass"].string == "usage_limit" { return nil }
-            // The latest run failed: it counts until T3 has shown the chat after it.
+            if t["lastErrorClass"].string == "usage_limit" { return .limited }
             guard status == "failed" else { return .failed }
-            guard let seen = t["lastVisitedAt"].epochMs else { return .failed }
-            let failedAt = t["latestRunCompletedAt"].epochMs ?? t["latestRunStartedAt"].epochMs ?? t["latestRunRequestedAt"].epochMs
-            return failedAt.map { $0 > seen } ?? true ? .failed : nil
+            return unseenFailure(t) ? .failed : nil
         default: return nil
         }
     }
 
-    /// Not settled or snoozed, so it shows in the sidebar's active list.
+    /// T3's `hasUnseenRunFailure`: the failed run ended after T3 last showed the chat. An older
+    /// server sends no end time: T3 takes the row's `updatedAt` then (`presentThreadShell`).
+    private static func unseenFailure(_ t: JSON) -> Bool {
+        guard let seen = t["lastVisitedAt"].epochMs else { return true }
+        let ended = t.object?["latestRunCompletedAt"] == nil ? t["updatedAt"].epochMs : t["latestRunCompletedAt"].epochMs
+        let failedAt = ended ?? t["latestRunStartedAt"].epochMs ?? t["latestRunRequestedAt"].epochMs
+        return failedAt.map { $0 > seen } ?? true
+    }
+
+    /// The chat shows in T3's pinned or active list: a top-level chat (`listed`), not settled
+    /// and not snoozed (`resolveSidebarThreadSection`). The counts and the ear count only
+    /// these; the list of chats shows the others too, below.
+    static func shown(_ t: JSON, now: Double) -> Bool {
+        listed(t) && isActiveRow(t, now: now)
+    }
+
+    /// Not settled or snoozed, as T3's sidebar: settled is `settledOverride` "settled" (the
+    /// server's auto-settle sets it too); a snooze ends at its time, or early when the chat
+    /// raises its hand (`effectiveSnoozed`).
     static func isActiveRow(_ t: JSON, now: Double) -> Bool {
-        if let until = t["snoozedUntil"].epochMs, until > now { return false }
-        switch t["settledOverride"].string {
-        case "settled": return false
-        case "unsettled": return true
-        default: return t["settledAt"].isNull
+        if t["settledOverride"].string == "settled" { return false }
+        return !snoozed(t, now: now)
+    }
+
+    /// T3's `effectiveSnoozed` with `threadRaisedHandWhileSnoozed`: an approval, a guest, a
+    /// question newer than the snooze, or a failure after it ends the snooze early.
+    private static func snoozed(_ t: JSON, now: Double) -> Bool {
+        guard let until = t["snoozedUntil"].epochMs, until > now else { return false }
+        let request = t["pendingRuntimeRequest"], snoozedAt = t["snoozedAt"].epochMs
+        if request.object != nil {
+            if request["kind"].string != "user_input" { return false }
+            guard let snoozedAt, let asked = request["createdAt"].epochMs, asked <= snoozedAt else { return false }
         }
+        if (t["pendingGuestMessageCount"].double ?? 0) > 0 { return false }
+        let runtime = t["activityRunStatus"].string ?? t["status"].string
+        if runtime == "failed" {
+            guard let snoozedAt else { return false }
+            let failedAt = t["status"].string == "failed" ? t["latestRunCompletedAt"].epochMs : t["updatedAt"].epochMs
+            if failedAt.map({ $0 > snoozedAt }) ?? false { return false }
+        }
+        return true
     }
 
     /// The chat of `keys` that changed last.
@@ -1595,7 +1668,8 @@ if doneElsewhere.count >= 2 { return DotCause(words: "\(doneElsewhere.count) cha
         let wasRequest = old?["pendingRuntimeRequest"]["id"].string
         let request = new["pendingRuntimeRequest"]
         guard id == targetThreadId else {
-            if let rid = request["id"].string, rid != wasRequest, request["blocking"].bool ?? true {
+            // Only a chat the ear counts (`waits`): not a settled one T3 hides.
+            if let rid = request["id"].string, rid != wasRequest, request["blocking"].bool ?? true, Self.waits(new) {
                 onAttentionElsewhere?(id)
             }
             let active: Set<String> = ["preparing", "queued", "starting", "running", "waiting"]
