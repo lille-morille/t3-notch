@@ -112,6 +112,13 @@ final class ScreenPicker {
         frozen.first { $0.rect == screen }?.image
     }
 
+    /// The newest picture of one screen: the frozen one, else the one taken when select mode
+    /// began (picks are read from it). A text pick draws its glyphs again from it.
+    func picture(for screen: CGRect) -> CGImage? {
+        image(for: screen) ?? startShots.first { $0.rect == screen }?.image
+    }
+    @ObservationIgnored private var startShots: [FrozenScreen] = []
+
     // MARK: Starting and ending
 
     /// Select mode starts: asks for the screen content ahead of the click, freezes the screens
@@ -129,6 +136,7 @@ final class ScreenPicker {
                 let shots = await ScreenCapture.screens(await shareable?.value, island: true)
                 guard let self, accept(), !shots.isEmpty else { return }
                 queue.run({ queue.image.use(shots) }) { _ in }
+                self.startShots = shots
                 guard freeze else { return }
                 self.frozenWindows = windows
                 withAnimation(Motion.hold) {
@@ -166,6 +174,7 @@ final class ScreenPicker {
 
     /// Picking ends.
     func end() {
+        startShots = []
         shareable?.cancel()
         cancelPending()
         lastPoint = nil // no more asking again while a tree builds
@@ -266,10 +275,12 @@ final class ScreenPicker {
             let g = generation
             dragNext = q
             dragBusy = true
-            queue.run({ [queue] in queue.beginTextDrag(at: start) }) { [weak self] chain in
+            dragFlow = nil
+            queue.run({ [queue] in queue.beginTextDrag(at: start) }) { [weak self] begun in
                 guard let self, self.generation == g, self.dragStart == start else { return }
-                self.dragChain = chain
-                self.dragsText = chain != nil
+                self.dragChain = begun?.chain
+                self.dragFlow = begun?.flow
+                self.dragsText = begun != nil
                 self.dragBusy = false
                 self.extendDrag()
             }
@@ -279,10 +290,15 @@ final class ScreenPicker {
         extendDrag()
     }
 
+    /// The text flow under the drag's start (`DragSwitch`), once known; it grows as more of
+    /// the screen's text is read. Nil off text.
+    private(set) var dragFlow: TextFlow?
+
     /// The drag ended. The words stay the pick when it went over text; else nothing is kept.
     func endDrag() {
         dragStart = nil
         dragNext = nil
+        dragFlow = nil
         if dragsText != true { textRun = nil }
         queue.run({ [queue] in queue.textDrag.end() }) { _ in }
     }
@@ -293,21 +309,26 @@ final class ScreenPicker {
         dragNext = nil
         dragBusy = true
         let start = dragStart
-        queue.run({ [queue] in queue.textDrag.extend(to: q) }) { [weak self] run in
+        queue.run({ [queue] in (queue.textDrag.extend(to: q), queue.textDrag.flow) }) { [weak self] answer in
             guard let self else { return }
             self.dragBusy = false
             guard self.dragStart == start || start == nil else { return }
-            if let run { self.textRun = run }
+            if let run = answer.0 { self.textRun = run }
+            if let flow = answer.1, self.dragStart != nil { self.dragFlow = flow }
             self.extendDrag()
         }
     }
 
-    /// The pick's line boxes when it is more than one box: words dragged over, or a link or
-    /// other inline unit that wraps. The overlay outlines these in place of the frame.
-    var lines: [CGRect]? {
-        if let textRun { return textRun.lines.count > 1 ? textRun.lines : nil }
-        guard region == nil, preset == nil, let h = selection, let i = index(of: h) else { return nil }
-        return chainParts.indices.contains(i) ? chainParts[i] : nil
+    /// The pick's text line fragments when the pick is text: the words dragged over, the text
+    /// selected in the app, or a level that is text (a word, a line, a paragraph, a link). Nil
+    /// when the pick is not text (an element, a picture part, a dragged region). The overlay
+    /// draws these as a text selection and every other pick as a box.
+    var textFragments: [CGRect]? {
+        if let textRun { return textRun.lines }
+        if region != nil { return nil }
+        if let preset { return preset.frames.first.map { [$0] } }
+        guard let h = selection, let i = index(of: h) else { return nil }
+        return chainLines.indices.contains(i) ? chainLines[i] : nil
     }
 
     /// The text of the level at `frame` (the read text or the link's URL), for `--pick-check`.
@@ -397,6 +418,20 @@ final class ScreenPicker {
     /// outwards. It stops at both ends, and at a level that would show the same frame.
     func step(_ step: Int) {
         guard step != 0, !chain.isEmpty else { return }
+        // Dragged words: one level up is the smallest level that holds them (the line, the
+        // paragraph, an element); there is nothing smaller.
+        if let run = textRun, region == nil {
+            let words = run.bounds.insetBy(dx: 2, dy: 2)
+            guard step > 0, let i = chain.indices.first(where: { rect(at: $0)?.contains(words) == true }), let next = rect(at: i) else {
+                haptics.limit(step > 0 ? .top : .bottom)
+                return
+            }
+            textRun = nil
+            depth = i
+            anchor = next
+            haptics.step(depth: i)
+            return
+        }
         let current = level
         let target = min(max(current + step, 0), chain.count - 1)
         guard let now = rect(at: current), let next = rect(at: target), !next.isSame(as: now) else {
@@ -553,6 +588,8 @@ final class ScreenPicker {
     @ObservationIgnored private var chainTexts: [String?] = []
     /// The line boxes of each level that wraps (a link over two lines), nil elsewhere.
     private var chainParts: [[CGRect]?] = []
+    /// The text line fragments of each level that is text, nil elsewhere (`ElementChain.lines`).
+    private var chainLines: [[CGRect]?] = []
     /// The drag over text: where it started, the newest point not yet asked about, whether an
     /// answer is on its way, and the chain where it started (for the pick's context).
     @ObservationIgnored private var dragStart: CGPoint?
@@ -602,17 +639,20 @@ final class ScreenPicker {
     private func setChain(_ result: ElementChain) {
         probe = result
         let labels = result.labels.count == result.frames.count ? result.labels : result.frames.map { _ in nil }
-        var unique: [(CGRect, AXUIElement?, String?, DOMNode?, Bool, String?, [CGRect]?)] = []
+        var unique: [(CGRect, AXUIElement?, String?, DOMNode?, Bool, String?, [CGRect]?, [CGRect]?)] = []
         for (i, r) in result.frames.enumerated().reversed() where !unique.contains(where: { $0.0.isSame(as: r) }) {
+            // A text element whose lines the picture did not give (no screen recording) is
+            // drawn as one line.
+            let lines = result.lines(at: i) ?? (ImageSource.textRoles.contains(result.role(at: i) ?? "") ? [r] : nil)
             unique.append((r, result.elements.indices.contains(i) ? result.elements[i] : nil, labels[i], result.dom(at: i),
-                           result.isPicture(at: i), result.text(at: i), result.parts(at: i)))
+                           result.isPicture(at: i), result.text(at: i), result.parts(at: i), lines))
         }
         unique.reverse()
         // One level above the window: the whole screen it is on.
         if let outer = unique.last?.0,
            let screen = screens.max(by: { area($0.intersection(outer)) < area($1.intersection(outer)) }),
            !unique.contains(where: { $0.0.isSame(as: screen) }) {
-            unique.append((screen, nil, "Screen", nil, false, nil, nil))
+            unique.append((screen, nil, "Screen", nil, false, nil, nil, nil))
         }
         chain = unique.map(\.0)
         chainElements = unique.map(\.1)
@@ -621,6 +661,7 @@ final class ScreenPicker {
         chainPicture = unique.map(\.4)
         chainTexts = unique.map(\.5)
         chainParts = unique.map(\.6)
+        chainLines = unique.map(\.7)
         preferred = result.preferred.flatMap { p in
             result.frames.indices.contains(p) ? chain.firstIndex(where: { $0.isSame(as: result.frames[p]) }) : nil
         }
@@ -741,11 +782,16 @@ private final class ProbeQueue: @unchecked Sendable {
 
     let textDrag = TextDrag()
 
-    /// Starts a drag over text at `p`, on the queue: the chain there when text is under it.
-    func beginTextDrag(at p: CGPoint) -> ElementChain? {
+    /// Starts a drag over text at `p`, on the queue: the chain there and the text flow from
+    /// `p` when text is under it.
+    func beginTextDrag(at p: CGPoint) -> (chain: ElementChain, flow: TextFlow?)? {
         let chain = sources.reduce(ElementChain()) { $1.refine($0, at: p) }
         guard chain.pid != 0 else { return nil }
-        return textDrag.begin(at: p, chain: chain, lines: { [image] q in image.textRuns(near: q) }) ? chain : nil
+        let control = ImageSource.controlRoles.contains(chain.role(at: 0) ?? "") ? chain.frames.first : nil
+        let window = chain.window
+        let started = textDrag.begin(at: p, chain: chain, lines: { [image] q in image.textRuns(near: q) },
+                                     flow: { [image] start, known in image.textFlow(from: start, window: window, control: control, known: known) })
+        return started ? (chain, textDrag.flow) : nil
     }
 
     /// Runs `work` on the queue and hands its result to `done` on the main thread.

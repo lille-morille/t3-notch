@@ -32,43 +32,75 @@ final class TextDrag {
     private var start = CGPoint.zero
     private var startIndex = 0
 
+    /// The text the drag selects in (`DragSwitch`): the flow under the press. The words stay
+    /// in it, and a pointer outside it counts as its nearest edge.
+    private(set) var flow: TextFlow?
+    /// The flow and its lines from the press, given the picture's lines known so far.
+    private var flowOf: ((CGPoint, [ScreenText.Line]) -> (flow: TextFlow, lines: [ScreenText.Line])?)?
+
     /// Starts a drag at `p`. `chain` is what the picker finds there; `lines` gives the
-    /// picture's text runs near a point. False when no text is under `p`.
-    func begin(at p: CGPoint, chain: ElementChain, lines: @escaping (CGPoint) -> [ScreenText.Line]) -> Bool {
+    /// picture's text runs near a point, and `flow` the text flow from the press. False when
+    /// no text is under `p`.
+    func begin(at p: CGPoint, chain: ElementChain, lines: @escaping (CGPoint) -> [ScreenText.Line],
+               flow: @escaping (CGPoint, [ScreenText.Line]) -> (flow: TextFlow, lines: [ScreenText.Line])?) -> Bool {
         start = p
         engine = nil
+        self.flow = nil
+        flowOf = flow
         pid = chain.pid
         // The smallest elements first: the text under the press, or the field that holds it.
-        let elements = chain.elements.prefix(3).compactMap { $0 }
-        let hit = OwnAccessibility.run(pid: pid) { () -> (AXUIElement, NSString, Int)? in
-            for e in elements { if let (text, i) = Self.rangesHit(e, at: p) { return (e, text, i) } }
+        let elements = chain.elements.prefix(3).enumerated().compactMap { i, e in e.map { (i, $0) } }
+        let hit = OwnAccessibility.run(pid: pid) { () -> (Int, AXUIElement, NSString, Int)? in
+            for (k, e) in elements { if let (text, i) = Self.rangesHit(e, at: p) { return (k, e, text, i) } }
             return nil
         }
-        if let (e, text, i) = hit {
+        if let (k, e, text, i) = hit {
             engine = .ranges(e, text)
             startIndex = i
+            // The element's text is the flow, as far as its window shows it.
+            let frame = chain.frames[k]
+            let shown = chain.window.isNull ? frame : frame.intersection(chain.window)
+            let word = OwnAccessibility.run(pid: pid) { rangesRun(e, text: text, to: p) }?.lines.first
+            self.flow = TextFlow(bounds: shown.isNull ? frame : shown, startWord: word)
             return true
         }
         let found = lines(p)
         guard TextLayout.line(at: p, in: found) != nil else { return false }
         engine = .picture(found, lines)
+        self.flow = flow(p, found)?.flow
         return true
     }
 
-    /// The words from the press to `q`.
+    /// The words from the press to `q`, in the flow; a `q` outside the flow counts as its
+    /// nearest edge.
     func extend(to q: CGPoint) -> TextRun? {
         switch engine {
-        case .ranges(let e, let text): return OwnAccessibility.run(pid: pid) { rangesRun(e, text: text, to: q) }
+        case .ranges(let e, let text):
+            let c = clamped(q)
+            return OwnAccessibility.run(pid: pid) { rangesRun(e, text: text, to: c) }
         case .picture(let known, let more):
             var lines = known
             for l in more(q) where !lines.contains(where: { $0.frame.isSame(as: l.frame) }) { lines.append(l) }
             engine = .picture(lines, more)
-            return Self.pictureRun(lines, from: start, to: q)
+            // The flow grows as more of the screen's text is known.
+            let found = flowOf?(start, lines)
+            if let found { flow = found.flow }
+            return Self.pictureRun(found?.lines ?? lines, from: start, to: clamped(q))
         case nil: return nil
         }
     }
 
-    func end() { engine = nil }
+    /// `q` moved onto the flow's bounds, just inside.
+    private func clamped(_ q: CGPoint) -> CGPoint {
+        guard let b = flow?.bounds, !b.isNull, b.width > 2, b.height > 2 else { return q }
+        return CGPoint(x: min(max(q.x, b.minX + 1), b.maxX - 1), y: min(max(q.y, b.minY + 1), b.maxY - 1))
+    }
+
+    func end() {
+        engine = nil
+        flow = nil
+        flowOf = nil
+    }
 
     // MARK: Accessibility text ranges
 
