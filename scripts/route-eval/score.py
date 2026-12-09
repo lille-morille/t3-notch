@@ -148,6 +148,30 @@ def main():
         order += sorted(t for t in by_tag if t not in order)
         table([("all", overall)] + [(t, by_tag[t]) for t in order if t in by_tag], label)
 
+    # The two classes the eval guards, each on its own line, per split.
+    def answers(which, r):
+        by = {s["stage"]: s for s in r["stages"]}
+        return answer(by.get("early")) if which == "early" else final_answer(r, has_comment(cases, r))
+
+    def wrong_shown(which, rs):
+        """Cases whose card shows a chat that is not the right one (moved there or suggested)."""
+        bad = 0
+        for r in rs:
+            chat = shows(answers(which, r), r["lastOpened"])
+            bad += chat is not None and chat != r["expect"] and not (r["expect"].startswith("not:") and chat != r["expect"][4:])
+        return pct(bad, len(rs))
+
+    print("\nClasses (class:obvious: a right chat that is plain to see; class:tempting: a chat that looks right but is not)")
+    for half in ("tune", "test", None):
+        rs = [r for r in records if half is None or f"split:{half}" in r["tags"]]
+        obvious = [r for r in rs if "class:obvious" in r["tags"]]
+        tempting = [r for r in rs if "class:tempting" in r["tags"]]
+        for which in ("early", "final"):
+            landed = sum(scored[r["name"]][which] == "right" for r in obvious)
+            shown = sum(shows(answers(which, r), r["lastOpened"]) == r["expect"] for r in obvious)
+            print(f"  {half or 'all':<5}{which:<6} obvious landed right {pct(landed, len(obvious))}, shown right {pct(shown, len(obvious))}")
+            print(f"  {'':<11} wrong suggestion rate {wrong_shown(which, rs)}; tempting {wrong_shown(which, tempting)}")
+
     # How sure the model was, for the final answer.
     finals = [(r, final_answer(r, has_comment(cases, r))) for r in records]
     finals = [(r, a) for r, a in finals if a]

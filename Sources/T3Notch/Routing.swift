@@ -192,6 +192,12 @@ struct RouteChat: Sendable, Codable {
     var model: NewChatModel?
     /// A new chat with the project's default model, beside options with a model.
     var defaultModel: Bool?
+    /// The messages before the last, newest first (`RouteMessages`). Eval variants only
+    /// (`--route-with hosts,served`): the `host:port` addresses its messages named and the ports
+    /// its commands named. Neither earned its place (scripts/route-eval/README.md).
+    var earlierMessages: [String]?
+    var hosts: [String]?
+    var served: [String]?
 }
 
 /// What is known of the selection.
@@ -208,6 +214,8 @@ struct RouteSelection: Sendable {
     var element: String?
     /// How the selection was picked: `ax`, `dom`, `vision` or `region` (`PickSource`).
     var pickedBy: String?
+    /// The text on the screen, by text recognition (`--route-with ocr`; the phone sends it).
+    var screenText: String?
 }
 
 struct RouteAnswer: Sendable {
@@ -485,6 +493,7 @@ struct DecisionClient: Sendable {
         if let host = s.host, !host.isEmpty { lines.append("Page host: \(host)") }
         if let path = s.path, !path.isEmpty { lines.append("Page path: \(clip(path, 80))") }
         if let element = s.element, !element.isEmpty { lines.append("Selected element: \(clip(element, 200))") }
+        if let text = s.screenText, !text.isEmpty { lines.append("Text on the screen (recognized): \"\(clip(text, 300))\"") }
         let comment = s.comment.trimmingCharacters(in: .whitespacesAndNewlines)
         lines.append(comment.isEmpty ? "The user wrote no comment." : "The user's comment: \"\(clip(comment, 600))\"")
         lines.append(s.jpeg == nil ? "No screenshot." : "The screenshot of the selection follows.")
@@ -509,6 +518,12 @@ struct DecisionClient: Sendable {
         if let m = c.lastMessage?.trimmingCharacters(in: .whitespacesAndNewlines), !m.isEmpty {
             parts.append("last message: \"\(clip(m.split(whereSeparator: \.isNewline).joined(separator: " "), 200))\"")
         }
+        if let earlier = c.earlierMessages, !earlier.isEmpty {
+            parts.append("earlier messages: " + earlier.map { "\"\(clip($0.split(whereSeparator: \.isNewline).joined(separator: " "), 200))\"" }
+                .joined(separator: " / "))
+        }
+        if let h = c.hosts, !h.isEmpty { parts.append("addresses its messages named: " + h.joined(separator: ", ")) }
+        if let p = c.served, !p.isEmpty { parts.append("ports its commands named: " + p.joined(separator: ", ")) }
         return parts.joined(separator: " | ")
     }
 
@@ -710,14 +725,18 @@ final class RouteSession {
             var chats = chats
             if let ready {
                 _ = await valueOf(ready, within: RouteMessages.wait)
-                if let filled = await MainActor.run(body: { [weak self] in self?.store?.routeMessages.fill(chats) }) {
+                if let (filled, hosts) = await MainActor.run(body: { [weak self] in
+                    self?.store.map { ($0.routeMessages.fill(chats), $0.routeMessages.hosts(chats)) }
+                }) {
                     chats = filled
                     found.signals.linked = RouteSignals.linked(hint, chats: chats)
+                    found.signals.host = RouteSignals.hosted(hint, hosts: hosts)
                 }
             }
             Routing.log.notice("""
                 messages \(chats.filter { !($0.lastMessage ?? "").isEmpty }.count, privacy: .public) \
-                of \(chats.filter { !$0.isNew }.count, privacy: .public) linked=\(found.signals.linked?.count ?? 0, privacy: .public)
+                of \(chats.filter { !$0.isNew }.count, privacy: .public) linked=\(found.signals.linked?.count ?? 0, privacy: .public) \
+                host=\(found.signals.host?.count ?? 0, privacy: .public)
                 """)
             let sent = chats.map { c in var c = c; c.evidence = found.evidence(for: c.key); return c }
             let trace = RouteTrace(selection: s, chats: chats, signals: found.signals, lastOpened: last,

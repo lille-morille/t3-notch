@@ -19,14 +19,17 @@ T3NOTCH_ROUTE_KEY=... scripts/route-eval/run.sh
 ```
 
 Without `T3NOTCH_ROUTE_KEY`, the key comes from the Keychain, as for `--route-check`. Extra arguments
-go to the runner, for example `--route-model <id>` or `--route-detail low`. Each chat's last message
-always goes, as in the app. Each run prints the difference to the
+go to the runner, for example `--route-model <id>` or `--route-detail low`. Each chat's last three
+messages always go, as in the app. Each run prints the difference to the
 run before it, so you can see what a prompt, limit or model change did.
 
 Variants (set `ROUTE_EVAL_LABEL=name` so each keeps its own result files):
 
-- `--route-without element,path,folder,port,message`: leave out the selected element, the page path, each
-  chat's folder, the page's port (the app sent no port before 2026-12-07), or each chat's last message.
+- `--route-without element,path,folder,port,message,messages`: leave out the selected element, the page
+  path, each chat's folder, the page's port (the app sent no port before 2026-12-07), each chat's last
+  message, or the two messages before it.
+- `--route-with hosts,served,ocr`: send what the app does not: the `host:port` addresses a chat's messages
+  named, the ports its commands named, and the text on the screen (Vision on this Mac, `ocr.swift`).
 - `--route-signals port,file,t3window,lastPick`: send these case signals as chat evidence.
 - `--route-instructions FILE`: other instructions for the question.
 - `--route-only TAG`: only the cases with that tag, such as `split:tune`, `pinned`, `twin` or `sig:linked`.
@@ -83,6 +86,7 @@ messages with a picture:
 | `notch-bare` | `selection-1.png` with no record | comment only |
 | `snapshot` | a picture whose source is T3's `snap-shot` | app and window; the message is the comment |
 | `paste` | any other picture | the message is the comment |
+| `phone` | `selection-1.png` and an element record whose page is `iPhone · …` (T3 Capture) | screen title, detected address, the phone's text recognition |
 
 The comment of a `notch` case is the quoted text after the first selection's chips; T3 Notch writes
 it there. The rest of the message was typed later, so routing never saw it. T3's stand-in text for a
@@ -109,6 +113,12 @@ Each case also records **signals**, from what was true just before the message:
   in the last 7 days;
 - `linked`: the chats whose latest message, at most 60 minutes old, links to the page's host and port
   (a real host: with a dot or a port);
+- `host`: the chats whose messages named the page's `host:port` address (the same port, and the same
+  host, a local one, or a short name such as `fry` for `fry.example.ts.net`), from the messages of the
+  last 2 days and of the last 10 user turns, as T3 sends them (`--host-turns`). A `name.ts:1234` with a
+  source file's extension is a file and line, not an address. The app takes one such chat as a hard match;
+- `served`: the chats whose commands named the page's port, and `projectName`: the chats in a project
+  whose name is in the window title, address, element or screen text. Measured only (see *Metadata*);
 - `appPick`, `worktree`, `pullRequest`: recorded for measuring only (the chat that got the last selection
   from the same app; a chat's branch or worktree folder on screen; a chat's pull request as the page).
   The app sends none of them (see *Learning and new signals*).
@@ -121,6 +131,21 @@ Messages from before about 2026-11-26 have no page element record, so `port` and
 old cases; new messages give them.
 
 A fixed half of the messages is `split:tune`, the other `split:test` (by a hash of the message).
+
+Each chat also carries its last three messages (`messages`), its addresses (`hosts`) and its served
+ports (`served`), and each case the text Vision reads on its picture (`ocr`, at most 300 characters,
+as the phone's `screen_ocr_excerpt`; cached in `ocr-cache.json`).
+
+Two classes guard routing, each scored on its own line (`score.py`, `compare.py`):
+
+- `class:obvious`: the right chat is plain to see and was active in the 3 hours before: a T3 Code
+  window shows it (`obvious:t3window`), one active chat named the page's address (`obvious:host`), or
+  the capture names its project (`obvious:project`). Routing must land there.
+- `class:tempting`: another chat looks right but is not: it named the page's port (`tempting:port`), or
+  shares rare words with the capture (`tempting:words`), and it is settled or quiet. The card must not
+  show it. `--tempting-cases` (default 80) caps how many such captures make cases.
+
+`--include-cases FILE` keeps every case of an earlier set, so a set made again still compares.
 
 Tags: `move` or `stay`; `comment` or `no-comment`; `chats<=10`, `chats11-20` or `chats21-30`;
 `same-project` or `other-project` (the right chat and the last opened one; `self` in a stay case);
@@ -191,7 +216,10 @@ comment when the early one was below 0.9):
 - **left alone**: it stayed on the last opened chat, but another was right;
 - **moved off**: it moved although the last opened chat was right.
 
-It also prints the outcome by tag, the top probabilities, what a 0.3 suggestion limit would do, a sweep
+Then the two classes, by half, for the early call and the app's flow: `class:obvious` landed right
+and shown right (moved there or suggested), and the wrong suggestion rate: the cases where the card
+shows a chat that is not the right one, of all cases and of `class:tempting`. It also prints the
+outcome by tag, the top probabilities, what a 0.3 suggestion limit would do, a sweep
 of the move limit, and the time per call.
 
 ## Limits
@@ -323,3 +351,63 @@ Two follow-ups, each against the run with messages (110 right, 8 wrong):
 
 Neither raised the held-out half, and both made more cases wrong, so the app has neither. One Mac's
 send log had 1 of 25 selections go to a settled chat, which the first would make harder.
+
+## Metadata (2026-12-09)
+
+Which facts help routing, from T3 Capture on the phone and the Mac. Case set made 2026-12-09: 232 cases
+(137 move, 95 stay; 10 from the phone), 22 `class:obvious` and 80 `class:tempting`; Vision read text
+on 218 pictures. App flow, `--route-signals port,file,t3window,lastPick,corrected,linked` and
+`--route-without folder`, each variant one change from the app as it was (base). Right of 127 tune and
+104 held-out cases; wrong: the card shows a wrong chat (moved or suggested), of all and of tempting:
+
+| Variant | tune | held-out | wrong (tune / held-out) | tempting wrong | obvious right | input tokens |
+| --- | --- | --- | --- | --- | --- | --- |
+| base | 87 | 73 | 20 / 20 | 6/41 / 8/39 | 7/11 / 11/11 | 3,442 |
+| + last 3 messages | 95 | 77 | 20 / 18 | 5/41 / 8/39 | 8/11 / 11/11 | 4,586 |
+| + addresses and served ports | 90 | 77 | 18 / 17 | 5/41 / 6/39 | 9/11 / 11/11 | 3,893 |
+| + screen text (Vision) | 89 | 74 | 23 / 19 | 7/41 / 8/39 | 7/11 / 11/11 | 3,506 |
+| + messages, addresses, served | 96 | 78 | 19 / 16 | 5/41 / 7/39 | 9/11 / 11/11 | 5,047 |
+| + messages, addresses | 96 | 77 | 24 / 19 | 7/41 / 7/39 | 9/11 / 11/11 | 4,822 |
+| + all four | 99 | 77 | 19 / 13 | 5/41 / 6/39 | 9/11 / 11/11 | 5,099 |
+
+Runs again of base and of messages, addresses and served gave the same numbers within one case.
+
+What the app can read: T3 sends a chat's messages of the last 10 user turns or fewer
+(`getThreadProjection` prunes the rest), and commands only with all turn items (median 2 MB a chat,
+184 MB for 30 chats), which `orchestration.searchThreads` does not search. So `served` cannot come at
+no cost, and the addresses come from fewer messages than above. Made again with that rule (and with
+file-and-line matches left out): 242 cases, the 232 and 10 new ones, 129 tune and 112 held-out:
+
+| Variant | tune | held-out | wrong (tune / held-out) | tempting wrong |
+| --- | --- | --- | --- | --- |
+| last 3 messages | 92 | 83 | 21 / 18 | 6/42 / 7/43 |
+| + addresses, 10 user turns | 91 | 87 | 23 / 18 | 7/42 / 7/43 |
+| + addresses, 3 user turns | 93 | 83 | 23 / 18 | 7/42 / 8/43 |
+
+Kept:
+
+- **The last three messages** of each chat (`RouteMessages`, the same read as the last one): held-out
+  73 to 77, fewer wrong cards (20 to 18), no class worse. 23 of 25 real chats gave the same three as
+  the eval; T3 sent only two in the others. It fixes 2 of the 10 cases that got worse with the last
+  message (below), the move case of the phone capture that started this (a sign-in page on a dev server), and 2 of the 10 phone cases.
+- **One chat naming the page's address** as a hard match (`host` in `localGuess`), after the T3 Code
+  window: right whenever it fired (6 of 6, 2 of 2 with T3's turns). With the window first, the hard
+  matches were right in 26 of 26 and 22 of 22 cases; no held-out answer changed (the model mostly
+  found those chats too), and 1 or 2 tune cases more were right. It answers with no call.
+
+Dropped:
+
+- Addresses per chat as a prompt line: up to 4 more held-out cases right with 10 turns, none with 3,
+  and more wrong cards on tune in both; T3 often sends fewer turns.
+- Served ports: they gave most of the gain of the addresses, but need the commands, which T3 does not
+  send at no cost.
+- Screen text from Vision: held-out 73 to 74, more wrong cards on tune (20 to 23); the model already
+  has the picture. With the other three it lowered held-out wrong cards (16 to 13) but not the right
+  count (78 to 77).
+- A project name in the capture as a hard match: right in 7 of 19 where it fired; right answers fell
+  from 111 to 103 and wrong cards rose from 29 to 38 on the earlier run.
+
+Recency and the active state go in every variant (opened, last activity, `Working` or settled). The
+10 cases that got worse with the last message were wrong in base too: they are hard cases, not a
+recency problem. Messages fixed 2 of them; addresses and screen text none.
+

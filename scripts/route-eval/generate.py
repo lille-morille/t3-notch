@@ -12,6 +12,21 @@ pictures and a summary of what it skipped and dropped to the output folder (mode
 which must be outside the repository: the cases are private.
 
     python3 scripts/route-eval/generate.py [--out DIR] [--seed N] [--max-cases N] [--stay-share F]
+        [--include-cases OLD/cases.json] [--tempting-cases N]
+
+Each case carries all the facts a routing variant may send, so one case set scores every variant:
+per chat its last messages (`messages`, newest first), the host addresses its messages named
+(`hosts`) and the ports its commands named (`served`) in the last 2 days; per case the text on the
+picture (`ocr`: Vision on this Mac, or what the phone sent).
+
+Two classes are tagged for their own score lines:
+- `class:obvious` (with `obvious:t3window|host|project`): one chat that works now is clearly right.
+  The selection is in its T3 Code window, or the page's address (host and port) is named by that
+  chat and by no other chat active in the last `ACTIVE_HOURS`, or the picture names its project and
+  no other project. Its move case must move there.
+- `class:tempting` (with `tempting:port|words`): a stay case where an older or settled chat looks
+  related (it named the page's port in the last week, or its title shares a word with the picture),
+  but the last opened chat is right. A suggestion of the tempting chat is worse than none.
 """
 
 import argparse
@@ -40,6 +55,26 @@ RECENT_DELETED_HOURS = 24
 SIGNAL_HOURS = 48       # how far back a chat's messages count as naming a port or file
 LINKED_MINUTES = 60     # how old a chat's latest message may be to count as linking the page
 PICK_DAYS = 7           # how far back an earlier selection counts for the same page or window
+MESSAGES = 3            # the last messages kept per chat (`messages`)
+HOSTS = 6               # the most addresses or ports kept per chat (`hosts`, `served`)
+OCR_CHARS = 300         # as the phone's screen_ocr_excerpt
+ACTIVE_HOURS = 3        # a chat active this recently counts as one the user works in now
+OLD_HOURS = 6           # a chat quiet this long (or settled) can be a tempting wrong one
+TEMPT_DAYS = 7          # how far back a chat's mention of the page's port makes it tempting
+# An address in a message: a host (a name, a dotted name or an IP) and a port.
+HOST_PORT = re.compile(r"(?<![\w.-])((?:[a-z0-9-]+\.)*[a-z][a-z0-9-]*|\d{1,3}(?:\.\d{1,3}){3}):(\d{4,5})(?!\d)", re.I)
+# A `name.ext:123` that is a file and line, not a server (`RouteMessages.fileExtensions`).
+FILE_EXTENSIONS = {"js", "jsx", "ts", "tsx", "mjs", "cjs", "swift", "py", "go", "rs", "rb", "java", "kt", "c", "h", "cc",
+                   "cpp", "m", "mm", "md", "json", "yaml", "yml", "toml", "css", "scss", "html", "sql", "txt", "lock",
+                   "plist", "xml", "vue", "svelte", "astro", "log", "sh", "nix", "lua", "php", "cs", "dart", "zig"}
+USER_TURNS = 10         # the user turns of a chat T3 sends with its messages (`maxUserTurns`): the app reads hosts from them
+# A port a command named: `:5173`, `--port 5173`, `-p 5173`, `PORT=5173`.
+COMMAND_PORT = re.compile(r"(?::|\bport[ =]?|\s-p\s?|PORT=)(\d{4,5})(?!\d)", re.I)
+LOCAL_HOSTS = {"localhost", "127.0.0.1", "0.0.0.0"}
+STOP_WORDS = {"about", "after", "again", "their", "there", "these", "thing", "think", "where", "which", "while",
+              "would", "could", "should", "other", "first", "using", "still", "right", "today", "error", "check",
+              "chat", "chats", "page", "pages", "settings", "screen", "button", "project", "update", "change",
+              "message", "messages", "search", "new", "open", "close", "add", "fix", "make"}
 
 # What counts as your employer's work is private, so it is not in the repository: it comes from
 # `rules.json` in the output folder (see README). Each value is a regular expression (case ignored):
@@ -179,6 +214,52 @@ def port_pattern(port):
     return re.compile(rf"(?::|\bport[ =]?){port}(?!\d)", re.I)
 
 
+def same_address(page, mention):
+    """A message's `host:port` names the page: the same port, and the same host, a local host on
+    either side, or a short name for the page's dotted host (`fry` for `fry.example.ts.net`)."""
+    ph, _, pp = page.lower().rpartition(":")
+    mh, _, mp = mention.lower().rpartition(":")
+    if pp != mp or not pp:
+        return False
+    return ph == mh or ph in LOCAL_HOSTS or mh in LOCAL_HOSTS or ph.split(".")[0] == mh or mh.split(".")[0] == ph
+
+
+def capture_text(sel, ocr):
+    """What the selection shows in words: its window, page, element and the text on its picture."""
+    return " ".join(x for x in (sel.get("window"), sel.get("url"), sel.get("element"), ocr) if x)
+
+
+def projects_named(text, titles):
+    """The project titles (at least 4 letters) that `text` names as a whole word."""
+    return {t for t in titles if t and len(t) >= 4
+            and re.search(rf"(?<![\w-]){re.escape(t)}(?![\w-])", text or "", re.I)}
+
+
+def significant(text):
+    """The words of at least 5 letters that are not common ones."""
+    return {w for w in re.findall(r"[a-zæøå]{5,}", (text or "").lower()) if w not in STOP_WORDS}
+
+
+def run_ocr(paths, out):
+    """{path: text} by `ocr.swift`, built once into the output folder. Kept in `ocr-cache.json`."""
+    cache_path = os.path.join(out, "ocr-cache.json")
+    cache = json.load(open(cache_path)) if os.path.exists(cache_path) else {}
+    todo = [p for p in dict.fromkeys(paths) if p not in cache]
+    if todo:
+        binary = os.path.join(out, "ocr")
+        source = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ocr.swift")
+        if not os.path.exists(binary) or os.path.getmtime(binary) < os.path.getmtime(source):
+            subprocess.run(["swiftc", "-O", source, "-o", binary], check=True, capture_output=True)
+        for i in range(0, len(todo), 40):
+            res = subprocess.run([binary, *todo[i:i + 40]], capture_output=True, text=True)
+            for line in res.stdout.splitlines():
+                row = json.loads(line)
+                cache[row["path"]] = row["text"]
+        with open(os.open(cache_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
+            json.dump(cache, f, ensure_ascii=False)
+    return {p: cache.get(p, "") for p in paths}
+
+
 def file_key(element):
     """The last two parts of the selected element's source file, or None."""
     m = re.search(r"; file (\S+)$", element or "")
@@ -236,6 +317,17 @@ def classify(payload):
             comps = [c.strip() for c in (record.get("componentName") or "").split("<") if c.strip()]
             source = (record.get("source") or {}).get("fileName")
             out["element"] = element_excerpt(record.get("label"), comps, source)
+            styles = record.get("styles") or ""
+            if "Mobile selection context" in styles:
+                # T3 Capture on the iPhone: the screen's title, an address seen on it and its text.
+                try:
+                    phone = json.loads(styles[styles.index("{"):styles.rindex("}") + 1])
+                except ValueError:
+                    phone = {}
+                url = re.search(r"https?://[^\s\"'<>]+", phone.get("detected_url") or record.get("pageUrl") or "")
+                out.update({"source": "phone", "app": "iPhone", "window": phone.get("screen_title") or None,
+                            "url": url.group(0).rstrip(".,)") if url else None, "bundle": None, "element": None,
+                            "ocr": (phone.get("screen_ocr_excerpt") or "")[:OCR_CHARS] or None})
         else:
             out["source"] = "notch-bare"
         # The first selection's comment: the quoted words right after its chips.
@@ -317,7 +409,11 @@ def main():
     ap.add_argument("--seed", type=int, default=7)
     ap.add_argument("--max-cases", type=int, default=150, help="cap on move plus stay cases")
     ap.add_argument("--stay-share", type=float, default=0.35, help="share of messages that also get a stay case")
-    ap.add_argument("--sources", default="notch,notch-old,notch-bare,snapshot,paste")
+    ap.add_argument("--sources", default="notch,notch-old,notch-bare,snapshot,paste,phone")
+    ap.add_argument("--include-cases", help="also make the cases named in this cases.json (to keep an older set)")
+    ap.add_argument("--host-turns", type=int, default=USER_TURNS,
+                    help="the last user turns a chat's addresses come from (T3 sends at most 10, often fewer)")
+    ap.add_argument("--tempting-cases", type=int, default=80, help="cap on extra class:tempting stay cases")
     ap.add_argument("--only-cases", help="keep only the cases named in this cases.json (to add signals to a fixed set)")
     args = ap.parse_args()
 
@@ -398,6 +494,39 @@ def main():
                         "where type='command_execution'"):
         if r["input"] and isinstance(r["input"], str) and r["at"]:
             commands[r["thread_id"]].append((ms(r["at"]), r["input"]))
+    # The addresses each chat's messages named, and the ports its commands named, with their times.
+    hosts = defaultdict(list)
+    for t, rows in texts.items():
+        for at_, x in rows:
+            for m in HOST_PORT.finditer(x):
+                if m.group(1).rsplit(".", 1)[-1].lower() not in FILE_EXTENSIONS or "." not in m.group(1):
+                    hosts[t].append((at_, f"{m.group(1).lower()}:{m.group(2)}"))
+    # When each chat's 10th last user message was, before a time: T3 sends the messages from it on.
+    user_times = defaultdict(list)
+    for r in db.execute("select thread_id, created_at from orchestration_v2_projection_messages "
+                        "where streaming=0 and role='user'"):
+        user_times[r["thread_id"]].append(ms(r["created_at"]))
+    for v in user_times.values():
+        v.sort()
+
+    def window_start(t, at):
+        """The time of the chat's `USER_TURNS`th last user message before `at` (0 when it has fewer)."""
+        before = [x for x in user_times.get(t, []) if x < at]
+        return before[-args.host_turns] if len(before) >= args.host_turns else 0
+    served = defaultdict(list)
+    for t, rows in commands.items():
+        for at_, x in rows:
+            for m in COMMAND_PORT.finditer(x):
+                served[t].append((at_, m.group(1)))
+
+    def recent(rows, at, hours=SIGNAL_HOURS):
+        """The values of (time, value) rows in the `hours` before `at`, newest first, each once."""
+        seen = []
+        for at_, v in sorted(rows, key=lambda r: -r[0]):
+            if at - hours * 3600_000 <= at_ < at and v not in seen:
+                seen.append(v)
+        return seen[:HOSTS]
+
     # Every earlier selection with a page or window, work ones too: only their place and chat are
     # kept, to rebuild the map of where the last selection from a place went.
     picks, app_picks = [], []
@@ -457,6 +586,12 @@ def main():
     def last_message(thread_id, at):
         """The chat's latest finished message of the user or the agent before `at`, as the app
         reads it (`RouteMessages.latest`): T3's notifications are not the user's or agent's words."""
+        found = last_messages(thread_id, at, 1)
+        return found[0] if found else None
+
+    def last_messages(thread_id, at, n=MESSAGES):
+        """The chat's last `n` such messages before `at`, newest first."""
+        out = []
         rows = db.execute("select payload_json from orchestration_v2_projection_messages where thread_id=? and "
                           "created_at<? and streaming=0 and role in ('user','assistant') order by created_at desc limit 20",
                           (thread_id, datetime.fromtimestamp(at / 1000, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z")
@@ -467,8 +602,10 @@ def main():
                 continue
             text = strip_chips(payload.get("text") or "")
             if text:
-                return text[:LAST_MESSAGE_CHARS]
-        return None
+                out.append(text[:LAST_MESSAGE_CHARS])
+                if len(out) == n:
+                    break
+        return out
 
     def chat_list(at, right_id):
         """The chats that existed just before `at`, with what was true of them then, most recent
@@ -612,6 +749,9 @@ def main():
         if WORK_WORDS.search(sel.get("comment") or ""):
             dropped["work words in the comment"] += 1
             continue
+        if WORK_WORDS.search(sel.get("ocr") or ""):
+            dropped["work words on the phone's screen"] += 1
+            continue
         port = port_of(host_of(sel.get("url")))
         if port and any(projects.get(t["project"], {}).get("kind") == "work"
                         and named(t["id"], port_pattern(port), ms(m["created_at"]), "message", PICK_DAYS * 24)
@@ -676,9 +816,17 @@ def main():
             if r["status"]:
                 chat["status"] = r["status"]
             if personal:
-                lm = last_message(r["thread"]["id"], c["at"])
-                if lm:
-                    chat["lastMessage"] = lm
+                ms_ = last_messages(r["thread"]["id"], c["at"])
+                if ms_:
+                    chat["lastMessage"] = ms_[0]
+                    chat["messages"] = ms_
+                hs = recent([h for h in hosts.get(r["thread"]["id"], []) if h[0] >= window_start(r["thread"]["id"], c["at"])],
+                            c["at"])
+                if hs:
+                    chat["hosts"] = hs
+                sv = recent(served.get(r["thread"]["id"], []), c["at"])
+                if sv:
+                    chat["served"] = sv
             chats.append(chat)
         chats.sort(key=lambda ch: ch["key"])
         sel = c["sel"]
@@ -725,6 +873,14 @@ def main():
                 wt = os.path.basename((th["worktree"] or "").rstrip("/"))
                 return len(wt) >= 6 and wt in where
             signals["worktree"] = sorted(k for k, t in ids.items() if names_chat(t))
+        if host and port:
+            signals["host"] = sorted(k for k, t in ids.items() if any(
+                same_address(host, h) for h in recent([x for x in hosts.get(t, []) if x[0] >= window_start(t, c["at"])], c["at"])))
+            signals["served"] = sorted(k for k, t in ids.items() if port in recent(served.get(t, []), c["at"]))
+        named_projects = projects_named(capture_text(sel, c.get("ocr")), {r["project"]["title"] for r in picked})
+        if named_projects:
+            signals["projectName"] = sorted(k for k, t in ids.items()
+                                            if projects[threads[t]["project"]]["title"] in named_projects)
         pr = re.search(r"github\.com/([^/]+/[^/]+)/pull/(\d+)", sel.get("url") or "")
         if pr:
             want = f"github.com/{pr.group(1)}/pull/{pr.group(2)}".lower()
@@ -756,11 +912,65 @@ def main():
             ks = sv if isinstance(sv, list) else (sv.get("chats") or sv.get("message") or [])
             if ks:
                 tags.append(f"sig:{sname}")
-        return {"name": name, "image": shot, "comment": comment or None, "app": sel.get("app"),
+        tags += [t for t in c.get("classes", {}).get(kind, [])]
+        return {"name": name, "image": shot, "comment": comment or None, "ocr": c.get("ocr"), "app": sel.get("app"),
                 "window": sel.get("window"), "host": host_of(sel.get("url")), "path": path_of(sel.get("url")),
                 "element": sel.get("element"), "lastOpened": keys[last],
                 "expect": keys[right_id] if right_id else "new:" + projects[c["thread"]["project"]]["title"], "tags": tags,
                 "project": projects[c["thread"]["project"]]["title"], "signals": signals, "chats": chats}
+
+    # The text on each candidate's picture: what the phone sent, else Vision on this Mac.
+    ocr_text = run_ocr([c["src"] for c in candidates if not c["sel"].get("ocr")], out)
+    for c in candidates:
+        c["ocr"] = c["sel"].get("ocr") or ocr_text.get(c["src"]) or None
+
+    # The classes, from what was true just before each selection.
+    def active(r, at):
+        return at - r["recent"] <= ACTIVE_HOURS * 3600_000
+
+    def quiet(r, at):
+        return r["status"] == "settled" or at - r["recent"] > OLD_HOURS * 3600_000
+
+    for c in candidates:
+        at, sel, right = c["at"], c["sel"], c["thread"]["id"]
+        listed = c["rows"][:MAX_CHATS]
+        classes = {"move": [], "stay": []}
+        host = host_of(sel.get("url"))
+        port = port_of(host)
+        why = []
+        shown = t3_window_chat(sel.get("app"), sel.get("window"))
+        if shown and threads[right]["title"] == shown[1] and projects[threads[right]["project"]]["title"] == shown[0]:
+            why.append("t3window")
+        if port:
+            naming = [r for r in listed if active(r, at) and (
+                any(same_address(host, h) for h in recent(hosts.get(r["thread"]["id"], []), at))
+                or port in recent(served.get(r["thread"]["id"], []), at))]
+            if [r["thread"]["id"] for r in naming] == [right]:
+                why.append("host")
+        on_picture = projects_named(capture_text(sel, c["ocr"]), {r["project"]["title"] for r in listed})
+        mine = projects[threads[right]["project"]]["title"]
+        if on_picture == {mine}:
+            same = [r for r in listed if r["project"]["title"] == mine and active(r, at)]
+            if same and same[0]["thread"]["id"] == right:
+                why.append("project")
+        right_row = next(r for r in c["rows"] if r["thread"]["id"] == right)
+        if why and active(right_row, at):
+            classes["move"] = ["class:obvious"] + [f"obvious:{w}" for w in why]
+        # Tempting: an older or settled chat that looks related, while the right chat is open.
+        words = significant(capture_text(sel, c["ocr"]) + " " + (sel.get("comment") or ""))
+        tempt = set()
+        for r in listed:
+            if r["thread"]["id"] == right or not quiet(r, at):
+                continue
+            t = r["thread"]["id"]
+            if port and (named(t, port_pattern(port), at, "message", TEMPT_DAYS * 24)
+                         or named(t, port_pattern(port), at, "command", TEMPT_DAYS * 24)):
+                tempt.add("port")
+            if words & significant(r["thread"]["title"] + " " + r["project"]["title"]):
+                tempt.add("words")
+        if tempt:
+            classes["stay"] = ["class:tempting"] + [f"tempting:{w}" for w in sorted(tempt)]
+        c["classes"] = classes
 
     cases = []
     # Pinned cases first: ones you reported, with the right chat and the last opened chat named.
@@ -772,19 +982,29 @@ def main():
     rng = random.Random(args.seed)
     rng.shuffle(candidates)
     used = 0
+    tempting = 0
+    keep = set()
+    if args.include_cases:
+        keep = {c["name"] for c in json.load(open(args.include_cases))["cases"]}
     for c in candidates:
         crng = random.Random(int(hashlib.sha256(f"{args.seed}:{c['message']}".encode()).hexdigest(), 16))
         kinds = ["move"] + (["stay"] if crng.random() < args.stay_share else [])
         others = [r for r in c["rows"] if r["thread"]["id"] != c["thread"]["id"]]
         # The wrong chat you were in: one of the five most recent other chats, by a seeded draw.
         wrong = crng.choice(others[:5])["thread"]["id"]
-        for kind in kinds:
-            if used >= args.max_cases:
-                break
+        digest = hashlib.sha256(c["message"].encode()).hexdigest()[:10]
+        for kind in ("move", "stay"):
+            sampled = kind in kinds and used < args.max_cases
+            kept = f"{digest}-{kind}" in keep
+            # Every obvious move case; a tempting stay case up to its cap.
+            classed = bool(c["classes"][kind]) and (kind == "move" or tempting < args.tempting_cases)
+            if not (sampled or kept or classed):
+                continue
             case = build_case(c, kind, wrong if kind == "move" else c["thread"]["id"])
             if case:
                 cases.append(case)
-                used += 1
+                used += sampled
+                tempting += kind == "stay" and classed and not (sampled or kept)
 
     if args.only_cases:
         keep = {c["name"] for c in json.load(open(args.only_cases))["cases"]}
@@ -799,6 +1019,9 @@ def main():
         "cases by project": dict(Counter(c["project"] for c in cases)),
         "work signal (selections with an app or page)": dict(work_signal),
         "cases by source": dict(Counter(t for c in cases for t in c["tags"] if t.startswith("src:"))),
+        "classes": dict(Counter(t for c in cases for t in c["tags"] if t.split(":")[0] in ("class", "obvious", "tempting"))),
+        "classes by split": dict(Counter(f"{t} {s}" for c in cases for t in c["tags"] if t.startswith("class:")
+                                         for s in c["tags"] if s.startswith("split:"))),
     }
     path = os.path.join(out, "cases.json")
     with open(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:

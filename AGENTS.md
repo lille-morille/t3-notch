@@ -112,8 +112,8 @@ speed (`Motion.pace`) from an ear with the dot, with the count and with a title,
   fails if the window or the list moves, saves pictures to `<dir>` and quits; `--settings-hold S`
   keeps the window open S seconds after, for an Accessibility check from another process.
   The Routing tab holds routing's switch, key, endpoint, model and rules, and a line on what the model
-  reads (`RoutingPage`). Routing has no switch for what only makes it better: each chat's last message
-  always goes (`--route-without message` leaves it out in an eval).
+  reads (`RoutingPage`). Routing has no switch for what only makes it better: each chat's last three
+  messages always go (`--route-without message,messages` leaves them out in an eval).
 - `Sources/T3Notch/Permissions.swift` and `PermissionGuide.swift`: Screen Recording and Accessibility. A
   request resets the app's own TCC entry first (a grant made under another signature shows on but never
   matches), then asks again; the guide card sits by System Settings until both are on. Check the card with
@@ -169,14 +169,18 @@ speed (`Motion.pace`) from an ear with the dot, with the count and with a title,
   each one is there because the eval kept it. `RouteSignals.quick` is the part with no search: its
   guess (`RouteCaseSignals.localGuess`) shows on the card at once, and a sure guess skips the call.
   `--route-local-guess <cases.json>` prints that guess for each eval case, with no call.
-- `Sources/T3Notch/RouteMessages.swift`: each candidate chat's latest message (`RouteChat.lastMessage`).
+- `Sources/T3Notch/RouteMessages.swift`: each candidate chat's last three messages (`RouteChat.lastMessage`,
+  `earlierMessages`) and the `host:port` addresses its messages named (`hosts`, for the `host` signal:
+  one chat naming the page's address is a sure local guess; the list itself is not sent).
   T3's shell rows carry `latestVisibleMessage: null` (the thread detail owns message bodies), so routing
   reads it with `orchestration.getThreadProjection` and `fields: ["messages"]`, once per change of the
   chat's last activity, at the select start; a pick waits at most `RouteMessages.wait` for loads still
-  going. It skips T3's notifications and context chips, as `generate.py` does. Never read it from the
+  going. T3 sends the messages of the last 10 user turns or fewer. It skips T3's notifications and
+  context chips, as `generate.py` does. Never read it from the
   shell row alone: without it routing lost 24 of 146 eval cases and the `linked` signal never fired.
   `--route-messages-live <seconds>` reads them from the real servers, read-only, and prints counts
-  and times (`--route-messages-out <file>` writes ids and texts, mode 600, to compare with the eval).
+  and times (`--route-messages-out <file>` writes ids, texts and addresses, mode 600, to compare with
+  the eval).
 - `Sources/T3Notch/RouteLearning.swift`: what routing keeps on this Mac (`RouteLearning`: learned cases,
   the send log, failures) and `RouteCorrection`, which moves a note sent to the wrong chat: `queued-run.cancel`
   while its run is queued, else `run.interrupt` and one fixed notice, then the note again to the right chat.
@@ -190,8 +194,8 @@ speed (`Motion.pace`) from an ear with the dot, with the count and with a title,
   messages: use throwaway chats in a scratch project and archive them after. `--busy` sends a long task
   first, so the note queues and the correction takes it back.
 - `Sources/T3Notch/RouteCheck.swift`: `--route-check`, `--store-route-key` and `--has-route-key`.
-  `RouteEval.swift` holds its eval options (`--route-out`, `--route-without`, `--route-instructions`,
-  `--route-only`, `--route-signals`). `--route-instructions` replaces the built-in instruction
+  `RouteEval.swift` holds its eval options (`--route-out`, `--route-without`, `--route-with`,
+  `--route-instructions`, `--route-only`, `--route-signals`). `--route-instructions` replaces the built-in instruction
   (`DecisionClient.builtIn`); the rules still go after it.
 - `Sources/T3Notch/RouteIdleCheck.swift`: `--route-idle-check <chats>` (3000 is a Mac with a linked
   server) runs 20 selects on that many fake chats, with no T3, window, Keychain key or call that leaves the
