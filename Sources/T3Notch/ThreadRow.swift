@@ -2,7 +2,8 @@ import SwiftUI
 
 /// A chat in the ⌘K list, laid out like T3's sidebar row
 /// (`apps/web/src/components/sidebar/SidebarThreadRow.tsx`):
-/// 1. project icon, pin, project name, and the status or time since the last activity
+/// 1. project icon, pin, project name, and the status, a check for a finished chat not seen
+///    yet, or the time since the last activity
 /// 2. title, with the provider glyph at the end when there is no third line
 /// 3. branch, or the machine for chats without a project, with the provider glyph
 ///
@@ -17,6 +18,8 @@ struct ThreadRow: View {
     let thread: JSON
     let project: JSON?
     let now: Date
+    /// When the island last showed this chat, for the check mark (`Store.finishedUnseen`).
+    var shownAt: Double? = nil
 
     var body: some View {
         if thread["projectRow"].bool == true { projectBody } else { chatBody }
@@ -113,6 +116,10 @@ struct ThreadRow: View {
                 Text(label)
             }
             .font(.system(size: 12, weight: .medium)).foregroundStyle(color)
+        } else if Store.finishedUnseen(thread, shownAt: shownAt) {
+            // T3's "Done" in place of the time: a calm check, no word.
+            Image(systemName: "checkmark").font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
+                .accessibilityLabel("Done, not seen")
         } else if let ms = Store.activityMs(thread) {
             Text(Self.elapsed(since: ms, now: now)).font(.system(size: 12)).monospacedDigit()
                 .foregroundStyle(.secondary)

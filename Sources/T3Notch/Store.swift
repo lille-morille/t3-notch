@@ -172,6 +172,7 @@ final class Store {
             // A chat picked here is opened for T3 too. A chat that follows T3 is not sent back.
             if !followingT3, focusedThreadId != oldValue { reportOpenToT3() }
             if focusedThreadId != oldValue { onFocusChange?(focusedThreadId) }
+            if let key = focusedThreadId { markShown(key) }
         }
     }
     /// When the focused chat was chosen, to compare with chats opened in T3 itself: now for a
@@ -511,7 +512,31 @@ final class Store {
     private(set) var unseenReply = false
     /// The chat whose run ended unseen: the focus can move on before you look.
     private(set) var unseenReplyKey: String?
-    func markReplySeen() { unseenReply = false; unseenReplyKey = nil; doneElsewhere = [] }
+    func markReplySeen() {
+        unseenReply = false; unseenReplyKey = nil; doneElsewhere = []
+        if let key = focusedThreadId { markShown(key) }
+    }
+
+    /// When the island last showed each chat, in ms. The island leaves T3's read mark as it
+    /// was (`reportOpenToT3`), so it keeps its own for the list's check mark (`finishedUnseen`).
+    /// Not kept across launches.
+    private(set) var shownInIsland: [String: Double] = [:]
+
+    func markShown(_ key: String) { shownInIsland[key] = Date().timeIntervalSince1970 * 1000 }
+
+    /// T3's `hasUnseenCompletion`, the sidebar's "Done": the latest run ended well after T3 last
+    /// showed the chat (`lastVisitedAt`) and after the island did (`shownAt`). A chat T3 never
+    /// showed is not unread. An older server sends no end time: T3 takes `updatedAt` then.
+    static func finishedUnseen(_ t: JSON, shownAt: Double?) -> Bool {
+        let status = t["status"].string ?? ""
+        guard !["interrupted", "cancelled"].contains(status) else { return false }
+        let ended: Double?
+        if let o = t.object, let at = o["latestRunCompletedAt"] { ended = at.epochMs }
+        else { ended = ["idle", "completed", "interrupted", "failed", "cancelled", "rolled_back"].contains(status) ? t["updatedAt"].epochMs : nil }
+        guard let ended, t["lastVisitedAt"].string != nil else { return false }
+        guard let seen = t["lastVisitedAt"].epochMs else { return true }
+        return ended > max(seen, shownAt ?? 0)
+    }
 
     /// The status shown by the dot next to the notch while the overlay is hidden. `needsYou`:
     /// a chat waits for your approval, or other chats wait for you. `broken`: T3 sent what this

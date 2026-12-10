@@ -8,6 +8,8 @@ import NotchRouter
 ///   subagents, a side chat, a task delegated from another environment, and the cases T3 leaves
 ///   out (a question the coordinator answers, a provider-native subagent, a child whose run
 ///   ended). The parent waits and counts once; ⏎ on it opens the child.
+/// - Finished chats not seen (`Store.finishedUnseen`, T3's "Done"): a muted check, which goes
+///   when T3 or the island shows the chat.
 ///
 /// It writes `status.txt` and pictures of the list in `<dir>`, and quits. It connects to nothing.
 @MainActor
@@ -49,6 +51,7 @@ enum StatusCheck {
         ]])
         var failures: [String] = []
         failures += await childWaits(store, panel, dir)
+        failures += await finishedUnseen(store, panel, dir)
         let text = failures.isEmpty ? "status check passed\n" : failures.map { "FAIL: \($0)" }.joined(separator: "\n") + "\n"
         try? text.write(to: dir.appendingPathComponent("status.txt"), atomically: true, encoding: .utf8)
         print(text, terminator: "")
@@ -196,6 +199,59 @@ enum StatusCheck {
         for id in ["c1", "p1", "p2", "c2", "p3", "c3", "p4", "c4", "p6", "s6", "p7", "c7", "c7b", "p8", "p9", "c9a", "c9b", "p10", "c10"] {
             remove(store, id)
         }
+        return failures
+    }
+
+    // MARK: 2. Finished chats not seen
+
+    /// T3's "Done" (`hasUnseenCompletion`): a muted check in place of the time, which goes once
+    /// T3 or the island shows the chat.
+    private static func finishedUnseen(_ store: Store, _ panel: PanelController, _ dir: URL) async -> [String] {
+        var failures: [String] = []
+        func at(_ minutesAgo: Double) -> JSON { .string(stamps.string(from: Date().addingTimeInterval(-minutesAgo * 60))) }
+        let cases: [(String, JSON, Bool)] = [
+            ("a run that ended after T3 showed the chat", chat("f1", "Write the release notes", minutesAgo: 5, ["lastVisitedAt": at(10)]), true),
+            ("a run that ended before", chat("f2", "Rename the settings", minutesAgo: 12, ["lastVisitedAt": at(6)]), false),
+            ("a chat T3 never showed", chat("f3", "Try the new model", minutesAgo: 7), false),
+            ("a stopped run", chat("f4", "Stopped work", minutesAgo: 8, ["status": "interrupted", "lastVisitedAt": at(20)]), false),
+            ("an older server, no end time", .object(chat("f5", "Old server chat", minutesAgo: 9, ["lastVisitedAt": at(30)]).object!
+                .filter { $0.key != "latestRunCompletedAt" }), true),
+            ("a read mark T3 can not read", chat("f6", "Odd read mark", minutesAgo: 10, ["lastVisitedAt": "soon"]), true),
+            ("a chat that works", chat("f7", "Busy chat", status: "running", minutesAgo: 11, ["lastVisitedAt": at(30)]), false),
+            ("a failure", chat("f8", "Failed chat", status: "failed", minutesAgo: 13, ["lastVisitedAt": at(30)]), false),
+        ]
+        for (_, t, _) in cases { put(store, t) }
+        put(store, chat("w0", "Make the notch calm", status: "running", minutesAgo: 1))
+        store.focusedThreadId = key("w0")
+        try? await Task.sleep(for: .seconds(0.4))
+        // What the row shows (`ThreadRow.trailingStatus`): words first, so one mark per row.
+        func unseen(_ id: String) -> Bool {
+            guard let t = store.threads[key(id)], Store.chatState(t) == nil else { return false }
+            return Store.finishedUnseen(t, shownAt: store.shownInIsland[key(id)])
+        }
+        for (name, t, want) in cases {
+            let id = t["id"].string ?? ""
+            if unseen(id) != want { failures.append("done, \(name): \(want ? "no check" : "a check")") }
+        }
+        panel.expand(cause: "check")
+        try? await Task.sleep(for: .seconds(0.6))
+        panel.setPicker(true)
+        try? await Task.sleep(for: .seconds(1.2))
+        save(panel, dir.appendingPathComponent("1b-done.png"))
+        // Opened in the island: the check goes, though T3's read mark stays as it was.
+        store.focusedThreadId = key("f1")
+        try? await Task.sleep(for: .seconds(0.3))
+        if unseen("f1") { failures.append("done: the check stays after the island showed the chat") }
+        store.focusedThreadId = key("w0")
+        // T3 showed it: a newer read mark.
+        put(store, chat("f5", "Old server chat", minutesAgo: 9, ["lastVisitedAt": at(0)]))
+        try? await Task.sleep(for: .seconds(0.3))
+        if unseen("f5") { failures.append("done: the check stays after T3 showed the chat") }
+        panel.setPicker(false)
+        panel.hide(cause: "check")
+        try? await Task.sleep(for: .seconds(0.6))
+        for (_, t, _) in cases { remove(store, t["id"].string ?? "") }
+        say("done: \(cases.count) cases, a picture, and the check going on an open")
         return failures
     }
 

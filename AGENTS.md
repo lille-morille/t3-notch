@@ -77,6 +77,9 @@ animate `NotchShape.progress` only. The body starts as the whole closed bar (the
   ear or the elsewhere row that waits only through a child opens that child (`Store.chatToOpen`); the row
   shows a branch, and a number when more than one child asks. `--status-check <dir>` checks the states,
   counts and pictures of the list on fixtures, and writes `status.txt`.
+- A finished chat not seen yet (T3's "Done", `Store.finishedUnseen`) shows a muted check in place of the
+  time, with no word. It goes when T3 shows the chat (`lastVisitedAt`) or the island does
+  (`Store.shownInIsland`, in memory: the island sends T3 back its own read mark).
 - `Sources/T3Notch/EarCheck.swift`: `--ear-check <dir> [--ear-variant a|b|c|d|all] [--ear-no-film]` puts the
   ear and the island through every motion that involves the ear (dot, count, notice, open, close, peek) on a
   fake store, measures the black shape's reach on each frame of the display (120 a second; from pixels for
