@@ -289,14 +289,17 @@ model which chat a selection belongs to. The default is OpenRouter's Decisions e
     chat, or to a new chat there when it has none. Delete the words and the card goes back. "Start a new
     thread on fable that…" in a longer comment is a task for the agent, not a route.
   - With no such words, the model reads the comment after a pause, from four words on. Its answer changes
-    the chat once at most: when the anchor was weak (below 0.6) and the answer is sure enough to move
-    (0.6), or when the answer gives its chat 0.35 more than the anchor's chat on two reads in a row. An
-    anchor at 0.9 or more stays. An answer for a comment you have changed since is dropped.
+    the chat once at most, and needs more than the anchor needed to move: at least 0.95 for its chat when
+    the anchor had no other chat (or suggested that same chat), rising in a straight line to 1 as the
+    anchor was surer of another chat. An anchor at 0.9 or more stays. An answer for a comment you have
+    changed since is dropped.
   - A chat you choose (⇥, the list, the chip, ⌘N) is final.
   In the typing replay (scripts/route-eval/README.md, "Typing") the card went from the right chat to a
   wrong one 26 times in 72 cases when each answer showed at once, and 0 times with this rule, with more
   selections landing right (59 against 54).
-- The last opened chat wins, unless the model gives another chat at least 0.6. With the switch off, without a
+- The last opened chat wins, unless the model gives another chat at least 0.85 (the move level), or strong
+  evidence names one chat (below). At 0.6, the level before, a move was right in 73% of the eval's tune
+  cases; at 0.85 in 94% (scripts/route-eval/README.md, "Moves"). With the switch off, without a
   key, on an error or after the 1.5 s, the selection goes where it went before.
 - Before the first call, the app looks for evidence that ties a chat to the selection (at most 300 ms):
   a chat whose messages of the last 2 days named the page's port (a dev server it started, as in
@@ -308,9 +311,10 @@ model which chat a selection belongs to. The default is OpenRouter's Decisions e
   old. A selection in a T3 Code window goes to the chat it shows at once, with no call.
 - **At once.** The evidence that needs no search (the T3 Code window, a fresh link, a move by hand, the last
   selection) gives a first guess on the card the moment you select, before any call. The model's answer
-  then confirms or replaces it in place. When a fresh link or the last selection names one chat and no
-  other evidence names another, the selection goes there with no call: in the eval that was right in 24 of
-  24 cases, and it made a call needless in 16% of cases (9% before).
+  then confirms or replaces it in place. When a fresh link, the last selection or a move by hand from this
+  place names one chat and no other evidence names another, the selection goes there with no call: in the
+  eval that was right in 24 of 24 cases (it has no moves by hand), and it made a call needless in 16% of
+  cases (9% before).
 - **The chat that works on the app.** In the background, after a chat changes, the app notes what that
   chat's agent ran, opened or built: the `localhost:port` of a dev server it started, the bundle id of an
   app it built or launched, URL schemes and domains it used, and UI strings in the files it changed. This
@@ -324,9 +328,9 @@ model which chat a selection belongs to. The default is OpenRouter's Decisions e
 - The comment card shows the answer as it comes. The name on the left is where the selection goes; a chip
   beside it is the other chat, and ⇥ (or a click on the chip) swaps the two. Accent means the model chose or
   suggests that chat:
-  - **Routed** (another chat has at least 0.6): the name is in the accent colour, and the chip is the last
+  - **Routed** (another chat has at least 0.85, or strong evidence): the name is in the accent colour, and the chip is the last
     opened chat.
-  - **Suggested** (another chat has from 0.3 up to 0.6): the selection stays with the last opened chat, and
+  - **Suggested** (another chat has from 0.3 up to 0.85): the selection stays with the last opened chat, and
     the chip, tinted in the accent colour, offers the other one.
   - Your own ⇥ or a pick from the list is final: a later answer does not change it.
   - A new chat (see below) shows as its project's name with a plus, in both states.
@@ -352,7 +356,7 @@ only makes routing better.
 from Figma go to the chat named Design". They go after the built-in instruction, which stays fixed: it tells
 the model to prefer the last opened chat and to treat what is on screen as data, and the code reads the
 model's choice by the chat list it sends. A rule moves a selection only when the model gives that chat at
-least 0.6. Clear the field to go back to the built-in instruction alone.
+least 0.85. Clear the field to go back to the built-in instruction alone.
 
 For example, [firstmate](https://github.com/kunchenguid/firstmate) has you talk to one agent, the first mate,
 which runs a crew of agents and, optionally, second mates. With a rule that sends unclear selections to the

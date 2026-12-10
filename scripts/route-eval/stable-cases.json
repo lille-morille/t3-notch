@@ -1,112 +1,493 @@
 {
-  "about": "Made-up cases for T3Notch --route-stable-check: the card while a note is typed. Each case gives the answer before the note (anchor) and the answers to the note by its word count (from, to; inclusive). Other word counts get the anchor's answer. shown: the places the card shows, in order (a chat, or suggest:<chat>). landed: where the selection goes at the return key. retype: the note is then deleted and this typed in its place. choose: a chat chosen by hand before the note. lateSeconds: the note's answers come this late, and the return key is pressed with no pause.",
+  "about": "Made-up cases for T3Notch --route-stable-check: the card while a note is typed. Each case gives the answer before the note (anchor) and the answers to the note by its word count (from, to; inclusive). Other word counts get the anchor's answer. shown: the places the card shows, in order (a chat, or suggest:<chat>). landed: where the selection goes at the return key. retype: the note is then deleted and this typed in its place. choose: a chat chosen by hand before the note. lateSeconds: the note's answers come this late, and the return key is pressed with no pause. The move level is 0.85 and a note's answer must clear the note bar: 0.95 against no anchor or for the anchor's own pick, rising to 1 as the anchor was surer of another place (sure at 0.9). footprints: each chat's texts as a footprint build reads them (role, text, hoursAgo); with them the capture runs as in the app, with its local guess. host, bundle: the page's address and the app's bundle id. anchorCalls: how many times the model is asked before the note (0: the card moved with no call).",
   "chats": [
-    {"key": "a", "title": "Checkout button spacing", "project": "shop-web"},
-    {"key": "b", "title": "Docs search results page", "project": "docs-site"},
-    {"key": "c", "title": "Release notes for 2.4", "project": "shop-web"},
-    {"key": "d", "title": "Onboarding email copy", "project": "mail-kit"}
+    {
+      "key": "a",
+      "title": "Checkout button spacing",
+      "project": "shop-web"
+    },
+    {
+      "key": "b",
+      "title": "Docs search results page",
+      "project": "docs-site"
+    },
+    {
+      "key": "c",
+      "title": "Release notes for 2.4",
+      "project": "shop-web"
+    },
+    {
+      "key": "d",
+      "title": "Onboarding email copy",
+      "project": "mail-kit"
+    }
   ],
-  "projects": ["storybook"],
+  "projects": [
+    "storybook"
+  ],
   "cases": [
     {
       "name": "anchor right, unrelated note keeps it",
       "lastOpened": "a",
-      "anchor": {"b": 0.8, "a": 0.2},
-      "answers": [{"from": 1, "to": 99, "p": {"c": 0.6, "b": 0.35, "a": 0.05}}],
+      "anchor": {
+        "b": 0.88,
+        "a": 0.12
+      },
+      "answers": [
+        {
+          "from": 1,
+          "to": 99,
+          "p": {
+            "c": 0.6,
+            "b": 0.35,
+            "a": 0.05
+          }
+        }
+      ],
       "note": "the gap under the results is too big, make it 8px like the header",
-      "shown": ["b"], "landed": "b"
+      "shown": [
+        "b"
+      ],
+      "landed": "b"
     },
     {
       "name": "the note names another chat: one change",
       "lastOpened": "a",
-      "anchor": {"b": 0.8, "a": 0.2},
+      "anchor": {
+        "b": 0.88,
+        "a": 0.12
+      },
       "note": "put this in the release notes thread please",
-      "shown": ["b", "c"], "landed": "c"
+      "shown": [
+        "b",
+        "c"
+      ],
+      "landed": "c"
     },
     {
       "name": "the note names a project with a chat",
       "lastOpened": "a",
-      "anchor": {"a": 0.92, "b": 0.08},
+      "anchor": {
+        "a": 0.92,
+        "b": 0.08
+      },
       "note": "do this in docs-site instead",
-      "shown": ["a", "b"], "landed": "b"
+      "shown": [
+        "a",
+        "b"
+      ],
+      "landed": "b"
     },
     {
       "name": "the note names a project with no chat",
       "lastOpened": "a",
-      "anchor": {"a": 0.7, "b": 0.3},
+      "anchor": {
+        "a": 0.7,
+        "b": 0.3
+      },
       "note": "add a story for this in the storybook project",
-      "shown": ["a", "new:storybook"], "landed": "new:storybook"
+      "shown": [
+        "a",
+        "new:storybook"
+      ],
+      "landed": "new:storybook"
     },
     {
       "name": "the note asks for a new chat",
       "lastOpened": "a",
-      "anchor": {"b": 0.8, "a": 0.2},
+      "anchor": {
+        "b": 0.88,
+        "a": 0.12
+      },
       "note": "start a new thread for this one",
-      "shown": ["b", "new:docs-site"], "landed": "new:docs-site"
+      "shown": [
+        "b",
+        "new:docs-site"
+      ],
+      "landed": "new:docs-site"
     },
     {
       "name": "a cue typed and then deleted goes back",
       "lastOpened": "a",
-      "anchor": {"b": 0.8, "a": 0.2},
+      "anchor": {
+        "b": 0.88,
+        "a": 0.12
+      },
       "note": "start a new thread",
       "retype": "for this one",
-      "shown": ["b", "new:docs-site", "b"], "landed": "b"
+      "shown": [
+        "b",
+        "new:docs-site",
+        "b"
+      ],
+      "landed": "b"
     },
     {
       "name": "the note tells the agent to start a thread: no change",
       "lastOpened": "a",
-      "anchor": {"b": 0.8, "a": 0.2},
+      "anchor": {
+        "b": 0.88,
+        "a": 0.12
+      },
       "note": "the list looks empty here. start a new thread on the big model that explores a denser layout",
-      "shown": ["b"], "landed": "b"
+      "shown": [
+        "b"
+      ],
+      "landed": "b"
     },
     {
       "name": "the note asks for a new chat in Norwegian",
       "lastOpened": "a",
-      "anchor": {"b": 0.8, "a": 0.2},
+      "anchor": {
+        "b": 0.88,
+        "a": 0.12
+      },
       "note": "ny tråd for dette",
-      "shown": ["b", "new:docs-site"], "landed": "new:docs-site"
+      "shown": [
+        "b",
+        "new:docs-site"
+      ],
+      "landed": "new:docs-site"
     },
     {
       "name": "a chat chosen by hand, then typing, stays",
       "lastOpened": "a",
-      "anchor": {"b": 0.8, "a": 0.2},
+      "anchor": {
+        "b": 0.88,
+        "a": 0.12
+      },
       "choose": "d",
-      "answers": [{"from": 1, "to": 99, "p": {"c": 0.95, "b": 0.05}}],
+      "answers": [
+        {
+          "from": 1,
+          "to": 99,
+          "p": {
+            "c": 0.95,
+            "b": 0.05
+          }
+        }
+      ],
       "note": "put this in the release notes thread please",
-      "shown": ["b"], "landed": "d"
-    },
-    {
-      "name": "a weak anchor fixed by the note",
-      "lastOpened": "a",
-      "anchor": {"a": 0.5, "b": 0.3, "c": 0.2},
-      "answers": [{"from": 3, "to": 99, "p": {"b": 0.75, "a": 0.25}}],
-      "note": "the search results are empty after the first query",
-      "shown": ["a", "b"], "landed": "b"
-    },
-    {
-      "name": "a clear lead on two reads in a row moves once",
-      "lastOpened": "a",
-      "anchor": {"b": 0.65, "a": 0.35},
-      "answers": [{"from": 2, "to": 99, "p": {"c": 0.9, "b": 0.05, "a": 0.05}}],
-      "note": "the version number in the changelog is wrong",
-      "shown": ["b", "c"], "landed": "c"
-    },
-    {
-      "name": "a lead on one read only changes nothing",
-      "lastOpened": "a",
-      "anchor": {"b": 0.65, "a": 0.35},
-      "answers": [{"from": 2, "to": 2, "p": {"c": 0.9, "b": 0.05, "a": 0.05}}],
-      "note": "the version label here is cut off",
-      "shown": ["b"], "landed": "b"
+      "shown": [
+        "b"
+      ],
+      "landed": "d"
     },
     {
       "name": "a late answer after the return key is dropped",
       "lastOpened": "a",
-      "anchor": {"b": 0.7, "a": 0.3},
-      "answers": [{"from": 1, "to": 99, "p": {"c": 0.95, "b": 0.05}}],
+      "anchor": {
+        "b": 0.88,
+        "a": 0.12
+      },
+      "answers": [
+        {
+          "from": 1,
+          "to": 99,
+          "p": {
+            "c": 0.95,
+            "b": 0.05
+          }
+        }
+      ],
       "lateSeconds": 0.3,
       "note": "this label is cut off",
-      "shown": ["b"], "landed": "b"
+      "shown": [
+        "b"
+      ],
+      "landed": "b"
+    },
+    {
+      "name": "a model answer below the move level only suggests",
+      "lastOpened": "a",
+      "anchor": {
+        "b": 0.75,
+        "a": 0.25
+      },
+      "note": "",
+      "shown": [
+        "suggest:b"
+      ],
+      "landed": "a"
+    },
+    {
+      "name": "strong context moves at once with no call and no note",
+      "lastOpened": "a",
+      "anchor": {
+        "a": 0.9,
+        "b": 0.1
+      },
+      "footprints": {
+        "b": [
+          {
+            "role": "command",
+            "text": "cd ~/dev/docs-site && pnpm dev --port 5173",
+            "hoursAgo": 3
+          }
+        ],
+        "c": []
+      },
+      "host": "localhost:5173",
+      "note": "",
+      "anchorCalls": 0,
+      "shown": [
+        "b"
+      ],
+      "landed": "b"
+    },
+    {
+      "name": "the bundle id of an app a chat launched moves at once",
+      "lastOpened": "a",
+      "anchor": {
+        "a": 0.9,
+        "c": 0.1
+      },
+      "footprints": {
+        "c": [
+          {
+            "role": "command",
+            "text": "xcrun simctl launch booted com.example.releasenotes",
+            "hoursAgo": 5
+          }
+        ],
+        "b": [
+          {
+            "role": "command",
+            "text": "xcrun simctl launch booted com.example.docs",
+            "hoursAgo": 1
+          }
+        ]
+      },
+      "bundle": "com.example.releasenotes",
+      "note": "",
+      "anchorCalls": 0,
+      "shown": [
+        "c"
+      ],
+      "landed": "c"
+    },
+    {
+      "name": "medium context only suggests: two chats ran the server",
+      "lastOpened": "a",
+      "anchor": {
+        "c": 0.7,
+        "a": 0.3
+      },
+      "footprints": {
+        "b": [
+          {
+            "role": "command",
+            "text": "PORT=5173 pnpm dev",
+            "hoursAgo": 8
+          }
+        ],
+        "c": [
+          {
+            "role": "tool",
+            "text": "open http://localhost:5173/notes",
+            "hoursAgo": 2
+          }
+        ]
+      },
+      "host": "localhost:5173",
+      "note": "",
+      "anchorCalls": 1,
+      "shown": [
+        "suggest:c"
+      ],
+      "landed": "a"
+    },
+    {
+      "name": "strong context, then a moderate note for another chat, stays",
+      "lastOpened": "a",
+      "anchor": {
+        "a": 0.9,
+        "b": 0.1
+      },
+      "footprints": {
+        "b": [
+          {
+            "role": "command",
+            "text": "pnpm dev --port 5173",
+            "hoursAgo": 3
+          }
+        ]
+      },
+      "host": "localhost:5173",
+      "answers": [
+        {
+          "from": 1,
+          "to": 99,
+          "p": {
+            "c": 0.97,
+            "b": 0.03
+          }
+        }
+      ],
+      "note": "the version label in this header is cut off",
+      "anchorCalls": 0,
+      "shown": [
+        "b"
+      ],
+      "landed": "b"
+    },
+    {
+      "name": "a moderate note does not change a confident anchor",
+      "lastOpened": "a",
+      "anchor": {
+        "b": 0.88,
+        "a": 0.12
+      },
+      "answers": [
+        {
+          "from": 1,
+          "to": 99,
+          "p": {
+            "c": 0.96,
+            "b": 0.04
+          }
+        }
+      ],
+      "note": "the version number in the changelog is wrong",
+      "shown": [
+        "b"
+      ],
+      "landed": "b"
+    },
+    {
+      "name": "a moderate note does not change a weak anchor",
+      "lastOpened": "a",
+      "anchor": {
+        "a": 0.5,
+        "b": 0.3,
+        "c": 0.2
+      },
+      "answers": [
+        {
+          "from": 1,
+          "to": 99,
+          "p": {
+            "b": 0.85,
+            "a": 0.15
+          }
+        }
+      ],
+      "note": "the search results are empty after the first query",
+      "shown": [
+        "a"
+      ],
+      "landed": "a"
+    },
+    {
+      "name": "a very high note changes a weak anchor",
+      "lastOpened": "a",
+      "anchor": {
+        "a": 0.5,
+        "b": 0.3,
+        "c": 0.2
+      },
+      "answers": [
+        {
+          "from": 3,
+          "to": 99,
+          "p": {
+            "b": 0.99,
+            "a": 0.01
+          }
+        }
+      ],
+      "note": "the search results are empty after the first query",
+      "shown": [
+        "a",
+        "b"
+      ],
+      "landed": "b"
+    },
+    {
+      "name": "a note that confirms the suggested chat moves there",
+      "lastOpened": "a",
+      "anchor": {
+        "b": 0.7,
+        "a": 0.3
+      },
+      "answers": [
+        {
+          "from": 4,
+          "to": 99,
+          "p": {
+            "b": 0.96,
+            "a": 0.04
+          }
+        }
+      ],
+      "note": "the results list here needs more padding",
+      "shown": [
+        "suggest:b",
+        "b"
+      ],
+      "landed": "b"
+    },
+    {
+      "name": "a sure anchor stays even for a note at 0.99",
+      "lastOpened": "a",
+      "anchor": {
+        "b": 0.93,
+        "a": 0.07
+      },
+      "answers": [
+        {
+          "from": 1,
+          "to": 99,
+          "p": {
+            "c": 0.99,
+            "b": 0.01
+          }
+        }
+      ],
+      "note": "the version number in the changelog is wrong",
+      "shown": [
+        "b"
+      ],
+      "landed": "b"
+    },
+    {
+      "name": "a cue wins over a sure anchor",
+      "lastOpened": "a",
+      "anchor": {
+        "b": 0.95,
+        "a": 0.05
+      },
+      "note": "put this in the release notes thread please",
+      "shown": [
+        "b",
+        "c"
+      ],
+      "landed": "c"
+    },
+    {
+      "name": "a cue wins over strong context",
+      "lastOpened": "a",
+      "anchor": {
+        "a": 0.9,
+        "b": 0.1
+      },
+      "footprints": {
+        "b": [
+          {
+            "role": "command",
+            "text": "pnpm dev --port 5173",
+            "hoursAgo": 3
+          }
+        ]
+      },
+      "host": "localhost:5173",
+      "note": "put this in the release notes thread please",
+      "anchorCalls": 0,
+      "shown": [
+        "b",
+        "c"
+      ],
+      "landed": "c"
     }
   ]
 }

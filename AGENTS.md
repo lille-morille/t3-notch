@@ -176,7 +176,8 @@ speed (`Motion.pace`) from an ear with the dot, with the count and with a title,
   The card stays while the note is typed (`RouterSession`, README "Routing"): the answer at the click is
   the anchor; the note changes it only by a cue (`RouterIntent.swift`: a new chat, a chat by its title,
   a project by its name, "this chat", read at a pause) or, from `minWords` words on, by the model's read
-  after a pause: a weak anchor and a strong answer, or a margin on two reads in a row; once at most. A
+  after a pause, when its answer clears `RouterTuning.noteBar` (the move level 0.85 plus 0.1, up to 1 as the
+  anchor was surer of another place); once at most. A
   choice by hand locks it, an answer for an older note is dropped, and ⏎ takes the route shown. The
   numbers (`RouterTuning`, `@_spi(Eval)`) come from the typing replay (scripts/route-eval/README.md,
   "Typing"). Pass the projects (`RouterSetup.projects`) and each chat's `projectKey`, so a note can name
@@ -247,7 +248,8 @@ speed (`Motion.pace`) from an ear with the dot, with the count and with a title,
   `--route-replay <cases> --route-replay-answers <file> [--route-replay-grid]` types each note again with no
   calls and prints the raw, hold, Mac and stable rules side by side. Cases with no note count too (their
   card is the anchor). `--route-only split:fresh` gives the fresh held-out split; the
-  `--route-replay-margin/streak/weak/weak-note/weak-streak/words` flags try other settings. Run it after a
+  `--route-replay-move/note-lead/note-reads/words` flags try other settings, and `--route-replay-grid` sweeps the
+  move level with the note's lead and reads. Run it after a
   change to the rule.
 - `Sources/T3Notch/RouteStableCheck.swift`: `--route-stable-check scripts/route-eval/stable-cases.json`:
   made-up notes typed into the session with a fake model (no key, no call); exits 1 on a fail. Run it after

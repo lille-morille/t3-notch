@@ -54,7 +54,8 @@ public struct RouteCaseSignals: Codable, Sendable {
     /// address (`host`). A chat that only names the page (a link, a message) never outweighs the
     /// one that runs it: with owners, its link counts only when it is one of them. Several owners
     /// give the latest one, or the one the user chose here, as a guess the model checks. A
-    /// correction or a lone port is a guess the model checks too. Before the searches are back
+    /// correction that no other signal contradicts is sure; a lone port is a guess the model
+    /// checks. Before the searches are back
     /// (`port` and `file` nil), it is the guess for the card only.
     public func localGuess() -> (key: String, sure: Bool, reason: String)? {
         if let t = t3window, t.count == 1 { return (t[0], true, "window") }
@@ -82,9 +83,11 @@ public struct RouteCaseSignals: Codable, Sendable {
             .union(correction.map { [$0] } ?? [])
         let guess = correction ?? (fresh.count == 1 ? fresh.first : nil) ?? last ?? (port?.message.count == 1 ? port?.message.first : nil)
         guard let key = guess else { return nil }
-        // Signals that disagree go to the model, even when one outweighs the other as evidence.
-        let sure = correction == nil && (fresh.contains(key) || last == key) && named == [key]
-            && (lastPick?.chats.first).map { $0 == key } ?? true && (owners.isEmpty || owners[key] != nil)
+        // Signals that disagree go to the model, even when one outweighs the other as evidence. A
+        // chat the user chose by hand for this place, with no signal for another chat, is the
+        // user's own route: it moves at once (the eval has no corrections to measure it on).
+        let agrees = named == [key] && (lastPick?.chats.first).map { $0 == key } ?? true && (owners.isEmpty || owners[key] != nil)
+        let sure = agrees && (key == correction || (correction == nil && (fresh.contains(key) || last == key)))
         let reason = key == correction ? "corrected" : fresh.contains(key) ? "linked" : key == last ? "last" : "port"
         return (key, sure, reason)
     }

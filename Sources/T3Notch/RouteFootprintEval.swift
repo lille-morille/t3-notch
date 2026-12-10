@@ -65,7 +65,7 @@ enum RouteFootprintCheck {
         var app: String?, window: String?, host: String?, path: String?, element: String?, screenText: String?
         var bundle: String?, scheme: String?
         var chats: [Chat]
-        var lastPick: String?, linked: [String]?
+        var lastPick: String?, linked: [String]?, corrected: String?
         /// The chat the local guess names, or `none`.
         var expect: String
         var sure: Bool?
@@ -106,6 +106,7 @@ enum RouteFootprintCheck {
             var signals = RouteCaseSignals()
             signals.footprint = hits.isEmpty ? nil : hits
             if let l = c.lastPick { signals.lastPick = .init(kind: "page", chats: [l]) }
+            if let k = c.corrected { signals.corrected = .init(kind: "page", chats: [k]) }
             signals.linked = c.linked
             let g = signals.localGuess()
             var why: [String] = []

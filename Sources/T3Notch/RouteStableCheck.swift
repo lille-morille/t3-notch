@@ -18,15 +18,31 @@ enum RouteStableCheck {
         var lateSeconds: Double?
         var shown: [String]
         var landed: String
+        /// The capture's context as the app has it: each chat's footprint texts
+        /// (`RouteFootprintCheck`), the page's address and the app's bundle id. With footprints the
+        /// capture runs as in the app (its local guess included), not as in the eval.
+        var footprints: [String: [RouteFootprintCheck.Text]]?
+        var host: String?
+        var bundle: String?
+        /// How many times the model must be asked before the note (0: the card moved with no call).
+        var anchorCalls: Int?
     }
     struct File: Decodable { var chats: [Chat]; var projects: [String]?; var cases: [Case] }
 
     /// The model: the anchor without a note, else the answer for the note's word count.
+    final class Calls: @unchecked Sendable {
+        private let lock = NSLock()
+        private var n = 0
+        func add() { lock.lock(); n += 1; lock.unlock() }
+        var count: Int { lock.lock(); defer { lock.unlock() }; return n }
+    }
     struct FakeModel: RouterModel {
         let c: Case
+        let anchorCalls = Calls()
         func outcome(_ s: RouteSelection, chats: [RouteChat], lastOpened: String, now: Date) async
             -> Result<RouteAnswer, RouteFailure> {
             let words = s.comment.split(whereSeparator: \.isWhitespace).count
+            if words == 0 { anchorCalls.add() }
             var p = c.anchor
             if words > 0 {
                 if let late = c.lateSeconds { try? await Task.sleep(for: .seconds(late)) }
@@ -70,8 +86,14 @@ enum RouteStableCheck {
     /// with none and ⏎ at once when its answers come late.
     @MainActor
     static func type(_ c: Case, chats: [RouteChat], projects: [RouterProject]) async -> ([String], String, String) {
+        let model = FakeModel(c: c), now = Date()
+        let index = c.footprints.map { all in
+            RouteFootprintIndex(footprints: all.reduce(into: [String: RouteFootprint]()) { out, chat in
+                out[chat.key] = RouteFootprintCheck.footprint(.init(key: chat.key, texts: chat.value), now: now)
+            })
+        }
         guard let session = RouterSession(RouterSetup(lastOpened: c.lastOpened, candidates: chats, projects: projects,
-                                                      model: FakeModel(c: c), clock: EvalClock(date: Date())))
+                                                      model: model, clock: EvalClock(date: now), footprints: index))
         else { return ([], "no session", "") }
         var shown: [String] = []
         let last = c.lastOpened
@@ -79,7 +101,12 @@ enum RouteStableCheck {
             let p = RouteReplay.place(s, lastOpened: last)
             if shown.last != p { shown.append(p) }
         }
-        session.capture(RouterCapture(app: "Safari", window: "Made-up page"), signals: RouteCaseSignals(), evidence: [])
+        let capture = RouterCapture(app: "Safari", window: "Made-up page", host: c.host, bundleID: c.bundle)
+        if index != nil {
+            session.capture(capture)
+        } else {
+            session.capture(capture, signals: RouteCaseSignals(), evidence: [])
+        }
         await session.earlyAnswer()
         if shown.isEmpty { shown = [RouteReplay.place(session.state, lastOpened: last)] }
         if let chat = c.choose { session.choose(chat, how: "check") }
@@ -111,6 +138,9 @@ enum RouteStableCheck {
             if !came { shown.append("no late answer") }
         }
         let landed = session.manual ? (c.choose ?? last) : (to ?? last)
+        if let want = c.anchorCalls, model.anchorCalls.count != want {
+            shown.append("model asked \(model.anchorCalls.count) times before the note, want \(want)")
+        }
         return (shown, landed, note)
     }
 }

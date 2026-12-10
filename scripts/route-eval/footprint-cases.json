@@ -434,5 +434,71 @@
   "hits": {
    "a": "none"
   }
+ },
+ {
+  "name": "a chat chosen by hand for this place, nothing against it: sure",
+  "app": "Safari",
+  "host": "localhost:5180",
+  "chats": [
+   {
+    "key": "a",
+    "texts": []
+   },
+   {
+    "key": "b",
+    "texts": []
+   }
+  ],
+  "corrected": "b",
+  "expect": "b",
+  "sure": true,
+  "reason": "corrected"
+ },
+ {
+  "name": "a chat chosen by hand, and a fresh link to another chat: the model decides",
+  "app": "Safari",
+  "host": "localhost:5180",
+  "chats": [
+   {
+    "key": "a",
+    "texts": []
+   },
+   {
+    "key": "b",
+    "texts": []
+   }
+  ],
+  "corrected": "b",
+  "linked": [
+   "a"
+  ],
+  "expect": "b",
+  "sure": false,
+  "reason": "corrected"
+ },
+ {
+  "name": "a chat chosen by hand, and another chat runs the page: the model decides",
+  "app": "Safari",
+  "host": "localhost:5180",
+  "chats": [
+   {
+    "key": "a",
+    "texts": [
+     {
+      "role": "command",
+      "text": "pnpm dev --port 5180",
+      "hoursAgo": 2
+     }
+    ]
+   },
+   {
+    "key": "b",
+    "texts": []
+   }
+  ],
+  "corrected": "b",
+  "expect": "b",
+  "sure": false,
+  "reason": "corrected"
  }
 ]

@@ -535,15 +535,15 @@ enum SelectRouteCheck {
     /// `--select-route-typing`: the routing session of the card.
     private static var typingSession: RouterSession?
 
-    /// The model of `--select-route-typing`: the anchor moves to the model's chat; each read of
-    /// the note answers another chat, below the margin and then above it, but only once.
+    /// The model of `--select-route-typing`: the anchor moves to the model's chat (above the move
+    /// level); each read of the note answers another chat, below the note's bar, so the card stays.
     struct TypingModel: RouterModel {
         let stay: String, model: String, other: String
         func outcome(_ s: RouteSelection, chats: [RouteChat], lastOpened: String, now: Date) async
             -> Result<RouteAnswer, RouteFailure> {
             let words = s.comment.split(whereSeparator: \.isWhitespace).count
             try? await Task.sleep(for: .milliseconds(words == 0 ? 500 : 300))
-            let p = words == 0 ? [model: 0.7, stay: 0.2, other: 0.1]
+            let p = words == 0 ? [model: 0.88, stay: 0.08, other: 0.04]
                 : words <= 8 ? [other: 0.62, model: 0.3, stay: 0.08] : [other: 0.65, model: 0.2, stay: 0.15]
             return .success(RouteAnswer(pick: p.max { $0.value < $1.value }!.key, probabilities: p, seconds: 0.3))
         }

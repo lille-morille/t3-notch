@@ -608,3 +608,89 @@ The model eval with the footprint as evidence (strong lines only), against the s
 
 The model already found most owners from the messages and the picture: the gain is in the local
 guess, which shows at once and skips the call when it is sure.
+
+## Moves: the move level and the note's bar (2026-12-10)
+
+The phone showed "Maybe <chat>" (a suggestion) for a capture whose context was clear. The ask:
+move at once when the context alone is sure, and let the note change the route only on more than
+the anchor needed. A wrong move costs more than a missed one, so the move level is the lowest one
+where a move from the capture alone is right in about 95% of the tune cases.
+
+The model's moves, by the probability it gave its pick (sure local guesses apart: they give 1 and
+skip the call), from the footprint run above (right / moves):
+
+| at least | tune | fresh | test |
+|---|---|---|---|
+| 0.60 (before) | 24/33 (73%) | 16/23 | 22/28 |
+| 0.70 | 18/25 | 11/16 | 18/24 |
+| 0.80 | 18/22 | 10/14 | 15/17 |
+| **0.85** | **17/18 (94%)** | 9/12 | 13/14 |
+| 0.90 | 14/15 | 9/11 | 11/12 |
+| 0.95 | 8/8 | 3/4 | 7/7 |
+
+The model's lead over the second chat gave no cleaner curve. The move level is now 0.85
+(`RouterRules.threshold`); suggestions run from 0.3 up to it. Strong evidence still moves at once
+with no call: a sure local guess (one strong footprint owner, the T3 Code window, one fresh link or
+last pick that nothing contradicts) was right in 45 of 46 cases. A move by hand from this place (a
+correction) with no signal for another chat is now sure too; the eval has no corrections, so this is
+not measured. A local guess that is not sure (several
+owners, the last pick against an owner) was right in 5 of 7, so it stays a suggestion until the model
+gives 0.85.
+
+The anchor (the local guess, then the model) before and after, on all 258 cases. `need`: cases
+whose right chat is not the last opened one. Coverage: right moves of `need`:
+
+| | moves right, 0.6 | coverage, 0.6 | moves right, 0.85 | coverage, 0.85 |
+|---|---|---|---|---|
+| tune (need 50) | 30/40 (75%) | 30 | 23/25 (92%) | 23 |
+| fresh (need 49) | 27/34 (79%) | 27 | 20/23 (87%) | 20 |
+| test (need 51) | 30/36 (83%) | 30 | 21/22 (95%) | 21 |
+| no URL, phone-like (need 120) | 63/85 (74%) | 63 | 43/48 (90%) | 43 |
+| `src:phone` (need 9) | 4/6 | 4 | 2/3 | 2 |
+
+Most wrong moves at 0.6 were `class:tempting` stays (12 of 92 moved off at 0.6, 3 at 0.85).
+Right suggestions: at 0.6 the anchor suggested the right chat in 15 of 33 suggestions; at 0.85 in 38
+of 73. In leela's `route` log (22 landings, 2026-12-09 and 10) 1 of 5 suggestions was the right
+chat, and 3 of 4 moves were right (the wrong one was the linked-chat rule that the footprint now
+overrules). So the low answers behind "Maybe" are mostly not right: a lower level would not fix it.
+
+**The note's bar.** The rule before did not meet the ask: a weak anchor (below 0.6) gave way to a
+note answer of 0.6, the same bar as the anchor's move, and the margin rule (0.35 over the anchor's
+chat on two reads) did not grow with the anchor's confidence. Now one scale (`RouterTuning.noteBar`):
+the note's answer must give its place at least `M + lead` when the anchor had no other place or
+picked that same place, and more as the anchor was surer of another place, in a straight line to 1
+at a sure anchor (0.9, which stays). With M 0.85 and lead 0.1: 0.95 against no anchor, 0.978 against
+an anchor of 0.5, 0.997 against 0.85. A cue (a named chat or project, a new chat) still decides at
+once.
+
+The typing replay (`--route-replay-grid`, same answers as "Typing") on tune, at 0.85: lead 0.1 on
+one read had no change from right to wrong in either typing and the most right moves among those
+(word typing: lead 0 on one read 56 right with 1 R→W; 0.05 on one read 55 with 1; 0.1 on one read
+56 with 0; no note change at all 54). The rule before and after (final right, moves right / moves,
+R→W):
+
+| | before (0.6, margin rule) | after (0.85, bar 0.95 to 1) |
+|---|---|---|
+| tune, word | 65 of 87, 35/47 (74%), 2 | 56, 20/22 (91%), 0 |
+| tune, pause | 64, 33/44 (75%), 1 | 55, 19/21 (90%), 0 |
+| fresh, word | 49 of 67, 27/37 (73%), 1 | 39, 14/17 (82%), 0 |
+| fresh, pause | 49, 26/34 (76%), 0 | 39, 14/17 (82%), 0 |
+| test, word | 71 of 88, 37/44 (84%), 0 | 59, 22/23 (96%), 0 |
+| test, pause | 69, 35/43 (81%), 0 | 59, 22/23 (96%), 0 |
+
+Fewer selections land right with no action (tune 65 to 56), and wrong moves fall from 12 to 2 on
+tune and from 10 to 3 on fresh. The right chats lost are now suggestions, one ⇥ away. The replay's
+anchors have no local guess (the eval's are off), so strong evidence moves more in the app.
+
+**Phone-like captures** (no URL: the phone, pasted pictures) move right in 43 of 120 at 0.85, 63
+at 0.6. Of the 77 they miss, the right chat used an address no other listed chat used in the 2 weeks
+before in 50 (an upper bound: the page's address is not known), a URL scheme in 28, and a bundle id
+in few (the right chat had one in 25 of 203). Text recognition is no substitute for the URL: 18 of
+203 pictures show a `host:port`, and the chat that ran it was right in 11. So the field that would
+raise the phone's moves most is the page's address (`RouterCapture.host`, from a share sheet or the
+browser), matched against the footprint.
+
+`scripts/route-eval/stable-cases.json` checks the rule with made-up cases: strong context moves at
+once with no call, two owners only suggest, a moderate note does not change a confident or a weak
+anchor, a very high one changes a weak anchor, a note that confirms the suggested chat moves there,
+and a cue wins over a sure anchor and over strong context.
