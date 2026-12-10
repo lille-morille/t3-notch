@@ -26,6 +26,15 @@ enum RouteStableCheck {
         var bundle: String?
         /// How many times the model must be asked before the note (0: the card moved with no call).
         var anchorCalls: Int?
+        /// New chats among the candidates, by project (`new:<project>`).
+        var newChats: [String]?
+        /// A message with no capture, as the phone sends it: an empty `RouterCapture`, and a model
+        /// that answers only with a note.
+        var noCapture: Bool?
+        /// The chat the capture shows (`RouterCapture.shownChat`), set as any client sets it.
+        var shownChat: String?
+        /// The list's prior (`RouterSession.prior.scores`) after the note, rounded to 2 decimals.
+        var prior: [String: Double]?
     }
     struct File: Decodable { var chats: [Chat]; var projects: [String]?; var cases: [Case] }
 
@@ -43,6 +52,7 @@ enum RouteStableCheck {
             -> Result<RouteAnswer, RouteFailure> {
             let words = s.comment.split(whereSeparator: \.isWhitespace).count
             if words == 0 { anchorCalls.add() }
+            if words == 0, c.noCapture == true { return .failure(.notAnswered) }
             var p = c.anchor
             if words > 0 {
                 if let late = c.lateSeconds { try? await Task.sleep(for: .seconds(late)) }
@@ -72,20 +82,28 @@ enum RouteStableCheck {
         let projects = titles.map { RouterProject(key: $0, title: $0) }
         var failed = 0
         for c in file.cases {
-            let (shown, landed, note) = await type(c, chats: chats, projects: projects)
-            let ok = shown == c.shown && landed == c.landed
+            let news = (c.newChats ?? []).map { RouteChat(key: ChatKey.newChat(project: $0), title: $0, isNew: true) }
+            let (shown, landed, note, prior) = await type(c, chats: chats + news, projects: projects)
+            let priorOK = c.prior.map { $0 == prior } ?? true
+            let ok = shown == c.shown && landed == c.landed && priorOK
             if !ok { failed += 1 }
+            let priorLine = c.prior == nil ? "" : ", prior \(Self.line(prior))" + (priorOK ? "" : " (expected \(Self.line(c.prior ?? [:])))")
             print("\(ok ? "PASS" : "FAIL") \(c.name): shown \(shown.joined(separator: " → ")), landed \(landed)"
-                  + (ok ? "" : " (expected \(c.shown.joined(separator: " → ")), landed \(c.landed))") + note)
+                  + (ok ? "" : " (expected \(c.shown.joined(separator: " → ")), landed \(c.landed))") + priorLine + note)
         }
         print("---\n\(file.cases.count - failed) of \(file.cases.count) passed")
         return failed == 0 ? 0 : 1
     }
 
+    static func line(_ p: [String: Double]) -> String {
+        p.sorted { $0.value != $1.value ? $0.value > $1.value : $0.key < $1.key }
+            .map { "\($0.key) \(String(format: "%.2f", $0.value))" }.joined(separator: ", ")
+    }
+
     /// Types the case's note word by word, with a pause after each word (the most reads), or
     /// with none and ⏎ at once when its answers come late.
     @MainActor
-    static func type(_ c: Case, chats: [RouteChat], projects: [RouterProject]) async -> ([String], String, String) {
+    static func type(_ c: Case, chats: [RouteChat], projects: [RouterProject]) async -> ([String], String, String, [String: Double]) {
         let model = FakeModel(c: c), now = Date()
         let index = c.footprints.map { all in
             RouteFootprintIndex(footprints: all.reduce(into: [String: RouteFootprint]()) { out, chat in
@@ -94,15 +112,18 @@ enum RouteStableCheck {
         }
         guard let session = RouterSession(RouterSetup(lastOpened: c.lastOpened, candidates: chats, projects: projects,
                                                       model: model, clock: EvalClock(date: now), footprints: index))
-        else { return ([], "no session", "") }
+        else { return ([], "no session", "", [:]) }
         var shown: [String] = []
         let last = c.lastOpened
         session.onState = { s in
             let p = RouteReplay.place(s, lastOpened: last)
             if shown.last != p { shown.append(p) }
         }
-        let capture = RouterCapture(app: "Safari", window: "Made-up page", host: c.host, bundleID: c.bundle)
-        if index != nil {
+        // Only the public init, as a client outside the Mac app has it.
+        let capture = c.noCapture == true ? RouterCapture(shownChat: c.shownChat)
+            : RouterCapture(app: "Safari", window: "Made-up page", host: c.host, shownChat: c.shownChat, bundleID: c.bundle)
+        // Footprints, a chat in view and no capture run as in the app; the rest as in the eval.
+        if index != nil || c.shownChat != nil || c.noCapture == true {
             session.capture(capture)
         } else {
             session.capture(capture, signals: RouteCaseSignals(), evidence: [])
@@ -125,6 +146,7 @@ enum RouteStableCheck {
             await typeWords(retype)
             final = retype
         }
+        let prior = session.prior.scores.mapValues { ($0 * 100).rounded() / 100 }
         // A late answer: the note's read starts, then ⏎ comes before its answer.
         if late { for _ in 0..<20 { await Task.yield() } }
         let to = await session.send(note: final).value
@@ -141,6 +163,6 @@ enum RouteStableCheck {
         if let want = c.anchorCalls, model.anchorCalls.count != want {
             shown.append("model asked \(model.anchorCalls.count) times before the note, want \(want)")
         }
-        return (shown, landed, note)
+        return (shown, landed, note, prior)
     }
 }

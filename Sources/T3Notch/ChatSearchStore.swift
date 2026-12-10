@@ -15,7 +15,13 @@ struct SearchPrior: Sendable {
     /// A new prior with its own id. On the main actor.
     @MainActor static func make(_ router: RouterPrior) -> SearchPrior {
         counter += 1
-        return SearchPrior(router: router, id: counter)
+        return SearchPrior(router: RouterPrior(scores: chatScores(router.scores), chosen: router.chosen), id: counter)
+    }
+
+    /// The router's scores for the chat list: its rows are chats, so the new chats' scores
+    /// (`ChatKey.isNewChat`) are left out.
+    static func chatScores(_ scores: [String: Double]) -> [String: Double] {
+        scores.filter { !ChatKey.isNewChat($0.key) }
     }
 }
 
