@@ -1,0 +1,647 @@
+{
+ "chats": [
+  {
+   "key": "s01",
+   "title": "Wave 2 Seam Review (on mule): Approval Triggers, Guards & Contracts",
+   "project": "harbor-approval-platform",
+   "ago": 2330,
+   "section": "active",
+   "machine": "mule"
+  },
+  {
+   "key": "s02",
+   "title": "W4.2 Matrix & Lookup UI (on mule): Trigger Browser & Copy",
+   "project": "harbor-approval-platform",
+   "ago": 2339,
+   "section": "active",
+   "machine": "mule"
+  },
+  {
+   "key": "s03",
+   "title": "Wave 3a Fixes (on mule): Token Cap, Claim Token & Retries",
+   "project": "harbor-approval-platform",
+   "ago": 2348,
+   "section": "active",
+   "machine": "mule"
+  },
+  {
+   "key": "s04",
+   "title": "W2.1 Forms (on mule): Composable Forms & Summary",
+   "project": "harbor-approval-platform",
+   "ago": 2357,
+   "section": "active",
+   "machine": "mule"
+  },
+  {
+   "key": "s05",
+   "title": "Wave 1 Diff Review (on mule): Matrix, People, Seats & Grants",
+   "project": "harbor-approval-platform",
+   "ago": 2366,
+   "section": "active",
+   "machine": "mule"
+  },
+  {
+   "key": "s06",
+   "title": "W5.5a PDF Viewer (on mule): Wrapper & Highlight Overlays",
+   "project": "harbor-approval-platform",
+   "ago": 2375,
+   "section": "active",
+   "machine": "mule"
+  },
+  {
+   "key": "s07",
+   "title": "Wave 4 Seam Fixes (on mule): Auth, Acting Race & Storage",
+   "project": "harbor-approval-platform",
+   "ago": 2384,
+   "section": "active",
+   "machine": "mule"
+  },
+  {
+   "key": "s08",
+   "title": "W2.4 Conditions & Activity (on mule): Private Threads & Audit Log",
+   "project": "harbor-approval-platform",
+   "ago": 2393,
+   "section": "active",
+   "machine": "mule"
+  },
+  {
+   "key": "s09",
+   "title": "Wave 6 Rebase onto main (on mule): Merge Usertest cleanly",
+   "project": "harbor-approval-platform",
+   "ago": 2402,
+   "section": "active",
+   "machine": "mule"
+  },
+  {
+   "key": "s10",
+   "title": "W4.4 People & Roles UI (on mule): Delegates, Away & Access",
+   "project": "harbor-approval-platform",
+   "ago": 2411,
+   "section": "active",
+   "machine": "mule"
+  },
+  {
+   "key": "s11",
+   "title": "Wave 2 Integration Base (on mule): Apply W2.1 onto main",
+   "project": "harbor-approval-platform",
+   "ago": 2420,
+   "section": "active",
+   "machine": "mule"
+  },
+  {
+   "key": "s12",
+   "title": "W2.2 Matters (on mule): Prep, Submit & Read Capabilities",
+   "project": "harbor-approval-platform",
+   "ago": 2429,
+   "section": "active",
+   "machine": "mule"
+  },
+  {
+   "key": "s13",
+   "title": "Wave 7 Review Fixes (on mule): Runbook & Benchmark",
+   "project": "harbor-approval-platform",
+   "ago": 2438,
+   "section": "active",
+   "machine": "mule"
+  },
+  {
+   "key": "s14",
+   "title": "W4.3 Matrix Draft Editor UI (on mule): Validation & Publish",
+   "project": "harbor-approval-platform",
+   "ago": 2447,
+   "section": "active",
+   "machine": "mule"
+  },
+  {
+   "key": "s15",
+   "title": "Wave 5 Review (on mule): Mapping Machines & PDF Citations",
+   "project": "harbor-approval-platform",
+   "ago": 2456,
+   "section": "active",
+   "machine": "mule"
+  },
+  {
+   "key": "s16",
+   "title": "Approve the harbor deploy",
+   "project": "harbor-approval-platform",
+   "ago": 300,
+   "section": "active",
+   "state": "needsyou",
+   "machine": "mule"
+  },
+  {
+   "key": "s17",
+   "title": "Beam Project Status",
+   "project": "Orchard",
+   "ago": 1,
+   "section": "active",
+   "state": "working"
+  },
+  {
+   "key": "s18",
+   "title": "Meld",
+   "project": "Home",
+   "ago": 2,
+   "section": "active",
+   "state": "working"
+  },
+  {
+   "key": "s19",
+   "title": "Kite Launch Video - handoff",
+   "project": "Kite",
+   "ago": 3,
+   "section": "active",
+   "state": "working"
+  },
+  {
+   "key": "s20",
+   "title": "Continue Ledger Migration",
+   "project": "Ledger",
+   "ago": 5,
+   "section": "active",
+   "state": "working"
+  },
+  {
+   "key": "s21",
+   "title": "Island (main)",
+   "project": "Home",
+   "ago": 8,
+   "section": "active",
+   "state": "idle"
+  },
+  {
+   "key": "s22",
+   "title": "Dev context tool for apps",
+   "project": "Home",
+   "ago": 10,
+   "section": "active",
+   "state": "idle"
+  },
+  {
+   "key": "s23",
+   "title": "Bjørnstad: file the yearly taxes in the background",
+   "project": "Home",
+   "ago": 12,
+   "section": "active",
+   "state": "idle"
+  },
+  {
+   "key": "s24",
+   "title": "Jean: check flat ads and draft a reply",
+   "project": "No project",
+   "ago": 20,
+   "section": "settled"
+  },
+  {
+   "key": "s25",
+   "title": "AI Credit Usage Cost",
+   "project": "Orchard",
+   "ago": 60,
+   "section": "settled"
+  },
+  {
+   "key": "s26",
+   "title": "Kite Launch Video",
+   "project": "Kite",
+   "ago": 70,
+   "section": "settled"
+  },
+  {
+   "key": "s27",
+   "title": "Share Review Process Poster",
+   "project": "Orchard",
+   "ago": 75,
+   "section": "settled"
+  },
+  {
+   "key": "s28",
+   "title": "Garden App",
+   "project": "Orchard",
+   "ago": 90,
+   "section": "settled"
+  },
+  {
+   "key": "s29",
+   "title": "Default likes and views on",
+   "project": "Home",
+   "ago": 720,
+   "section": "settled"
+  },
+  {
+   "key": "s30",
+   "title": "Fix Dev Context Tool",
+   "project": "Home",
+   "ago": 790,
+   "section": "settled"
+  },
+  {
+   "key": "s31",
+   "title": "Ledger Migration",
+   "project": "Ledger",
+   "ago": 800,
+   "section": "settled"
+  },
+  {
+   "key": "s32",
+   "title": "Orchard Your turn log check",
+   "project": "Board",
+   "ago": 960,
+   "section": "settled"
+  },
+  {
+   "key": "s33",
+   "title": "Mirror Approval Emails",
+   "project": "Orchard",
+   "ago": 1000,
+   "section": "settled"
+  },
+  {
+   "key": "s34",
+   "title": "Assess Approval Matrix Editing",
+   "project": "Orchard",
+   "ago": 1080,
+   "section": "settled"
+  },
+  {
+   "key": "s35",
+   "title": "Correct Lisbon Payroll Leave",
+   "project": "Orchard",
+   "ago": 1085,
+   "section": "settled"
+  },
+  {
+   "key": "s36",
+   "title": "Fix default save location setting",
+   "project": "Home",
+   "ago": 1200,
+   "section": "settled"
+  },
+  {
+   "key": "s37",
+   "title": "User test: section toggles apply to all fields",
+   "project": "Orchard",
+   "ago": 1260,
+   "section": "settled"
+  },
+  {
+   "key": "s38",
+   "title": "User test: Brian Rush",
+   "project": "Orchard",
+   "ago": 1300,
+   "section": "settled"
+  },
+  {
+   "key": "s39",
+   "title": "Handover app: redesign as an inbox",
+   "project": "Home",
+   "ago": 1320,
+   "section": "settled"
+  },
+  {
+   "key": "s40",
+   "title": "Parrot Bot for personal life",
+   "project": "Home",
+   "ago": 1330,
+   "section": "settled"
+  },
+  {
+   "key": "s41",
+   "title": "Handover server: edit and reject drafts",
+   "project": "Home",
+   "ago": 1460,
+   "section": "settled"
+  },
+  {
+   "key": "s42",
+   "title": "Improve Matrix Editing UX",
+   "project": "Orchard",
+   "ago": 2040,
+   "section": "settled"
+  },
+  {
+   "key": "s43",
+   "title": "Design Approval Matrix Editing",
+   "project": "Orchard",
+   "ago": 2200,
+   "section": "settled"
+  },
+  {
+   "key": "s44",
+   "title": "Orchard Your turn log check",
+   "project": "Board",
+   "ago": 2400,
+   "section": "settled"
+  },
+  {
+   "key": "s45",
+   "title": "Ledger chat",
+   "project": "Ledger talks",
+   "ago": 2460,
+   "section": "settled"
+  },
+  {
+   "key": "s46",
+   "title": "Ledger 2026-12-08",
+   "project": "Ledger talks",
+   "ago": 2520,
+   "section": "settled"
+  },
+  {
+   "key": "s47",
+   "title": "Brookline reminder: permit photo to Ana",
+   "project": "Home",
+   "ago": 2500,
+   "section": "settled"
+  },
+  {
+   "key": "s48",
+   "title": "mule delegate smoke test",
+   "project": "home",
+   "ago": 2700,
+   "section": "active",
+   "machine": "mule"
+  },
+  {
+   "key": "s49",
+   "title": "mule delegate smoke test 2",
+   "project": "home",
+   "ago": 2705,
+   "section": "settled",
+   "machine": "mule"
+  },
+  {
+   "key": "s50",
+   "title": "Build a steady piano practice plan",
+   "project": "Home",
+   "ago": 2900,
+   "section": "settled"
+  },
+  {
+   "key": "s51",
+   "title": "Orchard Your turn log check",
+   "project": "Board",
+   "ago": 3800,
+   "section": "settled"
+  },
+  {
+   "key": "s52",
+   "title": "Streamline team onboarding setup",
+   "project": "Orchard",
+   "ago": 3900,
+   "section": "settled"
+  },
+  {
+   "key": "s53",
+   "title": "Resignation notice",
+   "project": "Orchard",
+   "ago": 3960,
+   "section": "settled"
+  },
+  {
+   "key": "s54",
+   "title": "Approval platform onboarding video",
+   "project": "Orchard",
+   "ago": 4020,
+   "section": "settled"
+  },
+  {
+   "key": "s55",
+   "title": "Resignation process information",
+   "project": "Orchard",
+   "ago": 4080,
+   "section": "settled"
+  },
+  {
+   "key": "s56",
+   "title": "Approval Matrix: new matrix view",
+   "project": "Orchard",
+   "ago": 4100,
+   "section": "settled"
+  },
+  {
+   "key": "s57",
+   "title": "Orchard Your turn log check",
+   "project": "Board",
+   "ago": 5200,
+   "section": "settled"
+  },
+  {
+   "key": "s58",
+   "title": "Grossmünster sketch in Blender",
+   "project": "Sketches",
+   "ago": 7000,
+   "section": "settled"
+  },
+  {
+   "key": "s59",
+   "title": "Kort oppsummert om lydbøkene",
+   "project": "No project",
+   "ago": 9000,
+   "section": "settled"
+  },
+  {
+   "key": "s60",
+   "title": "Choose a cheap VPS for agents",
+   "project": "No project",
+   "ago": 11600,
+   "section": "settled",
+   "machine": "lark"
+  },
+  {
+   "key": "s61",
+   "title": "Order train ticket on 12306",
+   "project": "No project",
+   "ago": 11640,
+   "section": "settled"
+  },
+  {
+   "key": "s62",
+   "title": "Cheap VPS for agent work",
+   "project": "No project",
+   "ago": 11700,
+   "section": "settled",
+   "machine": "lark"
+  },
+  {
+   "key": "s63",
+   "title": "Continue Approval Platform Role Management",
+   "project": "Orchard",
+   "ago": 12000,
+   "section": "settled"
+  },
+  {
+   "key": "s64",
+   "title": "Christmas trip to Tromsø",
+   "project": "Home",
+   "ago": 14000,
+   "section": "settled"
+  },
+  {
+   "key": "s65",
+   "title": "Remove the temporary 9011 tunnel forwarder",
+   "project": "Orchard",
+   "ago": 14000,
+   "section": "settled"
+  },
+  {
+   "key": "s66",
+   "title": "Orchard App coordinator",
+   "project": "Orchard",
+   "ago": 15000,
+   "section": "settled"
+  },
+  {
+   "key": "s67",
+   "title": "HDW-1636 agent test mode",
+   "project": "Orchard",
+   "ago": 16000,
+   "section": "settled"
+  },
+  {
+   "key": "s68",
+   "title": "Pitch explainer video",
+   "project": "hackday",
+   "ago": 16100,
+   "section": "settled"
+  },
+  {
+   "key": "s69",
+   "title": "Install tunnel for all agents",
+   "project": "No project",
+   "ago": 22000,
+   "section": "settled"
+  },
+  {
+   "key": "s70",
+   "title": "Computer use in every session",
+   "project": "Dotrc",
+   "ago": 25000,
+   "section": "settled"
+  },
+  {
+   "key": "s71",
+   "title": "Exhibit update for the review process",
+   "project": "Pilot",
+   "ago": 26000,
+   "section": "settled"
+  },
+  {
+   "key": "s72",
+   "title": "HDW-1335 matrix refactor",
+   "project": "Orchard",
+   "ago": 29000,
+   "section": "settled"
+  },
+  {
+   "key": "s73",
+   "title": "Plan React Native rewrite",
+   "project": "Pebble",
+   "ago": 30000,
+   "section": "settled"
+  }
+ ],
+ "cases": [
+  {
+   "name": "sure pick",
+   "target": "s34",
+   "word": "assess",
+   "prior": {
+    "s34": 0.92,
+    "s42": 0.04
+   },
+   "chosen": []
+  },
+  {
+   "name": "two close",
+   "target": "s28",
+   "word": "garden",
+   "prior": {
+    "s28": 0.48,
+    "s66": 0.42
+   },
+   "chosen": []
+  },
+  {
+   "name": "second place",
+   "target": "s33",
+   "word": "mirror",
+   "prior": {
+    "s25": 0.55,
+    "s33": 0.35
+   },
+   "chosen": []
+  },
+  {
+   "name": "memory",
+   "target": "s35",
+   "word": "lisbon",
+   "prior": {
+    "s34": 0.5,
+    "s35": 0.3
+   },
+   "chosen": [
+    "s35"
+   ]
+  },
+  {
+   "name": "spread",
+   "target": "s36",
+   "word": "save",
+   "prior": {
+    "s36": 0.2,
+    "s30": 0.2,
+    "s18": 0.2
+   },
+   "chosen": []
+  },
+  {
+   "name": "wrong, typed",
+   "target": "s47",
+   "word": "brookline",
+   "prior": {
+    "s18": 0.9
+   },
+   "chosen": []
+  },
+  {
+   "name": "wrong, memory",
+   "target": "s50",
+   "word": "piano",
+   "prior": {
+    "s21": 0.85
+   },
+   "chosen": [
+    "s21"
+   ]
+  },
+  {
+   "name": "old chat",
+   "target": "s65",
+   "word": "tunnel",
+   "prior": {
+    "s65": 0.7
+   },
+   "chosen": []
+  },
+  {
+   "name": "linked machine",
+   "target": "s48",
+   "word": "delegate",
+   "prior": {
+    "s48": 0.6,
+    "s18": 0.2
+   },
+   "chosen": []
+  },
+  {
+   "name": "new and old twin",
+   "target": "s26",
+   "word": "launch",
+   "prior": {
+    "s26": 0.8,
+    "s19": 0.1
+   },
+   "chosen": []
+  }
+ ]
+}

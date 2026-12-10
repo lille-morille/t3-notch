@@ -145,6 +145,11 @@ public final class RouterSession {
     /// Each model call's result (nil: it answered), for the key's state in the settings.
     public var onModelResult: ((RouteFailure?) -> Void)?
     public private(set) var state = RouterState()
+    /// What the router knows of each chat for this selection, for the ⌘K list's order. Empty
+    /// until the selection is captured; the scores come with the anchor.
+    public private(set) var prior = RouterPrior()
+    /// The prior as it changes.
+    public var onPrior: ((RouterPrior) -> Void)?
     private var selection: RouteSelection?
     private var early: Task<Outcome, Never>?
     private var earlyOutcome: Outcome?
@@ -286,13 +291,18 @@ public final class RouterSession {
                                   pickedBy: c.pickedBy, screenText: c.screenText, devContext: c.devContext,
                                   sourceFile: c.sourceFile)
         let picture = c
+        setPrior(RouterPrior())
         early = Task.detached(priority: .userInitiated) {
+            // The routing memory is read here, off the main thread.
+            let chosen = RouterPrior.chosen(for: hint)
             // What needs no search shows on the card at once. The answer after the searches (or
             // the model's) confirms or replaces it in place.
             let quick = RouteSignals.quick(hint, chats: chats, t3Chat: picture.shownChat)
             let guess = eval == nil ? quick.signals.localGuess().map(RouteAnswer.guess) : nil
             await MainActor.run { [weak self] in
-                guard let self, self.generation == mine, let guess else { return }
+                guard let self, self.generation == mine else { return }
+                self.setPrior(RouterPrior(scores: self.prior.scores, chosen: chosen))
+                guard let guess else { return }
                 self.shownGuess = guess
                 if self.showAnchor(guess) { Router.log.note("local guess shown at once, sure=\(guess.isSure)") }
             }
@@ -382,6 +392,8 @@ public final class RouterSession {
     @discardableResult
     private func showAnchor(_ a: RouteAnswer) -> Bool {
         guard !manual, !sent, changes == 0 else { return false }
+        // The list's prior is the anchor's chances, also when the card holds an earlier pick.
+        setPrior(RouterPrior(scores: RouterPrior.scores(of: a), chosen: prior.chosen))
         // While a cue shows its chat, the anchor waits behind it, for when the cue goes.
         let base = intent == nil ? shown : (beforeIntent ?? nil)
         let next = RouterRules.hold(base, a, lastOpened: lastOpened)
@@ -582,6 +594,12 @@ public final class RouterSession {
         answer.model.flatMap { key in chats.first { $0.key == key }?.model }
     }
 
+    private func setPrior(_ p: RouterPrior) {
+        guard p != prior else { return }
+        prior = p
+        onPrior?(p)
+    }
+
     /// The card shows `a` (nil: nothing).
     private func show(_ a: RouteAnswer?) {
         shown = a
@@ -659,5 +677,35 @@ extension RouterIntent.Found {
     public static var sureAt: Double { RouterRules.sureAt }
     public static func state(of a: RouteAnswer, lastOpened: String) -> RouterState {
         RouterSession.state(of: a, lastOpened: lastOpened, model: nil, locked: false)
+    }
+}
+
+/// The router's view of the candidate chats for one selection, for the ⌘K list: the anchor's
+/// chances per chat (new chats left out), and the chats chosen by hand before for the same place.
+public struct RouterPrior: Equatable, Sendable {
+    public var scores: [String: Double] = [:]
+    public var chosen: Set<String> = []
+
+    public init(scores: [String: Double] = [:], chosen: Set<String> = []) {
+        self.scores = scores
+        self.chosen = chosen
+    }
+
+    /// An answer's chances per existing chat, with a new chat's model folded away.
+    static func scores(of a: RouteAnswer) -> [String: Double] { scores(a.probabilities) }
+
+    /// Chances per chat key, new chats left out.
+    public static func scores(_ probabilities: [String: Double]) -> [String: Double] {
+        var out: [String: Double] = [:]
+        for (k, p) in probabilities where !ChatKey.isNewChat(k) { out[ChatKey.withoutModel(k), default: 0] += p }
+        return out
+    }
+
+    /// The chat the user moved a selection to by hand from this place, and the chat the last
+    /// selection from it went to (`RouteSignals`).
+    public static func chosen(for s: RouteSelection) -> Set<String> {
+        guard let place = RouteSignals.place(of: s) else { return [] }
+        return Set([RouteSignals.corrections()[place], RouteSignals.lastPicks()[place]].compactMap { $0 }
+            .filter { !ChatKey.isNewChat($0) })
     }
 }

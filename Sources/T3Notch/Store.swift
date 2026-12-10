@@ -1336,11 +1336,6 @@ if doneElsewhere.count >= 2 { return DotCause(words: "\(doneElsewhere.count) cha
         focusedThreadId = ids[((now + step) % ids.count + ids.count) % ids.count]
     }
 
-    /// The focused chat's row in the chat list, where the list opens, so ⏎ keeps it.
-    var targetRow: Int {
-        min(sidebarThreads.firstIndex { $0["key"].string == targetThreadId } ?? 0, 59)
-    }
-
     /// The focused chat's title, for select mode's destination label.
     var targetTitle: String? { targetThread?["title"].string }
 
@@ -1357,23 +1352,13 @@ if doneElsewhere.count >= 2 { return DotCause(words: "\(doneElsewhere.count) cha
         return rows
     }
 
-    /// The ⌘K list for a search text, cached per shell change and query.
-    func pickerRows(query: String) -> [JSON] {
-        let q = query.lowercased()
-        if let cached = pickerCache, cached.version == shellVersion, cached.query == q { return cached.rows }
-        let rows = Array(sidebarThreads.filter { t in
-            q.isEmpty || (t["title"].string ?? "").lowercased().contains(q)
-                || (projectTitle(for: t) ?? "").lowercased().contains(q)
-                || (t["environmentLabel"].string ?? "").lowercased().contains(q)
-        }.prefix(60)) + newChatRows(query: q) // after the chats: a new chat in each project found
-        pickerCache = (shellVersion, q, rows)
-        return rows
-    }
-
     /// Bumped on every shell change; views that read the chat list depend on it.
     private(set) var shellVersion = 0
     @ObservationIgnored private var sidebarCache: (version: Int, rows: [JSON])?
-    @ObservationIgnored private var pickerCache: (version: Int, query: String, rows: [JSON])?
+    /// The ⌘K list's cache (`pickerRows(query:prior:)`), the search index and the picks.
+    @ObservationIgnored var pickerCache: (version: Int, query: String, prior: Int, rows: [JSON])?
+    @ObservationIgnored var searchIndexCache: (version: Int, index: ChatSearch.Index)?
+    @ObservationIgnored var searchPicksCache: [String: ChatSearch.Pick]?
 
     /// A top-level chat that is not deleted or archived: one the chat list shows. Not a task
     /// delegated from a chat in the list, which T3 shows under that chat.

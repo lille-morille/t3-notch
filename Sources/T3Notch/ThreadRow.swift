@@ -63,7 +63,7 @@ struct ThreadRow: View {
                 if !thread["pinnedAt"].isNull {
                     Image(systemName: "pin.fill").font(.system(size: 9)).foregroundStyle(.tertiary)
                 }
-                Text(project?["title"].string ?? "No project")
+                Text(Self.marked(project?["title"].string ?? "No project", thread["hlProject"], bright: true))
                     .font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(1)
                 if let machine = linkedMachine {
                     Label(machine, systemImage: "server.rack")
@@ -78,7 +78,7 @@ struct ThreadRow: View {
             }
             .frame(height: 18)
             HStack(spacing: 6) {
-                Text(thread["title"].string ?? "Untitled")
+                Text(Self.marked(thread["title"].string ?? "Untitled", thread["hlTitle"], bright: false))
                     .font(.system(size: 13, weight: .medium)).lineLimit(1)
                     .foregroundStyle(isNewChat ? .secondary : .primary)
                 Spacer(minLength: 6)
@@ -163,6 +163,23 @@ struct ThreadRow: View {
     }
 
     // MARK: Helpers
+
+    /// The text with the letters the ⌘K search matched set apart (`hlTitle`, `hlProject`:
+    /// character ranges as pairs): bold in the title, and also bright in the dim project name.
+    static func marked(_ text: String, _ ranges: JSON, bright: Bool) -> AttributedString {
+        var a = AttributedString(text)
+        guard let pairs = ranges.array, !pairs.isEmpty else { return a }
+        let count = a.characters.count
+        for pair in pairs {
+            guard let lo = pair.array?.first?.double.map(Int.init), let hi = pair.array?.last?.double.map(Int.init),
+                  lo >= 0, lo < hi, hi <= count else { continue }
+            let start = a.characters.index(a.startIndex, offsetBy: lo)
+            let end = a.characters.index(start, offsetBy: hi - lo)
+            a[start..<end].font = .system(size: bright ? 12 : 13, weight: .bold)
+            if bright { a[start..<end].foregroundColor = .primary }
+        }
+        return a
+    }
 
     private static let machineName = Host.current().localizedName ?? "This Mac"
 
