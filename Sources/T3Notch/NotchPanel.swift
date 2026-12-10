@@ -1894,6 +1894,7 @@ final class PanelController {
                     """)
                 self.clipper?.showRoute(card)
             }
+            route.onPrior = { [weak self] p in self?.clipper?.offerPrior(p) }
         }
         let islandHadKeys = panel.isKeyWindow
         var select = ClipController.Select(
@@ -1923,6 +1924,7 @@ final class PanelController {
             self?.store.focusedThreadId = id
         }
         select.noteChanged = { [weak self] text in self?.route?.noteChanged(text) }
+        select.prior = { [weak self] in self?.route?.prior }
         select.routing = route != nil || SelectRouteCheck.kind != nil
         // `--select-route`: a forced answer for the card, with no key and no T3.
         if let forced = SelectRouteCheck.kind {
@@ -2392,7 +2394,7 @@ final class PanelController {
     }
 
     private func backToChats() {
-        withAnimation(Motion.content) { ui.picker.reset(to: store.targetRow) }
+        withAnimation(Motion.content) { ui.picker.reset(on: store) }
     }
 
     func setPicker(_ open: Bool) {
@@ -2400,8 +2402,10 @@ final class PanelController {
         withAnimation(Motion.content) {
             ui.pickerOpen = open
             // Start on the focused chat, so ⏎ keeps it.
-            ui.picker.reset(to: store.targetRow)
+            ui.picker.clearPrior()
+            ui.picker.reset(on: store)
         }
+        if open { store.offerFrontPrior(to: ui.picker, frontApp: previousApp) }
         focusTextField()
     }
 }

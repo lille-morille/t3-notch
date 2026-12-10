@@ -70,10 +70,9 @@ extension Store {
     /// The new-chat rows for a search: one for each project whose name (or machine) has the
     /// text. None without a search, so the list stays the list of chats.
     func newChatRows(query q: String) -> [JSON] {
-        guard !q.isEmpty else { return [] }
+        guard !q.trimmingCharacters(in: .whitespaces).isEmpty else { return [] }
         return newChatProjects.filter {
-            ($0["title"].string ?? "").lowercased().contains(q)
-                || ($0["environmentLabel"].string ?? "").lowercased().contains(q)
+            ChatSearch.names(q, $0["title"].string ?? "") || ChatSearch.names(q, $0["environmentLabel"].string ?? "")
         }.map(Self.newChatRow)
     }
 

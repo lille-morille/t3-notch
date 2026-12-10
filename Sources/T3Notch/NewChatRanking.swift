@@ -148,6 +148,11 @@ final class NewChatRouting {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { then(fake.app, fake.title) }
             return
         }
+        Self.readFrontWindow(app, then: then)
+    }
+
+    /// The front app's name and its focused window's title, read off the main thread.
+    static func readFrontWindow(_ app: NSRunningApplication?, then: @escaping @MainActor @Sendable (String, String) -> Void) {
         guard let app, let name = app.localizedName, Permission.accessibility.isGranted else { return }
         let pid = app.processIdentifier
         DispatchQueue.global(qos: .userInitiated).async {
