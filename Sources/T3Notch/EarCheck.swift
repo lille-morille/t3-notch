@@ -3,13 +3,12 @@ import AppKit
 import QuartzCore
 import SwiftUI
 
-/// `T3Notch --ear-check <dir> [--ear-variant a|b|c|d|all] [--ear-no-film]` runs the closed
+/// `T3Notch --ear-check <dir> [--ear-header] [--ear-no-film]` runs the closed
 /// notch's ear and the island on a fake store (as `--idle-check` does: no T3, nothing sent, the
 /// installed copy keeps running) and puts them through every motion that involves the ear: the
 /// dot on and off, the count and a finished chat's notice in and out, the hover peek, the open
 /// and the close, also while a notice shows. It needs no screen picture and no permission, so
-/// it runs on a Mac whose screen is locked, and quits when done. For each variant it makes two
-/// passes:
+/// it runs on a Mac whose screen is locked, and quits when done. It makes these passes:
 ///
 /// - measure: on each frame of the display (120 a second) it reads the black shape's reach left
 ///   and right of the notch on the menu bar's row and how far down it goes. For the ear alone
@@ -123,23 +122,17 @@ enum EarCheck {
         }
         ShapeProbe.on = true
         var failures: [String] = []
-        for variant in variants {
-            EarVariant.current = variant
-            dot.variantChangedForCheck()
-            let out = dir.appendingPathComponent(variant.rawValue)
-            // `--ear-header`: only the top row's pass.
-            if CommandLine.arguments.contains("--ear-header") {
-                failures += await header(film: film, dir: out.appendingPathComponent("header"))
-                continue
-            }
-            failures += await cycle(variant, film: film, dir: out, filming: false)
-            failures += await inputs(variant)
-            failures += await words(variant, film: film, dir: out.appendingPathComponent("words"))
-            failures += await header(film: film, dir: out.appendingPathComponent("header"))
-
+        if CommandLine.arguments.contains("--ear-header") {
+            // Only the top row's pass.
+            failures += await header(film: film, dir: dir.appendingPathComponent("header"))
+        } else {
+            failures += await cycle(film: film, dir: dir, filming: false)
+            failures += await inputs()
+            failures += await words(film: film, dir: dir.appendingPathComponent("words"))
+            failures += await header(film: film, dir: dir.appendingPathComponent("header"))
             if !CommandLine.arguments.contains("--ear-no-film") {
-                failures += await cycle(variant, film: film, dir: out, filming: true)
-                failures += await slow(variant, film: film, dir: out)
+                failures += await cycle(film: film, dir: dir, filming: true)
+                failures += await slow(film: film, dir: dir)
             }
         }
         if failures.isEmpty {
@@ -148,14 +141,6 @@ enum EarCheck {
         }
         failures.forEach { print("FAIL: \($0)") }
         exit(1)
-    }
-
-    private static var variants: [EarVariant] {
-        let args = CommandLine.arguments
-        guard let i = args.firstIndex(of: "--ear-variant"), args.indices.contains(i + 1), args[i + 1] != "all" else {
-            return EarVariant.allCases
-        }
-        return args[i + 1].split(separator: ",").compactMap { EarVariant(rawValue: String($0)) }
     }
 
     /// What a side of the shape should do in a motion: only grow, only shrink, or either.
@@ -174,10 +159,10 @@ enum EarCheck {
     private static let short = "Fix the login"
     private static let long = "Rewrite the sync layer so that offline edits merge cleanly"
 
-    private static func cycle(_ variant: EarVariant, film: Film, dir: URL, filming: Bool) async -> [String] {
+    private static func cycle(film: Film, dir: URL, filming: Bool) async -> [String] {
         guard let store, let panel, let dot else { return ["no store"] }
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        print("== \(variant.rawValue.uppercased()): \(variant.summary), \(filming ? "film" : "measure")")
+        print("== the ear: \(filming ? "film" : "measure")")
         // Start clean: no dot, nothing waits, the island closed.
         panel.hide(cause: "check")
         dot.endNoticeForCheck()
@@ -238,7 +223,7 @@ let strip = !filming ? nil : motion.name == "notice on" ? "strip-notice-appears.
                          r.maxStep.0, r.maxStep.1, r.maxStep.2, r.smoothStep, r.jumps, r.late, r.first, r.last, r.gaps,
                          r.notes.isEmpty ? "" : " | \(r.notes)"))
             for (i, f) in frames.enumerated() { csv += csvRow(motion.name, i, f) }
-            let name = "\(variant.rawValue) \(motion.name)\(filming ? " (film)" : "")"
+            let name = "\(motion.name)\(filming ? " (film)" : "")"
             if motion.island { failures += judgeShape(frames, name: name, opening: motion.ways.0 == .grows) }
             // The film's frames with the island come as fast as the app can draw itself: only
             // its gaps are judged.
@@ -247,7 +232,7 @@ let strip = !filming ? nil : motion.name == "notice on" ? "strip-notice-appears.
             if judged, r.jumps > 0 { failures.append(String(format: "%@: %d jumps, the largest %.1f pt", name, r.jumps, r.jump)) }
             if judged, r.turns > 0 { failures.append("\(name): \(r.notes)") }
             if r.gaps > 0 { failures.append("\(name): the shape comes apart on \(r.gaps) frames") }
-            if let strip { film.saveStrip(frames, to: dir.appendingPathComponent(strip), title: "\(variant.rawValue.uppercased()): \(motion.name)") }
+            if let strip { film.saveStrip(frames, to: dir.appendingPathComponent(strip), title: motion.name) }
         }
         if filming { await film.stopMovie() }
         try? csv.write(to: dir.appendingPathComponent(filming ? "motion-film.csv" : "motion.csv"), atomically: true, encoding: .utf8)
@@ -440,7 +425,7 @@ let strip = !filming ? nil : motion.name == "notice on" ? "strip-notice-appears.
     /// goes to the window, which hit-tests its view; the hover goes to the view's tracking area
     /// owner, as the window server would send it), in each state of the ear, and checks that a
     /// click opens the island and a hover reaches the ear.
-    private static func inputs(_ variant: EarVariant) async -> [String] {
+    private static func inputs() async -> [String] {
         guard let store, let panel, let dot else { return ["no store"] }
         var failures: [String] = []
         panel.hide(cause: "check")
@@ -490,11 +475,11 @@ let strip = !filming ? nil : motion.name == "notice on" ? "strip-notice-appears.
                 if name == "title" { dot.showNoticeForCheck(short); try? await Task.sleep(for: .seconds(0.7)) }
             }
             line.append("\(name): \(count) windows, \(opened) open on click, \(hovered) hover, \(worded) say \"\(want ?? "no words")\"")
-            if worded < count { failures.append("\(variant.rawValue) \(name): the ear said \"\(wrong ?? "")\" on hover, not \"\(want ?? "no words")\"") }
-            if stayed > 0 { failures.append("\(variant.rawValue) \(name): the words stayed after the pointer left \(stayed) times") }
-            if count == 0 { failures.append("\(variant.rawValue) \(name): the ear has no hit windows") }
-            if opened < count { failures.append("\(variant.rawValue) \(name): \(count - opened) of \(count) hit windows did not open the island") }
-            if hovered < count { failures.append("\(variant.rawValue) \(name): \(count - hovered) of \(count) hit windows did not take the hover") }
+            if worded < count { failures.append("\(name): the ear said \"\(wrong ?? "")\" on hover, not \"\(want ?? "no words")\"") }
+            if stayed > 0 { failures.append("\(name): the words stayed after the pointer left \(stayed) times") }
+            if count == 0 { failures.append("\(name): the ear has no hit windows") }
+            if opened < count { failures.append("\(name): \(count - opened) of \(count) hit windows did not open the island") }
+            if hovered < count { failures.append("\(name): \(count - hovered) of \(count) hit windows did not take the hover") }
         }
         // The notch's words, with no finished chat's title over them.
         dot.endNoticeForCheck()
@@ -502,9 +487,9 @@ let strip = !filming ? nil : motion.name == "notice on" ? "strip-notice-appears.
         switch await hoverPeek() {
         case true?:
             line.append("rest on the notch: words \"\(notchWords ?? "none")\" at once, peeks, then \(wordsAfterPeek.map { "\"\($0)\"" } ?? "no words")")
-            if notchWords != store.dotCause().words { failures.append("\(variant.rawValue): the notch hover said \"\(notchWords ?? "nothing")\"") }
-            if wordsAfterPeek != nil { failures.append("\(variant.rawValue): the words stay in the peek") }
-        case false?: line.append("rest on the notch: no peek"); failures.append("\(variant.rawValue): a rest on the notch did not peek")
+            if notchWords != store.dotCause().words { failures.append("the notch hover said \"\(notchWords ?? "nothing")\"") }
+            if wordsAfterPeek != nil { failures.append("the words stay in the peek") }
+        case false?: line.append("rest on the notch: no peek"); failures.append("a rest on the notch did not peek")
         case nil: line.append("rest on the notch: no hover sensor")
         }
         print("  input: " + line.joined(separator: "; "))
@@ -519,7 +504,7 @@ let strip = !filming ? nil : motion.name == "notice on" ? "strip-notice-appears.
     /// check hands them over itself. Puts the pointer back. Nil when no sensor is up.
     /// The ear's words on hover in each state of the dot, most urgent last, with a still of each
     /// in `words/`, and of the peek and the open island where another chat waits.
-    private static func words(_ variant: EarVariant, film: Film, dir: URL) async -> [String] {
+    private static func words(film: Film, dir: URL) async -> [String] {
         guard let store, let panel, let dot else { return ["no store"] }
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         panel.hide(cause: "check")
@@ -562,7 +547,7 @@ let strip = !filming ? nil : motion.name == "notice on" ? "strip-notice-appears.
             try? await Task.sleep(for: .seconds(0.6))
             let got = dot.hoverWordsForCheck
             line.append("\(name.dropFirst(2)) \"\(got ?? "none")\"")
-            if got != want { failures.append("\(variant.rawValue) words \(name): \"\(got ?? "none")\", not \"\(want)\"") }
+            if got != want { failures.append("words \(name): \"\(got ?? "none")\", not \"\(want)\"") }
             film.still(dir.appendingPathComponent("\(name).png"))
             pointer(false)
             try? await Task.sleep(for: .seconds(0.5))
@@ -812,10 +797,10 @@ let strip = !filming ? nil : motion.name == "notice on" ? "strip-notice-appears.
     /// frame for each 1/(25 * pace) s of it. It runs from an ear with the dot only, with the
     /// count, and with a finished chat's title, and writes 12-frame strips with the real times,
     /// the first frame of each open, the frame with the largest inset, and `slow.mov`.
-    private static func slow(_ variant: EarVariant, film: Film, dir: URL) async -> [String] {
+    private static func slow(film: Film, dir: URL) async -> [String] {
         guard let store, let panel, let dot else { return ["no store"] }
         let pace = 6.0
-        print("== \(variant.rawValue.uppercased()): slowed \(Int(pace)) times")
+        print("== the ear: slowed \(Int(pace)) times")
         panel.hide(cause: "check")
         panel.ui.dotHiddenByUser = false
         try? await Task.sleep(for: .seconds(1))
@@ -839,8 +824,8 @@ let strip = !filming ? nil : motion.name == "notice on" ? "strip-notice-appears.
                 let real = frames.map { f in var f = f; f.t /= pace; return f }
                 print(String(format: "  %@ %3d frames, %.0f ms real", name.padding(toLength: 17, withPad: " ", startingAt: 0), real.count,
                              (real.last?.t ?? 0) * 1000))
-                failures += judgeShape(real, name: "\(variant.rawValue) slowed \(name)", opening: opening)
-                if let gaps = real.map({ $0.gaps }).max(), gaps > 0 { failures.append("\(variant.rawValue) slowed \(name): the shape comes apart") }
+                failures += judgeShape(real, name: "slowed \(name)", opening: opening)
+                if let gaps = real.map({ $0.gaps }).max(), gaps > 0 { failures.append("slowed \(name): the shape comes apart") }
                 for (i, f) in real.enumerated() { csv += csvRow(name, i, f) }
                 // The frames that prove the start: the first with the island's body (the last, on
                 // a close), and the one with the largest inset.
@@ -855,7 +840,7 @@ let strip = !filming ? nil : motion.name == "notice on" ? "strip-notice-appears.
                     film.saveFrame(worst, to: dir.appendingPathComponent("outline-\(file)-worst.png"))
                 }
                 film.saveStrip(real, to: dir.appendingPathComponent("strip-\(ear)-\(opening ? "closed-to-open" : "open-to-closed").png"),
-                               title: "\(variant.rawValue.uppercased()) with the \(ear): \(opening ? "closed -> open" : "open -> closed"), drawn at 1/\(Int(pace)) speed, real times",
+                               title: "The ear with the \(ear): \(opening ? "closed -> open" : "open -> closed"), drawn at 1/\(Int(pace)) speed, real times",
                                count: 12)
                 try? await Task.sleep(for: .seconds(0.3))
             }

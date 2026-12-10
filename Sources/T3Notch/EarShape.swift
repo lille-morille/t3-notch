@@ -1,31 +1,6 @@
 import AppKit
 import SwiftUI
 
-/// Where the ear puts the dot and the text around the notch. A hidden dev switch: the defaults
-/// key `earLayout` (`defaults write <bundle id> earLayout c`, or the launch argument
-/// `-earLayout c`), read at launch. There is no setting for it in the app.
-enum EarVariant: String, CaseIterable {
-    /// Dot and text right of the notch, as before.
-    case a
-    /// The dot in a left ear, the count and a finished chat's title in a right ear.
-    case b
-    /// The dot and the count right of the notch, a finished chat's title under the notch.
-    case c
-    /// Even ears on both sides (dot left, count right), a finished chat's title under the notch.
-    case d
-
-    @MainActor static var current = EarVariant(rawValue: UserDefaults.standard.string(forKey: "earLayout") ?? "") ?? .a
-
-    var summary: String {
-        switch self {
-        case .a: return "dot and text right of the notch"
-        case .b: return "dot in a left ear, text in a right ear"
-        case .c: return "dot right, a finished chat's title under the notch"
-        case .d: return "even ears both sides, a finished chat's title under the notch"
-        }
-    }
-}
-
 /// What the closed notch shows around itself: the status, the count of chats that wait, the
 /// mark of waiting selections and a finished chat's title.
 struct EarInput: Equatable {
@@ -40,8 +15,9 @@ struct EarInput: Equatable {
     var realNotch = true
 }
 
-/// The closed notch's black shape and where its content goes, for one `EarInput` and
-/// `EarVariant`. The ear's window and the island both draw from it, so the island grows out of
+/// The closed notch's black shape and where its content goes, for one `EarInput`: even ears on
+/// both sides (the dot left, the count right) and a finished chat's title, or the dot's words,
+/// under the notch. The ear's window and the island both draw from it, so the island grows out of
 /// the very shape the ear had, and shrinks back into it. All x values are from the notch's
 /// middle; y goes down from the top of the screen.
 struct EarSpec: Equatable {
@@ -76,8 +52,6 @@ struct EarSpec: Equatable {
 
     /// The ear's room for the dot beside the notch.
     static let dotLobe: CGFloat = 36
-    /// The widest a title makes an ear beside the notch. A longer title ends in "…".
-    static let maxNotice: CGFloat = 180
     /// The concave curve where the black meets the top of the screen, as the notch has.
     static let shoulder: CGFloat = 6
     /// The notch's bottom corner radius.
@@ -87,10 +61,11 @@ struct EarSpec: Equatable {
 
     // The count: small, in tabular digits, in the dot's colour.
     nonisolated(unsafe) static let countFont = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .semibold)
-    /// Beside the dot (A, C): how far it reaches back into the dot's room, and the air after it.
+    /// Beside the dot, on a screen without a notch: how far it reaches back into the dot's room,
+    /// and the air after it.
     static let countTuck: CGFloat = 6
     static let countTrail: CGFloat = 6
-    /// In an ear of its own (B, D): the air on each side.
+    /// In the ear right of the notch: the air on each side.
     static let lobePad: CGFloat = 10
     static let markWidth: CGFloat = 14
 
@@ -117,10 +92,16 @@ struct EarSpec: Equatable {
         noticeLead + (check ? checkWidth + checkGap : 0) + textWidth(title, noticeFont) + noticeTrail
     }
 
-    /// The window that holds the ear: room for the largest shape of every variant, centred on
-    /// the notch, so the window never changes size while the ear moves.
+    /// The widest ear beside the notch: "99+" and the mark with their air. A title under the
+    /// notch is never wider than the notch and its ears.
+    static var widestEar: CGFloat {
+        max(dotLobe, textWidth(countText(100), countFont) + markWidth + 2 * lobePad)
+    }
+
+    /// The window that holds the ear: room for its largest shape, centred on the notch, so the
+    /// window never changes size while the ear moves.
     static func canvas(notch: CGSize) -> CGSize {
-        CGSize(width: notch.width + 2 * (maxNotice + shoulder + 4), height: notch.height + chinDepth + 4)
+        CGSize(width: notch.width + 2 * (widestEar + shoulder + 4), height: notch.height + chinDepth + 4)
     }
 
     // MARK: Layout
@@ -130,7 +111,7 @@ struct EarSpec: Equatable {
         chinWidth = notch.width
     }
 
-    static func make(_ input: EarInput, variant: EarVariant, notch: CGSize) -> EarSpec {
+    static func make(_ input: EarInput, notch: CGSize) -> EarSpec {
         var s = EarSpec(notch: notch)
         s.realNotch = input.realNotch
         guard input.indicator != .hidden else { return s }
@@ -141,15 +122,10 @@ struct EarSpec: Equatable {
         let counted = showsCount(input.indicator, input.count)
         let countText = counted ? Self.countText(input.count) : nil
         let countW = countText.map { textWidth($0, countFont) } ?? 0
-        // Without a hardware notch there is no black to hold a title or to grow: the dot stands
-        // where the drawn notch ends, with its count, as in A.
-        let variant = input.realNotch ? variant : .a
-        let notice = input.realNotch ? input.notice : nil
-        let hint = input.realNotch && notice == nil ? input.hint : nil
         s.count = countText
         s.mark = input.marked
 
-        /// The count and the mark after the dot in its ear (A, C): returns the ear's width.
+        /// The count and the mark after the dot, on a screen without a notch: returns the width.
         func besideDot() -> CGFloat {
             var x = half + dotLobe
             if counted {
@@ -163,8 +139,8 @@ struct EarSpec: Equatable {
             }
             return x - half
         }
-        /// The count and the mark in an ear of their own right of the notch (B, D), centred in
-        /// `width` when that is wider: returns the width they need.
+        /// The count and the mark in the ear right of the notch, centred in `width` when that is
+        /// wider: returns the width they need.
         func ownEar(width: CGFloat? = nil) -> CGFloat {
             guard counted || input.marked else { return 0 }
             let content = countW + (counted && input.marked ? 2 : 0) + (input.marked ? markWidth - 2 : 0)
@@ -174,27 +150,7 @@ struct EarSpec: Equatable {
             if input.marked { s.markX = x - 2 }
             return need
         }
-        /// A title in the ear right of the notch (A, B), or the dot's words (B).
-        func noticeRight(_ title: String, check: Bool = true) {
-            s.right = min(maxNotice, noticeNeed(title, check: check))
-            s.noticeRect = CGRect(x: half + noticeLead, y: 0, width: s.right - noticeLead - noticeTrail, height: notch.height)
-            s.notice = title
-            s.noticeCheck = check
-            s.count = nil
-            s.mark = false
-        }
-        /// The dot's words after the dot, in its ear (A): the dot stays, as the words are about it.
-        func hintBesideDot(_ words: String) {
-            let lead = dotLobe - 4
-            let room = min(maxNotice - noticeTrail, textWidth(words, noticeFont) + 2)
-            s.right = lead + room + noticeTrail
-            s.noticeRect = CGRect(x: half + lead, y: 0, width: room, height: notch.height)
-            s.notice = words
-            s.noticeCheck = false
-            s.count = nil
-            s.mark = false
-        }
-        /// A title, or the dot's words, under the notch, `maxWidth` wide at most (C, D).
+        /// A title, or the dot's words, under the notch, `maxWidth` wide at most.
         func noticeBelow(_ title: String, maxWidth: CGFloat, check: Bool = true) {
             s.noticeCheck = check
             s.chinWidth = min(maxWidth, max(notch.width, noticeNeed(title, check: check) + 2))
@@ -204,33 +160,22 @@ struct EarSpec: Equatable {
             s.notice = title
         }
 
-        switch variant {
-        case .a:
-            s.dotX = half + dotLobe / 2
-            if let notice {
-                noticeRight(notice)
-                // The title takes the dot's place; the dot comes back after it.
-                s.dotShown = false
-            } else if let hint {
-                hintBesideDot(hint)
-            } else {
-                s.right = besideDot()
-            }
-        case .b:
-            s.left = dotLobe
-            s.dotX = -(half + dotLobe / 2)
-            if let notice { noticeRight(notice) } else if let hint { noticeRight(hint, check: false) } else { s.right = ownEar() }
-        case .c:
+        // Without a hardware notch there is no black to hold a title or to grow: the dot stands
+        // where the drawn notch ends, with its count.
+        guard input.realNotch else {
             s.dotX = half + dotLobe / 2
             s.right = besideDot()
-            if let notice { noticeBelow(notice, maxWidth: notch.width) } else if let hint { noticeBelow(hint, maxWidth: notch.width, check: false) }
-        case .d:
-            let w = max(dotLobe, ownEar())
-            _ = ownEar(width: w)
-            s.left = w
-            s.right = w
-            s.dotX = -(half + w / 2)
-            if let notice { noticeBelow(notice, maxWidth: notch.width + 2 * w) } else if let hint { noticeBelow(hint, maxWidth: notch.width + 2 * w, check: false) }
+            return s
+        }
+        let w = max(dotLobe, ownEar())
+        _ = ownEar(width: w)
+        s.left = w
+        s.right = w
+        s.dotX = -(half + w / 2)
+        if let notice = input.notice {
+            noticeBelow(notice, maxWidth: notch.width + 2 * w)
+        } else if let hint = input.hint {
+            noticeBelow(hint, maxWidth: notch.width + 2 * w, check: false)
         }
         return s
     }
