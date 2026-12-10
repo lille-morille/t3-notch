@@ -70,6 +70,7 @@ final class Store {
         }
         rows[key] = row
         routeIndex.set(key, row)
+        routeFootprintsSoon()
         if key == focusedThreadId { targetRevision &+= 1 }
         let now = Date().timeIntervalSince1970 * 1000
         updateWaiting(key, row, now: now)
@@ -87,6 +88,7 @@ final class Store {
         rows = new
         for key in childWaits.rollUp(new) { if let row = new[key] { rows[key] = childWaits.decorate(key, row) } }
         routeIndex.reset(rows)
+        routeFootprintsSoon()
         rowCounts = [:]
         for key in new.keys { if let env = key.split(separator: "/").first { rowCounts[String(env), default: 0] += 1 } }
         targetRevision &+= 1
@@ -182,6 +184,11 @@ final class Store {
     @ObservationIgnored var routeChatsCache: (version: Int, lastOpened: String, chats: [RouteChat])?
     /// Each candidate chat's latest message, which the shell rows no longer carry (`RouteMessages`).
     @ObservationIgnored let routeMessages = RouteMessages()
+    /// Which chat works on which app (`RouteFootprintIndex`), kept on disk with mode 600.
+    @ObservationIgnored let routeFootprints = RouteFootprintIndex(file: FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent("Library/Application Support/T3Notch/route-footprints.json"))
+    /// The next footprint refresh after a change of the chats (`routeFootprintsSoon`).
+    @ObservationIgnored var footprintRefresh: Task<Void, Never>?
     @ObservationIgnored var projectActivityCache: (revision: Int, latest: [String: Double])?
     @ObservationIgnored var rulesNameCache: (rules: String, names: [String: Bool]) = ("", [:])
     /// The new-chat picker's rows, with what they were made from (`newChatPickerRows`).

@@ -10,6 +10,15 @@ enum RouteEvidence {
         "the user moved a selection from this \(page ? "page" : "window") to this chat by hand before"
     }
     static let linked = "its latest message, less than an hour ago, links to the selected page"
+    /// A footprint match (`RouteFootprints.match`). `of`: the chats with the same match; the
+    /// latest of several says so.
+    static func footprint(_ h: FootprintHit, of count: Int, latest: Bool) -> String {
+        let fact = h.reason == "address"
+            ? "its agent ran or opened the selected page's server (same host and port) in the last 2 weeks"
+            : "its agent built or launched the app in front in the last 2 weeks"
+        guard count > 1 else { return fact }
+        return fact + (latest ? ", the latest of \(count) chats that did" : " (\(count) chats did)")
+    }
 }
 
 /// Facts found at capture time that tie a chat to the selection, before the model is asked:

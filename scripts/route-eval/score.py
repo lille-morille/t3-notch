@@ -169,7 +169,8 @@ def main():
         return pct(bad, len(rs))
 
     print("\nClasses (class:obvious: a right chat that is plain to see; class:tempting: a chat that looks right but is not)")
-    for half in ("tune", "test", None):
+    halves = ["tune", "test"] + (["fresh"] if any("split:fresh" in r["tags"] for r in records) else [])
+    for half in halves + [None]:
         rs = [r for r in records if half is None or f"split:{half}" in r["tags"]]
         obvious = [r for r in rs if "class:obvious" in r["tags"]]
         tempting = [r for r in rs if "class:tempting" in r["tags"]]

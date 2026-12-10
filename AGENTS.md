@@ -191,7 +191,8 @@ speed (`Motion.pace`) from an ear with the dot, with the count and with a title,
   The card stays while the note is typed (`RouterSession`, README "Routing"): the answer at the click is
   the anchor; the note changes it only by a cue (`RouterIntent.swift`: a new chat, a chat by its title,
   a project by its name, "this chat", read at a pause) or, from `minWords` words on, by the model's read
-  after a pause: a weak anchor and a strong answer, or a margin on two reads in a row; once at most. A
+  after a pause, when its answer clears `RouterTuning.noteBar` (the move level 0.85 plus 0.1, up to 1 as the
+  anchor was surer of another place); once at most. A
   choice by hand locks it, an answer for an older note is dropped, and ⏎ takes the route shown. The
   numbers (`RouterTuning`, `@_spi(Eval)`) come from the typing replay (scripts/route-eval/README.md,
   "Typing"). Pass the projects (`RouterSetup.projects`) and each chat's `projectKey`, so a note can name
@@ -224,6 +225,26 @@ speed (`Motion.pace`) from an ear with the dot, with the count and with a title,
   `--route-messages-live <seconds>` (`Sources/T3Notch/RouteMessagesLive.swift`) reads them from the real servers, read-only, and prints counts
   and times (`--route-messages-out <file>` writes ids, texts and addresses, mode 600, to compare with
   the eval).
+- `Sources/NotchRouter/RouteFootprint.swift` and `RouteFootprintIndex.swift`: each candidate chat's
+  footprint, what its agent ran, opened or built (`localhost:port` addresses, bundle ids, URL schemes,
+  domains, UI strings from changed files, and names from the project, folders, branch and PR repos).
+  `RouteFootprintIndex` builds it from `orchestration.getThreadProjection` (`messages`, `turnItems`:
+  command inputs, tool inputs, the added lines of file diffs; T3 sends no command output) in the
+  background after a chat changes (`Store.routeFootprintsSoon`, 20 s after the change, each chat at most
+  every 10 min, two at a time), never at a pick or a key, and saves it with mode 600 to
+  `~/Library/Application Support/T3Notch/route-footprints.json`. At a pick the session matches the
+  candidates' footprints locally (`RouteFootprints.match`, well under 1 ms on real footprints): the same
+  host and port the agent started or opened, or the bundle id in front, is strong; a string or a domain is
+  medium; a name is weak. One strong owner is a sure local guess; several give the latest one, not sure.
+  Only strong hits reach the prompt. `RouterState.reason` says why a route was chosen (`window`,
+  `linked`, `corrected`, `last`, `recent`, `port`, `cue`, `note`, `model`). The log has ids, counts and
+  times only.
+  `--route-footprint-dump <statev2.sqlite> <out.json>` (`Sources/T3Notch/RouteFootprintDump.swift`)
+  writes every chat's marks with their times for the eval (mode 600, private eval folder);
+  `--route-footprint-check scripts/route-eval/footprint-cases.json` runs made-up apps and chats against
+  the match and the local guess and times it (no key, no T3; exit 1 on a fail; run it after a change to
+  the footprint); `--route-footprint-live <seconds>` (`RouteFootprintLive.swift`) builds footprints from
+  the running servers, read-only, and prints counts and times.
 - `Sources/T3Notch/RouteLearning.swift`: what routing keeps on this Mac (`RouteLearning`: learned cases,
   the send log, failures) and `RouteCorrection`, which moves a note sent to the wrong chat: `queued-run.cancel`
   while its run is queued, else `run.interrupt` and one fixed notice, then the note again to the right chat.
@@ -244,7 +265,11 @@ speed (`Motion.pace`) from an ear with the dot, with the count and with a title,
 - `Sources/T3Notch/RouteReplay.swift`: the typing replay. `--route-replay-collect <cases> --route-replay-answers
   <file>` asks once for each note prefix (paid; the file holds note text, keep it private);
   `--route-replay <cases> --route-replay-answers <file> [--route-replay-grid]` types each note again with no
-  calls and prints the raw, hold, Mac and stable rules side by side. Run it after a change to the rule.
+  calls and prints the raw, hold, Mac and stable rules side by side. Cases with no note count too (their
+  card is the anchor). `--route-only split:fresh` gives the fresh held-out split; the
+  `--route-replay-move/note-lead/note-reads/words` flags try other settings, and `--route-replay-grid` sweeps the
+  move level with the note's lead and reads. Run it after a
+  change to the rule.
 - `Sources/T3Notch/RouteStableCheck.swift`: `--route-stable-check scripts/route-eval/stable-cases.json`:
   made-up notes typed into the session with a fake model (no key, no call); exits 1 on a fail. Run it after
   a change to `RouterSession` or `RouterIntent`.

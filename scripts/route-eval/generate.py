@@ -71,6 +71,15 @@ USER_TURNS = 10         # the user turns of a chat T3 sends with its messages (`
 # A port a command named: `:5173`, `--port 5173`, `-p 5173`, `PORT=5173`.
 COMMAND_PORT = re.compile(r"(?::|\bport[ =]?|\s-p\s?|PORT=)(\d{4,5})(?!\d)", re.I)
 LOCAL_HOSTS = {"localhost", "127.0.0.1", "0.0.0.0"}
+OWNER_DAYS = 14         # RouteFootprints.useWindow: a chat ran or built the app this recently
+# RouteFootprint.genericApps: app names that say nothing of which app a chat builds.
+GENERIC_APPS = {
+    "safari", "google chrome", "chrome", "arc", "brave browser", "firefox", "ardia", "orion", "dia", "zen",
+    "simulator", "xcode", "terminal", "iterm", "iterm2", "ghostty", "warp", "finder", "preview", "code",
+    "visual studio code", "cursor", "zed", "t3 code", "t3 code (nightly)", "t3 notch", "t3 notch dev",
+    "iphone mirroring", "system settings", "activity monitor", "console", "textedit", "notes", "debug",
+    "release", "build", "products", "app", "main",
+}
 STOP_WORDS = {"about", "after", "again", "their", "there", "these", "thing", "think", "where", "which", "while",
               "would", "could", "should", "other", "first", "using", "still", "right", "today", "error", "check",
               "chat", "chats", "page", "pages", "settings", "screen", "button", "project", "update", "change",
@@ -222,6 +231,35 @@ def same_address(page, mention):
     if pp != mp or not pp:
         return False
     return ph == mh or ph in LOCAL_HOSTS or mh in LOCAL_HOSTS or ph.split(".")[0] == mh or mh.split(".")[0] == ph
+
+
+def footprint_key(thread_id):
+    """A chat's key in `T3Notch --route-footprint-dump`: the first 12 hex digits of the SHA-256 of
+    its thread id (`RouteFootprintDump.key`)."""
+    return hashlib.sha256(thread_id.encode()).hexdigest()[:12]
+
+
+def footprint_ties(entry, sel, at, uses_only=True, days=OWNER_DAYS):
+    """The kinds of marks in a chat's dump entry (`[kind, value, use, seconds, role]`) that tie it to the selection, from the `days`
+    before `at` (ms): the page's address (same host and port), its domain, or the name of the app
+    in front when that name is not generic. `uses_only`: only what the chat ran, built or served,
+    not what its messages name."""
+    host = host_of(sel.get("url"))
+    port = port_of(host)
+    app = (sel.get("app") or "").strip().lower()
+    out = set()
+    for f in (entry or {}).get("found", []):
+        kind, value, use, s = f[:4]
+        t = s * 1000
+        if t >= at or t < at - days * 86400_000 or (uses_only and not use):
+            continue
+        if kind == "address" and port and same_address(host, value):
+            out.add("address")
+        elif kind == "domain" and host and not port and value == host.lower():
+            out.add("address")
+        elif kind == "app" and app and app not in GENERIC_APPS and value == app:
+            out.add("app")
+    return out
 
 
 def capture_text(sel, ocr):
@@ -415,6 +453,9 @@ def main():
                     help="the last user turns a chat's addresses come from (T3 sends at most 10, often fewer)")
     ap.add_argument("--tempting-cases", type=int, default=80, help="cap on extra class:tempting stay cases")
     ap.add_argument("--only-cases", help="keep only the cases named in this cases.json (to add signals to a fixed set)")
+    ap.add_argument("--footprints", help="footprints.json from `T3Notch --route-footprint-dump`: gives each chat its "
+                    "footprint key and makes the class:app-owner cases")
+    ap.add_argument("--owner-cases", type=int, default=60, help="cap on extra class:app-owner cases")
     args = ap.parse_args()
 
     out = os.path.realpath(os.path.expanduser(args.out))
@@ -642,6 +683,8 @@ def main():
         rows.sort(key=lambda r: -r["recent"])
         return rows, recent_deleted
 
+    footprints = json.load(open(args.footprints)) if args.footprints else {}
+
     pinned = []
     pin_path = os.path.join(out, "pinned.json")
     if os.path.exists(pin_path):
@@ -808,7 +851,7 @@ def main():
         for r in picked:
             personal = r["project"]["kind"] == "personal"
             chat = {"key": keys[r["thread"]["id"]], "title": r["thread"]["title"], "project": r["project"]["title"],
-                    "branch": r["thread"]["branch"],
+                    "branch": r["thread"]["branch"], "footprint": footprint_key(r["thread"]["id"]),
                     "folder": folder_of(r["thread"]["worktree"] or r["project"]["root"]),
                     "activeMinutesAgo": round((c["at"] - r["activity"]) / 60000, 1)}
             if r["opened"] is not None:
@@ -913,7 +956,7 @@ def main():
             if ks:
                 tags.append(f"sig:{sname}")
         tags += [t for t in c.get("classes", {}).get(kind, [])]
-        return {"name": name, "image": shot, "comment": comment or None, "ocr": c.get("ocr"), "app": sel.get("app"),
+        return {"name": name, "at": c["at"] / 1000, "image": shot, "comment": comment or None, "ocr": c.get("ocr"), "app": sel.get("app"),
                 "window": sel.get("window"), "host": host_of(sel.get("url")), "path": path_of(sel.get("url")),
                 "element": sel.get("element"), "lastOpened": keys[last],
                 "expect": keys[right_id] if right_id else "new:" + projects[c["thread"]["project"]]["title"], "tags": tags,
@@ -970,6 +1013,17 @@ def main():
                 tempt.add("words")
         if tempt:
             classes["stay"] = ["class:tempting"] + [f"tempting:{w}" for w in sorted(tempt)]
+        # App owner: the right chat ran, built or served the app or page in front, while another
+        # chat is the tempting answer: the last opened one (a move case), or one that names the
+        # same app or page (a stay case needs this).
+        own = footprint_ties(footprints.get(footprint_key(right)), sel, at)
+        if own:
+            rivals = [r for r in listed if r["thread"]["id"] != right
+                      and footprint_ties(footprints.get(footprint_key(r["thread"]["id"])), sel, at, False)]
+            tags = ["class:app-owner"] + [f"owner:{k}" for k in sorted(own)] + (["owner:rival"] if rivals else [])
+            classes["move"] = classes["move"] + tags
+            if rivals:
+                classes["stay"] = classes["stay"] + tags
         c["classes"] = classes
 
     cases = []
@@ -983,6 +1037,7 @@ def main():
     rng.shuffle(candidates)
     used = 0
     tempting = 0
+    owners = 0
     keep = set()
     if args.include_cases:
         keep = {c["name"] for c in json.load(open(args.include_cases))["cases"]}
@@ -996,15 +1051,19 @@ def main():
         for kind in ("move", "stay"):
             sampled = kind in kinds and used < args.max_cases
             kept = f"{digest}-{kind}" in keep
-            # Every obvious move case; a tempting stay case up to its cap.
-            classed = bool(c["classes"][kind]) and (kind == "move" or tempting < args.tempting_cases)
+            # Every obvious move case; a tempting stay case and an app-owner case up to their caps.
+            cls = c["classes"][kind]
+            owner = "class:app-owner" in cls and owners < args.owner_cases
+            classed = owner or ("class:obvious" in cls) or ("class:tempting" in cls and tempting < args.tempting_cases)
             if not (sampled or kept or classed):
                 continue
             case = build_case(c, kind, wrong if kind == "move" else c["thread"]["id"])
             if case:
                 cases.append(case)
                 used += sampled
-                tempting += kind == "stay" and classed and not (sampled or kept)
+                extra = classed and not (sampled or kept)
+                owners += extra and "class:app-owner" in cls
+                tempting += extra and kind == "stay" and "class:tempting" in cls and not owner
 
     if args.only_cases:
         keep = {c["name"] for c in json.load(open(args.only_cases))["cases"]}

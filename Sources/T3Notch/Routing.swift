@@ -146,7 +146,8 @@ extension Store {
         let all = chats + routeNewChats(rules: rules)
         guard let session = RouterSession(RouterSetup(lastOpened: last, candidates: all, projects: routeProjects(),
                                                       model: DecisionClient(key: key, rules: rules),
-                                                      servers: routeServers(for: chats), messages: routeMessages, rules: rules))
+                                                      servers: routeServers(for: chats), messages: routeMessages, rules: rules,
+                                                      footprints: routeFootprints))
         else { return nil }
         if !newChatModels.isEmpty { newChatModels = [:] }
         session.onModelResult = { failure in
@@ -159,6 +160,31 @@ extension Store {
         }
         return session
     }
+
+    /// The chats changed: build the candidates' footprints again in the background, at most
+    /// every `footprintPause` (an agent changes its chat several times a second). The index builds
+    /// only chats with new activity, each at most every `RouteFootprintIndex.minInterval`. Never at
+    /// a pick or a key: a pick reads the footprints as they are.
+    func routeFootprintsSoon() {
+        guard footprintRefresh == nil, !Store.readOnly, Routing.enabled else { return }
+        footprintRefresh = Task { [weak self] in
+            try? await Task.sleep(for: Self.footprintPause)
+            guard let self else { return }
+            self.footprintRefresh = nil
+            guard Routing.enabled, let last = self.targetThreadId else { return }
+            let chats = self.routeCandidates(lastOpened: last)
+            var names: [String: [String]] = [:]
+            for c in chats where !c.isNew {
+                guard let t = self.threads[c.key] else { continue }
+                let p = self.project(for: t)
+                names[c.key] = RouteFootprint.names(
+                    project: p?["title"].string, folders: [p?["workspaceRoot"].string, t["worktreePath"].string],
+                    branch: t["branch"].string, repositories: (t["pullRequests"].array ?? []).compactMap { $0["repository"].string })
+            }
+            self.routeFootprints.refresh(chats, names: names, servers: self.routeServers(for: chats))
+        }
+    }
+    static let footprintPause: Duration = .seconds(20)
 
     /// Why a select start makes no routing session, for the log; nil when it would make one.
     func routeUnavailable() -> String? {

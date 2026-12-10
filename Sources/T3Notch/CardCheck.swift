@@ -558,11 +558,20 @@ enum SelectRouteCheck {
                     NSApp.postEvent(e, atStart: false)
                 }
                 var afterTab: CardRoute?
-                DispatchQueue.main.asyncAfter(deadline: .now() + 9.8) {
-                    afterTab = state.route
-                    show(CardRoute.from(RouterCheckRules.state(of: RouteAnswer(pick: model, probabilities: [model: 0.97, stay.key: 0.02, other: 0.01], seconds: 0), lastOpened: stay.key), lastOpened: stay, title: { titles[$0] }))
+                // The sure answer comes once ⇥ has landed. A fixed delay raced the key: on a host
+                // with no screen in use, macOS fires timers in batches about 0.6 s apart, and the
+                // read could run before the posted ⇥ was handled.
+                @MainActor func lateAnswer(tries: Int) {
+                    guard state.route?.chosen != true, tries > 0 else {
+                        afterTab = state.route
+                        show(CardRoute.from(RouterCheckRules.state(of: RouteAnswer(pick: model, probabilities: [model: 0.97, stay.key: 0.02, other: 0.01], seconds: 0), lastOpened: stay.key), lastOpened: stay, title: { titles[$0] }))
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { finish() }
+                        return
+                    }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { lateAnswer(tries: tries - 1) }
                 }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 10.8) {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 9.3) { lateAnswer(tries: 60) }
+                @MainActor func finish() {
                     probe.stop()
                     let listAfter = panel.store.pickerRows(state.picker).compactMap { $0["key"].string }
                     let reads = session.stages.filter { $0.stage == "note" }.count
@@ -642,15 +651,15 @@ enum SelectRouteCheck {
     /// `--select-route-typing`: the routing session of the card.
     private static var typingSession: RouterSession?
 
-    /// The model of `--select-route-typing`: the anchor moves to the model's chat; each read of
-    /// the note answers another chat, below the margin and then above it, but only once.
+    /// The model of `--select-route-typing`: the anchor moves to the model's chat (above the move
+    /// level); each read of the note answers another chat, below the note's bar, so the card stays.
     struct TypingModel: RouterModel {
         let stay: String, model: String, other: String
         func outcome(_ s: RouteSelection, chats: [RouteChat], lastOpened: String, now: Date) async
             -> Result<RouteAnswer, RouteFailure> {
             let words = s.comment.split(whereSeparator: \.isWhitespace).count
             try? await Task.sleep(for: .milliseconds(words == 0 ? 500 : 300))
-            let p = words == 0 ? [model: 0.7, stay: 0.2, other: 0.1]
+            let p = words == 0 ? [model: 0.88, stay: 0.08, other: 0.04]
                 : words <= 8 ? [other: 0.62, model: 0.3, stay: 0.08] : [other: 0.65, model: 0.2, stay: 0.15]
             return .success(RouteAnswer(pick: p.max { $0.value < $1.value }!.key, probabilities: p, seconds: 0.3))
         }

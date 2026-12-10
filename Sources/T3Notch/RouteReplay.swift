@@ -6,11 +6,12 @@ import Foundation
 ///
 /// `T3Notch --route-replay-collect <cases.json> --route-replay-answers <answers.json> [eval flags]`
 /// asks the model once for each case without its note (the anchor) and once for each prefix of
-/// the note (`steps`), through the router module, and writes the answers. They hold note text:
+/// the note (`steps`); a case with no note gets the anchor only, through the router module, and writes the answers. They hold note text:
 /// keep the file in the private eval folder. A second run asks only for what is missing.
 ///
 /// `T3Notch --route-replay <cases.json> --route-replay-answers <answers.json> [--route-replay-margin M]
-/// [--route-replay-streak N] [--route-replay-weak W] [--route-replay-grid] [eval flags]` types each
+/// [--route-replay-streak N] [--route-replay-weak W] [--route-replay-weak-note P] [--route-replay-weak-streak N]
+/// [--route-replay-words N] [--route-replay-grid] [eval flags]` types each
 /// note again with those answers and an instant clock, and prints, for each rule:
 /// - `anchor right`: the route with no note;
 /// - `R→W` and `W→R`: changes of the card from the right chat to a wrong one, and back;
@@ -35,9 +36,9 @@ enum RouteReplay {
         let file = URL(fileURLWithPath: path), out = URL(fileURLWithPath: answers)
         let variant = RouteVariant(args: args, value: value)
         var tuning = RouterTuning()
-        if let m = value("--route-replay-margin").flatMap(Double.init) { tuning.margin = m }
-        if let n = value("--route-replay-streak").flatMap(Int.init) { tuning.streak = n }
-        if let w = value("--route-replay-weak").flatMap(Double.init) { tuning.weakAnchor = w }
+        if let m = value("--route-replay-move").flatMap(Double.init) { RouterLevels.move = m }
+        if let l = value("--route-replay-note-lead").flatMap(Double.init) { tuning.noteLead = l }
+        if let n = value("--route-replay-note-reads").flatMap(Int.init) { tuning.noteReads = n }
         if let n = value("--route-replay-words").flatMap(Int.init) { tuning.minWords = n }
         let grid = args.contains("--route-replay-grid")
         // `ROUTE_REPLAY_LOG`: the session's `route` log lines (ids and counts) on stdout.
@@ -115,7 +116,8 @@ enum RouteReplay {
         FileManager.default.createFile(atPath: url.path, contents: data, attributes: [.posixPermissions: 0o600])
     }
 
-    /// The cases with a note, the file and the client, as `--route-check` reads them.
+    /// The cases (a case with no note too: its card is the anchor, and ⏎ lands there), the file and
+    /// the client, as `--route-check` reads them.
     @MainActor
     static func open(_ file: URL, variant: RouteVariant) -> (RouteCheck.World, [RouteCheck.Case])? {
         guard let data = try? Data(contentsOf: file), let spec = try? JSONDecoder().decode(RouteCheck.File.self, from: data) else {
@@ -126,7 +128,7 @@ enum RouteReplay {
         let only = args.firstIndex(of: "--route-cases").flatMap { args.indices.contains($0 + 1) ? args[$0 + 1] : nil }
             .map { Set($0.split(separator: "|").map(String.init)) }
         let cases = spec.cases.filter {
-            variant.runs($0.tags) && !key($0.comment ?? "").isEmpty && (only?.contains($0.name) ?? true)
+            variant.runs($0.tags) && (only?.contains($0.name) ?? true)
         }
         return (world, cases)
     }
@@ -147,7 +149,7 @@ enum RouteReplay {
             return n + (have?.anchor == nil ? 1 : 0)
                 + steps(c.comment ?? "").filter { $0.read && have?.notes[key($0.text)] == nil }.count
         }
-        print("route-replay: \(cases.count) cases with a note, \(calls) calls to make")
+        print("route-replay: \(cases.count) cases, \(calls) calls to make")
         var done = 0, failed = 0
         let model = client
         // Six cases at a time, each with up to four calls at once.
@@ -223,6 +225,8 @@ enum RouteReplay {
     struct Tally {
         var cases = 0, anchorRight = 0, finalRight = 0, rightToWrong = 0, wrongToRight = 0, changes = 0, changed = 0
         var casesWithFlip = 0
+        /// Landings on another chat than the last opened one, and how many of them were right.
+        var moves = 0, movesRight = 0
 
         /// Changes count by what the card names (a suggestion's chip too); rightness by where ⏎
         /// would land. A landing at ⏎ other than the card's last place counts as a change.
@@ -232,6 +236,7 @@ enum RouteReplay {
             cases += 1
             if let a = run.shown.first, right(landing(a)) { anchorRight += 1 }
             if let l = run.landed, right(l) { finalRight += 1 }
+            if let l = run.landed, l != lastOpened { moves += 1; movesRight += right(l) ? 1 : 0 }
             var places = run.shown
             if let l = run.landed, landing(places.last ?? lastOpened) != l { places.append(l) }
             var flips = 0, n = 0
@@ -246,8 +251,8 @@ enum RouteReplay {
         }
 
         func line(_ name: String) -> String {
-            String(format: "%-34@ anchor right %3d  final right %3d of %3d  R→W %3d (%2d cases)  W→R %3d  changes %.2f per case (%d cases)",
-                   name as NSString, anchorRight, finalRight, cases, rightToWrong, casesWithFlip, wrongToRight,
+            String(format: "%-48@ anchor right %3d  final right %3d of %3d  moves %3d/%-3d  R→W %3d (%2d cases)  W→R %3d  changes %.2f per case (%d cases)",
+                   name as NSString, anchorRight, finalRight, cases, movesRight, moves, rightToWrong, casesWithFlip, wrongToRight,
                    Double(changes) / Double(max(cases, 1)), changed)
         }
     }
@@ -284,6 +289,11 @@ enum RouteReplay {
             for (c, r) in runs { t.add(r, expect: c.expect, lastOpened: c.lastOpened) }
             return t
         }
+        // The grid: each move level, with the note's lead and reads. The baselines follow the level.
+        let levels = grid ? [0.6, 0.7, 0.8, 0.85, 0.9] : [RouterLevels.move]
+        for level in levels {
+        RouterLevels.move = level
+        if grid { print(String(format: "=== move level %.2f", level)) }
         for typing in Typing.allCases {
             print("--- \(typing.rawValue) typing")
             for pauseAtEnd in [true, false] {
@@ -301,17 +311,16 @@ enum RouteReplay {
                 var settings = [tuning]
                 if grid {
                     settings = []
-                    for words in [1, 3, 4, 6] {
-                        for weak in [0, 0.6] {
-                            for streak in [1, 2] {
-                                for margin in [0.25, 0.35, 0.5, 2] {
-                                    var t = tuning
-                                    t.margin = margin; t.streak = streak; t.weakAnchor = weak; t.minWords = words
-                                    settings.append(t)
-                                }
-                            }
+                    for lead in [0.0, 0.05, 0.1] {
+                        for reads in [1, 2] {
+                            var t = tuning
+                            t.noteLead = lead; t.noteReads = reads
+                            settings.append(t)
                         }
                     }
+                    var none = tuning
+                    none.maxChanges = 0
+                    settings.append(none)
                 }
                 for t in settings {
                     var runs: [(RouteCheck.Case, Run)] = []
@@ -328,10 +337,12 @@ enum RouteReplay {
                             print("  \(c.name): \(one.rightToWrong > 0 ? "R→W" : "W→R") at \(r.at.map(String.init).joined(separator: ","))")
                         }
                     }
-                    let name = String(format: "stable m%.2f s%d w%.1f n%d", t.margin, t.streak, t.weakAnchor, t.minWords) + suffix
-                    print(tally(runs).line(name))
+                    let name = t.maxChanges == 0 ? "stable, no note change"
+                        : String(format: "stable lead %.2f reads %d words %d", t.noteLead, t.noteReads, t.minWords)
+                    print(tally(runs).line(name + suffix))
                 }
             }
+        }
         }
         return 0
     }

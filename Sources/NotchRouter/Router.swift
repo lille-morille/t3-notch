@@ -85,11 +85,13 @@ public enum Router {
 
 /// The limits on the model's scores. Inside the module: no caller decides on a score.
 enum RouterRules {
-    /// Another chat wins over the last opened one only when the model gives it at least this
-    /// probability. Probabilities sum to 1, so it is then also clearly above the last opened
-    /// chat. Chosen from the test set in the route check (see README).
-    static let threshold = 0.6
-    /// Below the move limit, from this probability up, the card offers that chat as a
+    /// The move level: another chat wins over the last opened one only when the answer gives it
+    /// at least this. The lowest level where a move from the capture alone was right in about 95%
+    /// of the eval's tune cases (scripts/route-eval/README.md, "Moves"); at 0.6 it was 73%. A
+    /// sure local guess (strong evidence, `RouteCaseSignals.localGuess`) gives 1, so it moves at
+    /// once with no call. Set only by the eval (`RouterLevels`).
+    nonisolated(unsafe) static var threshold = 0.85
+    /// Below the move level, from this probability up, the card offers that chat as a
     /// suggestion (a chip ⇥ takes). The selection stays with the last opened chat.
     static let suggestAt = 0.3
     /// An answer from before the note that gives its chat less than this asks again with the
@@ -118,6 +120,14 @@ enum RouterRules {
         if next != nil { return top >= p + holdMargin ? new : shown }
         let stays = new.pick == lastOpened && top >= p + holdMargin
         return stays || p < suggestAt - holdMargin ? new : shown
+    }
+}
+
+/// Eval: the move level, to replay other levels with the same answers.
+@_spi(Eval) public enum RouterLevels {
+    public static var move: Double {
+        get { RouterRules.threshold }
+        set { RouterRules.threshold = newValue }
     }
 }
 

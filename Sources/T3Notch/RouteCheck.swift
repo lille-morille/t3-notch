@@ -56,9 +56,18 @@ enum RouteCheck {
             guard let data = try? Data(contentsOf: URL(fileURLWithPath: args[i + 1])),
                   let spec = try? JSONDecoder().decode(File.self, from: data) else { print("route-local-guess: cannot read the file"); exit(2) }
             var out: [[String: Any]] = []
+            let dump = RouteFootprintDumpFile.load(next: URL(fileURLWithPath: args[i + 1]))
+            let now = Date()
             for c in spec.cases {
                 var o: [String: Any] = ["name": c.name]
                 if var s = c.signals {
+                    // The footprints with `--route-footprint-on`; else as before.
+                    if args.contains("--route-footprint-on"), let dump {
+                        let sel = RouteSelection(appName: c.app, windowTitle: c.window, host: c.host, path: c.path, element: c.element,
+                                                 screenText: (c.tags ?? []).contains("src:phone") ? c.ocr : nil)
+                        s.footprint = dump.hits(sel, chats: (c.chats ?? spec.chats ?? []).map { ($0.key, $0.footprint) }, at: c.at, now: now)
+                        if let h = s.footprint { o["footprint"] = h.mapValues { "\($0.level).\($0.reason)" } }
+                    }
                     let after = s.localGuess()
                     s.port = nil
                     s.file = nil
@@ -67,6 +76,7 @@ enum RouteCheck {
                     o["first"] = first?.key
                     o["guess"] = after?.key
                     o["sure"] = after?.sure ?? false
+                    o["reason"] = after?.reason
                 }
                 out.append(o)
             }
@@ -111,6 +121,8 @@ enum RouteCheck {
         var project: String?, branch: String?, status: String?, lastMessage: String?, folder: String?
         var openedMinutesAgo: Double?, activeMinutesAgo: Double?
         var messages: [String]?, hosts: [String]?, served: [String]?
+        /// The chat's key in the footprint dump (`RouteFootprintDumpFile`).
+        var footprint: String?
     }
 
     struct Case: Decodable {
@@ -125,6 +137,8 @@ enum RouteCheck {
         var tags: [String]?
         var signals: RouteCaseSignals?
         var expectModel: String?
+        /// When the selection was made, in seconds since 1970: the footprints count what came before.
+        var at: Double?
     }
 
     struct File: Decodable {
@@ -180,6 +194,8 @@ enum RouteCheck {
         let now = Date()
         let world = World(spec: spec, file: file, variant: variant, rules: client.rules, now: now, pad: o.pad)
         let chats = world.chats
+        let dump = variant.signals.contains("footprint") ? RouteFootprintDumpFile.load(next: file) : nil
+        if variant.signals.contains("footprint") && dump == nil { print("route-check: no footprints.json for the footprint signal"); return 2 }
         var records: [RouteRecord] = []
         print("model \(client.model) at \(client.endpoint), \(chats.count) chats, through the router module"
               + (detail.map { ", detail \($0)" } ?? "")
@@ -220,10 +236,16 @@ enum RouteCheck {
                                                               rules: client.rules, clock: EvalClock(date: now))) else {
                     print("\(c.name): one chat, nothing to route"); failed += 1; continue
                 }
+                var signals = c.signals ?? RouteCaseSignals()
+                if let dump {
+                    var sel = selection
+                    if (c.tags ?? []).contains("src:phone") { sel.screenText = c.ocr }
+                    signals.footprint = dump.hits(sel, chats: (c.chats ?? spec.chats ?? []).map { ($0.key, $0.footprint) }, at: c.at, now: now)
+                }
                 session.capture(RouterCapture(jpeg: selection.jpeg, app: selection.appName, window: selection.windowTitle,
                                               host: selection.host, path: selection.path, element: selection.element,
                                               screenText: selection.screenText),
-                                signals: c.signals ?? RouteCaseSignals(), evidence: variant.signals)
+                                signals: signals, evidence: variant.signals)
                 await session.earlyAnswer()
                 // The note as one paste with a pause before ⏎: one read of it (`RouterSession`).
                 // The typing replay (`--route-replay`) types it word by word.

@@ -472,3 +472,225 @@ only grows past it, so it does not come and go.
 
 `scripts/route-eval/stable-cases.json` holds made-up cases for `T3Notch --route-stable-check <file>`:
 the session with a fake model, no key and no call.
+
+### All cases and a fresh held-out split (2026-12-10)
+
+The new-chat cue was fixed after a look at the test flips, so `split:test` is no longer a clean
+held-out result. A fresh split came from the cases that were not yet collected:
+
+- `split:fresh` (67 cases): every case with a comment whose typing answers were missing after the
+  first collect (the key's limit stopped it). The split was made before any of their answers came
+  in, and no rule was tuned on it. 42 of them were in `split:tune` before and 25 in `split:test`;
+  a `was:tune` or `was:test` tag keeps that. `generate.py` does not make this tag: it is set in the
+  private case file, with the names in `fresh-split.json` beside it.
+- `split:tune` (87) and `split:test` (88) are the rest, each with its cases with no comment.
+- The replay now has the 37 cases with no comment too: their card is the anchor, and ⏎ lands there.
+
+The typing replay of the rule as committed (margin 0.35 on 2 reads, weak anchor below 0.6, 4
+words). `+⏎` is ⏎ with no pause after the last word:
+
+| | final right | R→W (cases) | changes per case |
+|---|---|---|---|
+| fresh, word, raw (phone) | 48 of 67 | 41 (17) | 2.94 |
+| fresh, word, mac (⏎ only) | 46 | 0 | 0.12 |
+| fresh, word, stable | 49 | 1 (1) | 0.21 |
+| fresh, pause, raw | 48 | 10 (8) | 0.93 |
+| fresh, pause, stable | 49 | 0 | 0.16 |
+| fresh, pause +⏎, stable | 45 | 0 | 0.09 |
+| tune, word, raw / mac / stable | 65 / 64 / 65 of 87 | 18 (12) / 1 / 2 (2) | 1.33 / 0.09 / 0.09 |
+| tune, pause, raw / mac / stable | 65 / 64 / 64 | 5 (5) / 1 / 1 (1) | 0.31 / 0.09 / 0.06 |
+| test, word, raw / mac / stable | 66 / 66 / 71 of 88 | 26 (13) / 2 / 0 | 2.08 / 0.14 / 0.14 |
+| test, pause, raw / mac / stable | 66 / 66 / 69 | 7 (7) / 2 / 0 | 0.42 / 0.14 / 0.11 |
+| all, word, raw / mac / stable | 179 / 176 / 185 of 242 | 85 (42) / 3 / 3 (3) | 2.05 / 0.12 / 0.14 |
+| all, pause, raw / mac / stable | 179 / 176 / 182 | 22 (20) / 3 / 1 (1) | 0.52 / 0.12 / 0.11 |
+
+The anchor alone was right in 163 of 242 (fresh 40, tune 61, test 62). The 37 cases with no
+comment: 26 right under every rule, no change.
+
+All three flips of the stable rule are `class:tempting` cases. That class (85 cases) lands right
+in 72 with word typing and 74 with pause typing, against 75 for `mac` and 77 for `raw`: a chat
+that looks right replaces the right one.
+
+The full eval (`--route-check`: the comment typed at once, one pause, then ⏎) against the run
+before the rule (the router module move), same cases and model:
+
+| final right | before | after |
+|---|---|---|
+| all | 176 of 242 | 174 |
+| fresh | 46 of 67 | 45 |
+| tune | 64 of 87 | 63 |
+| test | 66 of 88 | 66 |
+| `class:tempting` | 75 of 85 | 72 |
+| wrong chat shown, tempting: tune / test / fresh | 5/30, 4/34, 4/21 | 6/30, 4/34, 4/21 |
+
+The early answer is the same in both (163). The 3 more misses are stay cases that one read of the
+comment moved, through the weak-anchor rule. The before run reads the comment once at ⏎, held.
+
+Tuned again on `split:tune` only, with two more settings: how strong the comment's answer must
+be to replace a weak anchor (`--route-replay-weak-note`, 0.6 to 0.9) and on how many reads in a
+row (`--route-replay-weak-streak`, 1 or 2). Summed over the four kinds of typing on tune, the
+committed rule has 5 flips and 256 right. No flips costs the gain: 248, the anchor's level. Best
+on tune with fewer flips: margin 0.5 on one read, with no weak-anchor rule (3 flips, 256). On
+fresh it did worse (pause: 47 right and 1 flip, against 49 and 0), and on all cases it was not
+better (word 184, pause 180). The rule stays as committed; the two settings stay at the values
+that keep it (0.6, 1).
+
+## Footprint: the chat that works on the app (2026-12-10)
+
+A chat whose agent started the dev server of the page in front, or built or launched the app in
+front, likely owns the selection, even when another chat linked to the page last. The app keeps a
+footprint per chat (`RouteFootprint`, AGENTS.md) and matches it at the pick. The eval rebuilds it
+for each case from T3's database, with only the marks from before the case:
+
+```sh
+# Once, after T3 has the chats (reads the database, sends nothing; mode 600, private folder):
+.build/release/T3Notch --route-footprint-dump ~/.t3/userdata/statev2.sqlite "$T3NOTCH_ROUTE_EVAL_DIR/footprints.json"
+python3 -I scripts/route-eval/generate.py --footprints "$T3NOTCH_ROUTE_EVAL_DIR/footprints.json"
+# With the footprint as evidence:
+scripts/route-eval/run.sh --route-signals port,file,t3window,lastPick,corrected,linked,footprint
+# The local guess with and without it (no call):
+.build/release/T3Notch --route-local-guess "$T3NOTCH_ROUTE_EVAL_DIR/cases.json" [--route-footprint-on]
+# Made-up apps and chats (in the repository, no key):
+.build/release/T3Notch --route-footprint-check scripts/route-eval/footprint-cases.json
+```
+
+`generate.py --footprints` gives each chat its footprint key and adds up to 60 `class:app-owner`
+cases: the right chat started the page's server (`owner:address`) or launched the app in front
+(`owner:app`) in the 2 weeks before the case. `owner:rival` marks a case where another listed chat
+also did. Each case has its time (`at`), so no mark from after it counts.
+
+What the footprint reads, and what it costs:
+
+- No call: the project's title and folder, the chat's worktree, branch and PR repositories. These
+  give names only, a weak hit.
+- One `orchestration.getThreadProjection` per changed chat (`messages`, `turnItems`): command inputs,
+  tool inputs and the added lines of changed files. A long chat's items are several MB, so the app
+  reads them in the background, never at a pick. T3 sends no command output (`outputOmitted`).
+
+Levels, from what the eval showed:
+
+- **Strong**: the same host and port as a server the agent started or a page it opened, or the
+  bundle id in front. One strong chat is a sure local guess; with several, the latest one is the
+  guess, not sure.
+- **Medium** (not sent to the model): a UI string from a changed file on the screen, or a domain.
+  With medium lines in the prompt, one case went from left alone to a wrong chat and none got
+  better (16 cases with evidence: 14 right and 1 wrong with medium lines, 15 and 0 with strong
+  lines only, 14 and 0 without the footprint). A plain domain also named public sites that many
+  chats used.
+- **Weak**: a project or folder name. Not used for a guess; the chat list already has it.
+- Command output is left out: in an earlier dump, marks from output over-counted (chats got
+  addresses they did not start or open), and T3 does not send output to the app anyway.
+
+The local guess on the 258 cases (sure right of sure / guessed right of guessed):
+
+| | without | with footprint |
+|---|---|---|
+| all | 44/45, 47/50 | 45/46, 50/53 |
+| tune (87) | 9/10, 11/14 | 9/10, 13/16 |
+| test (88) | 16/16, 17/17 | 16/16, 17/17 |
+| fresh (83) | 19/19, 19/19 | 20/20, 20/20 |
+| `class:app-owner` (17) | 8/9, 10/11 | 9/10, 13/14 |
+| `class:tempting` (92) | 17/18, 18/20 | 17/18, 19/21 |
+
+No new wrong sure guess. Two of the three new guesses come from the latest of several owners
+(`recent`), one from a bundle id (sure).
+
+The model eval with the footprint as evidence (strong lines only), against the same run without it
+(same 258 cases and model; landed right / model's top pick right / wrong chat shown):
+
+| | without | with footprint |
+|---|---|---|
+| tune (87) | 63 / 65 / 17 | 63 / 65 / 17 |
+| test (88) | 66 / 73 / 11 | 67 / 73 / 11 |
+| fresh (83) | 60 / 63 / 10 | 60 / 63 / 10 |
+| all | 189 / 201 / 38 | 190 / 201 / 38 |
+| `class:app-owner` (17) | 14 / 16 / 1 | 14 / 16 / 1 |
+
+The model already found most owners from the messages and the picture: the gain is in the local
+guess, which shows at once and skips the call when it is sure.
+
+## Moves: the move level and the note's bar (2026-12-10)
+
+The phone showed "Maybe <chat>" (a suggestion) for a capture whose context was clear. The ask:
+move at once when the context alone is sure, and let the note change the route only on more than
+the anchor needed. A wrong move costs more than a missed one, so the move level is the lowest one
+where a move from the capture alone is right in about 95% of the tune cases.
+
+The model's moves, by the probability it gave its pick (sure local guesses apart: they give 1 and
+skip the call), from the footprint run above (right / moves):
+
+| at least | tune | fresh | test |
+|---|---|---|---|
+| 0.60 (before) | 24/33 (73%) | 16/23 | 22/28 |
+| 0.70 | 18/25 | 11/16 | 18/24 |
+| 0.80 | 18/22 | 10/14 | 15/17 |
+| **0.85** | **17/18 (94%)** | 9/12 | 13/14 |
+| 0.90 | 14/15 | 9/11 | 11/12 |
+| 0.95 | 8/8 | 3/4 | 7/7 |
+
+The model's lead over the second chat gave no cleaner curve. The move level is now 0.85
+(`RouterRules.threshold`); suggestions run from 0.3 up to it. Strong evidence still moves at once
+with no call: a sure local guess (one strong footprint owner, the T3 Code window, one fresh link or
+last pick that nothing contradicts) was right in 45 of 46 cases. A move by hand from this place (a
+correction) with no signal for another chat is now sure too; the eval has no corrections, so this is
+not measured. A local guess that is not sure (several
+owners, the last pick against an owner) was right in 5 of 7, so it stays a suggestion until the model
+gives 0.85.
+
+The anchor (the local guess, then the model) before and after, on all 258 cases. `need`: cases
+whose right chat is not the last opened one. Coverage: right moves of `need`:
+
+| | moves right, 0.6 | coverage, 0.6 | moves right, 0.85 | coverage, 0.85 |
+|---|---|---|---|---|
+| tune (need 50) | 30/40 (75%) | 30 | 23/25 (92%) | 23 |
+| fresh (need 49) | 27/34 (79%) | 27 | 20/23 (87%) | 20 |
+| test (need 51) | 30/36 (83%) | 30 | 21/22 (95%) | 21 |
+| no URL, phone-like (need 120) | 63/85 (74%) | 63 | 43/48 (90%) | 43 |
+| `src:phone` (need 9) | 4/6 | 4 | 2/3 | 2 |
+
+Most wrong moves at 0.6 were `class:tempting` stays (12 of 92 moved off at 0.6, 3 at 0.85).
+Right suggestions: at 0.6 the anchor suggested the right chat in 15 of 33 suggestions; at 0.85 in 38
+of 73. In leela's `route` log (22 landings, 2026-12-09 and 10) 1 of 5 suggestions was the right
+chat, and 3 of 4 moves were right (the wrong one was the linked-chat rule that the footprint now
+overrules). So the low answers behind "Maybe" are mostly not right: a lower level would not fix it.
+
+**The note's bar.** The rule before did not meet the ask: a weak anchor (below 0.6) gave way to a
+note answer of 0.6, the same bar as the anchor's move, and the margin rule (0.35 over the anchor's
+chat on two reads) did not grow with the anchor's confidence. Now one scale (`RouterTuning.noteBar`):
+the note's answer must give its place at least `M + lead` when the anchor had no other place or
+picked that same place, and more as the anchor was surer of another place, in a straight line to 1
+at a sure anchor (0.9, which stays). With M 0.85 and lead 0.1: 0.95 against no anchor, 0.978 against
+an anchor of 0.5, 0.997 against 0.85. A cue (a named chat or project, a new chat) still decides at
+once.
+
+The typing replay (`--route-replay-grid`, same answers as "Typing") on tune, at 0.85: lead 0.1 on
+one read had no change from right to wrong in either typing and the most right moves among those
+(word typing: lead 0 on one read 56 right with 1 R→W; 0.05 on one read 55 with 1; 0.1 on one read
+56 with 0; no note change at all 54). The rule before and after (final right, moves right / moves,
+R→W):
+
+| | before (0.6, margin rule) | after (0.85, bar 0.95 to 1) |
+|---|---|---|
+| tune, word | 65 of 87, 35/47 (74%), 2 | 56, 20/22 (91%), 0 |
+| tune, pause | 64, 33/44 (75%), 1 | 55, 19/21 (90%), 0 |
+| fresh, word | 49 of 67, 27/37 (73%), 1 | 39, 14/17 (82%), 0 |
+| fresh, pause | 49, 26/34 (76%), 0 | 39, 14/17 (82%), 0 |
+| test, word | 71 of 88, 37/44 (84%), 0 | 59, 22/23 (96%), 0 |
+| test, pause | 69, 35/43 (81%), 0 | 59, 22/23 (96%), 0 |
+
+Fewer selections land right with no action (tune 65 to 56), and wrong moves fall from 12 to 2 on
+tune and from 10 to 3 on fresh. The right chats lost are now suggestions, one ⇥ away. The replay's
+anchors have no local guess (the eval's are off), so strong evidence moves more in the app.
+
+**Phone-like captures** (no URL: the phone, pasted pictures) move right in 43 of 120 at 0.85, 63
+at 0.6. Of the 77 they miss, the right chat used an address no other listed chat used in the 2 weeks
+before in 50 (an upper bound: the page's address is not known), a URL scheme in 28, and a bundle id
+in few (the right chat had one in 25 of 203). Text recognition is no substitute for the URL: 18 of
+203 pictures show a `host:port`, and the chat that ran it was right in 11. So the field that would
+raise the phone's moves most is the page's address (`RouterCapture.host`, from a share sheet or the
+browser), matched against the footprint.
+
+`scripts/route-eval/stable-cases.json` checks the rule with made-up cases: strong context moves at
+once with no call, two owners only suggest, a moderate note does not change a confident or a weak
+anchor, a very high one changes a weak anchor, a note that confirms the suggested chat moves there,
+and a cue wins over a sure anchor and over strong context.
