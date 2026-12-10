@@ -9,7 +9,9 @@ import AppKit
 /// `drag-switch: PASS|FAIL <name>` with the modes it went through (t text, b box). It saves
 /// `switch-text.png` (a drag 60 pt past the text, still text), `switch-box.png` (the same drag
 /// as a box) and `flow-message.png` (a drag over the whole message) to `<dir>` and quits, with
-/// exit code 1 when a case fails. It sends nothing and needs Accessibility and Screen Recording.
+/// exit code 1 when a case fails. Each test window goes to a corner of the screen where nothing
+/// covers it (`CheckWindows`); with none free, the check fails at once and says what covers it.
+/// It sends nothing and needs Accessibility and Screen Recording.
 @MainActor
 enum DragSwitchCheck {
     static var dir: URL? {
@@ -26,8 +28,6 @@ enum DragSwitchCheck {
         panel.selectSendsNothing = true
         let window = SwitchWindow(), message = MessageWindow()
         keep = [window, message]
-        window.show()
-        message.show()
         Task { await run(panel, window, message, dir) }
         return true
     }
@@ -78,6 +78,16 @@ enum DragSwitchCheck {
     private static func run(_ panel: PanelController, _ window: SwitchWindow, _ message: MessageWindow, _ dir: URL) async {
         ruleCases()
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        // A window, dialog or banner over a test window makes every pick there wrong: one clear
+        // failure, not a list of wrong ones.
+        if let cover = await window.show() {
+            check("the drag switch test window has a free place on the screen", false, cover)
+            exit(1)
+        }
+        if let cover = await message.show(avoid: window.outer) {
+            check("the message test window has a free place on the screen", false, cover)
+            exit(1)
+        }
         try? await Task.sleep(for: .milliseconds(800))
         panel.selectHold(true)
         try? await Task.sleep(for: .milliseconds(1500))
@@ -289,12 +299,15 @@ private final class SwitchWindow {
         }
     }
 
-    func show() {
-        guard let screen = NSScreen.screens.first else { return }
-        // The right side of the screen, clear of a system dialog that may show in the middle.
-        window.setFrameTopLeftPoint(NSPoint(x: screen.frame.maxX - 610, y: screen.frame.maxY - 60))
-        window.orderFrontRegardless()
-        view.display()
+    /// Shows the window in a corner of the screen where nothing covers it; else what covers it.
+    func show() async -> String? {
+        await CheckWindows.place(window, at: CheckWindows.corners(for: window.frame.size))
+    }
+
+    /// The whole window, title bar too, global points.
+    var outer: CGRect {
+        let top = NSScreen.screens.first?.frame.maxY ?? 0
+        return CGRect(x: window.frame.minX, y: top - window.frame.maxY, width: window.frame.width, height: window.frame.height)
     }
 
     private func global(_ r: CGRect) -> CGRect {
@@ -397,12 +410,10 @@ private final class MessageWindow {
         window.contentView = host
     }
 
-    func show() {
-        guard let screen = NSScreen.screens.first else { return }
-        // The left side of the screen, clear of a system dialog that may show in the middle.
-        window.setFrameTopLeftPoint(NSPoint(x: screen.frame.minX + 20, y: screen.frame.maxY - 60))
-        window.orderFrontRegardless()
-        host.display()
+    /// Shows the window in a corner of the screen where nothing covers it, apart from `avoid`
+    /// (the other test window); else what covers it.
+    func show(avoid: CGRect) async -> String? {
+        await CheckWindows.place(window, at: CheckWindows.corners(for: window.frame.size), avoid: [avoid.insetBy(dx: -8, dy: -8)])
     }
 
     private func global(_ r: CGRect) -> CGRect {
