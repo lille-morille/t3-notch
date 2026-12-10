@@ -1911,10 +1911,11 @@ final class PanelController {
             onEnd: { [weak self] end in self?.selectEnded(end, islandHadKeys: islandHadKeys, inTour: inTour) })
         if inTour { select.onScroll = { [weak self] in self?.onboardingSelectScrolled() } }
         select.onPick = { [weak self] image, rect, comment, now in self?.picked(image, rect, comment, now: now) }
-        select.onCapture = { [weak self] image, app, window, host, path, element, pickedBy in
+        select.onCapture = { [weak self] image, app, window, host, path, element, pickedBy, devContext, sourceFile in
             guard let self else { return }
             self.route?.capture(RouterCapture(image: image, app: app, window: window, host: host, path: path, element: element,
-                                              pickedBy: pickedBy, shownChat: self.store.routeShownChat(app: app, window: window)))
+                                              pickedBy: pickedBy, shownChat: self.store.routeShownChat(app: app, window: window),
+                                              devContext: devContext, sourceFile: sourceFile))
         }
         // A swap on the card's chip is the user's choice: as a chat picked by hand.
         select.chooseRoute = { [weak self] id in
@@ -2359,7 +2360,7 @@ final class PanelController {
             return
         }
         withAnimation(Motion.content) {
-            store.focusedThreadId = rows[ui.picker.index]["key"].string
+            store.focusedThreadId = rows[ui.picker.index]["key"].string.map(store.chatToOpen)
             ui.pickerOpen = false
             ui.picker.query = ""
         }

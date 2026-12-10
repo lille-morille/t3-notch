@@ -197,12 +197,20 @@
     return html.length > max ? html.slice(0, max - 1) + "…" : html;
   };
 
+  const SENSITIVE_ID = /password|passwd|secret|token|api[_-]?key|bearer|cookie|credential|passcode|private[_-]?key|access[_-]?key|auth[_-]?code|authorization|\b(auth|key|pin|pwd|jwt|otp|cvv|cvc|ssn)\b/i;
+  const isSensitive = (el) => {
+    if (isPassword(el)) return true;
+    const markers = [el.id, el.getAttribute?.("name"), el.getAttribute?.("data-testid"), el.getAttribute?.("autocomplete")];
+    return markers.some((m) => typeof m === "string" && SENSITIVE_ID.test(m));
+  };
+
   // `mark` puts a one-time attribute on the element, so the worker's script in the page's
   // own world (which sees the framework's data, and not this script's handles) finds it.
   const describe = (h, mark) => {
     const el = get(h);
     if (!el) return null;
     if (mark) el.setAttribute("data-t3n-pick", mark);
+    const sensitive = isSensitive(el);
     const attributes = {};
     for (const a of el.attributes) {
       if (a.name === "data-t3n-pick") continue;
@@ -210,18 +218,18 @@
       attributes[a.name] = clip(cleanAttr(a.name, a.value), 200);
     }
     let value = null;
-    if ((el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "SELECT") && !isPassword(el)) value = clip(el.value, 2000) || null;
+    if ((el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "SELECT") && !sensitive) value = clip(el.value, 2000) || null;
     const path = [];
     for (let e = parentOf(el); e && path.length < 30; e = parentOf(e)) path.unshift(label(e));
     return {
       selector: selector(el),
       tag: el.tagName.toLowerCase(),
       role: role(el),
-      name: name(el),
+      name: sensitive ? null : name(el),
       label: label(el),
-      text: isPassword(el) ? null : clip(el.innerText ?? el.textContent, 4000) || null,
+      text: sensitive ? null : clip(el.innerText ?? el.textContent, 4000) || null,
       value,
-      html: cleanHTML(el, 6000),
+      html: sensitive ? null : cleanHTML(el, 6000),
       attributes,
       path,
       url: location.href,

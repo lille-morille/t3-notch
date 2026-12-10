@@ -33,10 +33,12 @@ dev copy (`pkill -f "/T3 Notch Dev.app/Contents/MacOS/"`) and start the release
   "2 chats wait for you", "Done: <chat>", "T3 protocol changed") in its notice's place, at once, with no
   timer; the peek's morph takes the words away. The same words name the hit windows for VoiceOver. There
   is no tooltip. A protocol break has its own glyph (`Indicator.broken`, a yellow triangle), apart from
-  the orange "!" of an approval. `--render-notch <dir>` draws the ear's states and every variant to PNG files and
+  the orange "!" of an approval. `--render-notch <dir>` draws the ear's states to PNG files and
   quits; `--render-dots <file>` draws the README's picture.
 - `Sources/T3Notch/EarShape.swift`: the ear's geometry. `EarSpec.make` lays out the shape and the content for
-  one state and `EarVariant`; `NotchShape` draws the notch, its ears, a part under the notch and the open
+  one state: even ears on both sides (the dot left, the count right) and a title or the dot's words under the
+  notch, or without a hardware notch the dot and the count beside the drawn notch. There is one layout and no
+  switch for it. `NotchShape` draws the notch, its ears, a part under the notch and the open
   island as one black shape; `EarFace` puts the content at fixed places and fades it. The open and the close
 animate `NotchShape.progress` only. The body starts as the whole closed bar (the notch, its ears and any
   wider ear) and grows out of the bar's bottom: each edge goes from the bar's edge to the open edge, and the
@@ -49,17 +51,14 @@ animate `NotchShape.progress` only. The body starts as the whole closed bar (the
   Progress animates in thousandths (`progressUnits`): in units of 0 to 1 SwiftUI ends the spring at a 1 %
   overshoot and the last points snap. `Motion.pace` stretches every island motion in time, for the check. The island draws the same spec when it is on the dot's screen (`OverlayUIState.ear`,
   `islandOnDotScreen`), so it opens out of the ear's exact shape and closes into it, and the ear stays under
-  it. Keep the island and the ear on the same spec, or the handoff shows a seam. The variant is a hidden dev
-  switch, read at launch: the defaults key `earLayout` (`a` dot and text right, the default; `b` dot left,
-  text right; `c` dot right, title under the notch; `d` even ears, title under the notch), or the launch
-  argument `-earLayout c`. It has no setting in the app.
+  it. Keep the island and the ear on the same spec, or the handoff shows a seam.
 - `Sources/T3Notch/HeaderCounts.swift`: the island's top row. The chat's title has its own line under the
   notch; the left wing has the project (`HeaderProject`) and, open, the other chats by state
   (`HeaderCounts`, `Store.otherCounts`), which are in the right wing in the peek: question, approve, failed
   and working, for chats of T3's active list (`Store.shown`: not settled, snoozed, archived or a child). The
   counts leave out the waiting chat that the elsewhere row names ("Question: <chat>"): each fact shows once.
   `HeaderCounts` reads every chat, so keep it a child view: the island must not draw again on each chat
-  change. `--ear-check <dir> --ear-variant d --ear-header` runs only the top row's pass of the ear check.
+  change. `--ear-check <dir> --ear-header` runs only the top row's pass of the ear check.
 - One status rule: every place that shows a chat's state reads `Store.chatState` (T3's
   `resolveSidebarRowStatus`: a usage limit is "Limited", not a failure; a failure shows only until T3 shows
   the chat again) and `Store.shown` (T3's `resolveSidebarThreadSection`: settled only by
@@ -69,7 +68,20 @@ animate `NotchShape.progress` only. The body starts as the whole closed bar (the
   stays event based (`unseenReply`, `doneElsewhere`). `--header-live [--titles]` prints, on the real chats
   and read-only, how many chats each place shows other than the rules before it. The header pass of the ear
   check checks each place on fixtures.
-- `Sources/T3Notch/EarCheck.swift`: `--ear-check <dir> [--ear-variant a|b|c|d|all] [--ear-no-film]` puts the
+- Child chats (`ChildWaits.swift`, T3's `pendingSubagentRequestsByThread`): a subagent's approval or
+  user-only question, a side chat's request and a task delegated from another environment mark the parent row
+  with T3's field `pendingSubagentRequest`, which `chatState` reads. The marks are kept in `Store.setRow`
+  from the chats that ask, not from a pass over all chats, and the saved copy of the rows leaves them out
+  (`ChildWaits.plain`). A delegated task whose parent is in the list shows under it (`listed`). A row, the
+  ear or the elsewhere row that waits only through a child opens that child (`Store.chatToOpen`); the row
+  shows a branch, and a number when more than one child asks. `--status-check <dir>` checks the states,
+  counts and pictures of the list on fixtures, and writes `status.txt`.
+- A finished chat not seen yet (T3's "Done", `Store.finishedUnseen`) shows a muted check in place of the
+  time, with no word. It goes when T3 shows the chat (`lastVisitedAt`) or the island does
+  (`Store.shownInIsland`, in memory: the island sends T3 back its own read mark).
+- A snooze ends with no change to the row: one timer fires at the next end (`Store.snoozesEnded`, also on
+  wake) and takes the chat back into the ear's count, the counts and the list. Do not poll for it.
+- `Sources/T3Notch/EarCheck.swift`: `--ear-check <dir> [--ear-header] [--ear-no-film]` puts the
   ear and the island through every motion that involves the ear (dot, count, notice, open, close, peek) on a
   fake store, measures the black shape's reach on each frame of the display (120 a second; from pixels for
   the ear alone, from the shapes' geometry with the island), and fails on a step over 36 pt a frame, a jump, a side that
@@ -80,11 +92,11 @@ animate `NotchShape.progress` only. The body starts as the whole closed bar (the
   picture, or when an edge or the bottom turns back(the open's spring may overshoot once by 1.5 % of the travel). It clicks and hovers each hit window of the ear through its
   window and tracking area, and checks that the island opens and that the ear's hover words are the dot's
   (`Store.dotCause`), also on the notch hover and gone in its peek. It hovers the ear in each state of the
-  dot and writes a still of each to `<dir>/<variant>/words/`, with the peek and the open island where
+  dot and writes a still of each to `<dir>/words/`, with the peek and the open island where
   another chat waits. Then it draws the open and the close at 1/6
 speed (`Motion.pace`) from an ear with the dot, with the count and with a title, so every frame is a real
   one, and writes 12-frame strips with real times, the first frame of each open, and `slow.mov`. It writes no user defaults. It writes stills, frame
-  strips, `cycle.mov` and the numbers per variant into `<dir>/<variant>/`. It needs no screen picture, so it runs on a locked screen; keep the
+  strips, `cycle.mov` and the numbers into `<dir>`. It needs no screen picture, so it runs on a locked screen; keep the
   pointer off the notch.
 - `Sources/T3Notch/IdleCheck.swift`: `--idle-check [--idle-seconds S] [--idle-hover]` runs the closed island
   and the dot on 3,000 fake chats (no T3, beside the installed copy; the focused chat asks a question, so the
@@ -186,6 +198,10 @@ speed (`Motion.pace`) from an ear with the dot, with the count and with a title,
   `routeServers`, `routeShownChat`, `routeLanded`, `routeProjects`). `PanelController.picked` waits for
   the session's `send` before the picture flies. The card's note goes to `RouterSession.noteChanged` on
   each change (`ClipState.comment`, `ClipController.Select.noteChanged`).
+- `Sources/NotchRouter/DevContext.swift`: `T3DevContext v1`, what a dev-instrumented app or page says about
+  itself (repo, worktree, branch, screen), and `DevContextMatcher`. `RouteSignals.quick` makes a match to one
+  chat a hard match, so the capture routes there with no model call. `--dev-context-check`
+  (`Sources/T3Notch/DevContextCheck.swift`) checks the parse and the match.
 - `Sources/NotchRouter/RouteSignals.swift`: the evidence routing finds before the call (`RouteSignals.find`:
   port and source file through `orchestration.searchThreads`, the T3 Code window's chat, a chat whose
   latest message links to the page, a correction and the last selection from the same place) and the
@@ -258,7 +274,12 @@ speed (`Motion.pace`) from an ear with the dot, with the count and with a title,
   Run it after a change to the card or to how answers reach it. `--select-new-chat [--select-shot <folder>]` added to the same flags feeds
   ⌘N to the card's key tap from the note field and from the chat list, runs the projects' keys, picks a
   project with ⏎, and checks that the card stays open with the note, the selection and a "New chat in"
-  route; with `--select-shot` it saves the picker and the card as PNG files. A chat chosen in select mode is reported to T3 only when the mode ends
+  route; with `--select-shot` it saves the picker and the card as PNG files.
+  Esc on the card keeps an unsent note (`ClipController.leftNote`): the next card starts with it when it
+  is for the same pick (a rect within 2 pt, 10 minutes) or opens within 2 minutes. Only the next card
+  takes it. A sent, kept or dropped note is not kept. ⇥ and ⌘N keep the note on the open card.
+  `--select-esc-note [--select-shot <folder>]` added to the same flags checks this with six cards and
+  exits 0 on a pass. A chat chosen in select mode is reported to T3 only when the mode ends
   (`Store.holdsT3Opens`): T3 comes to the front when it shows a chat, and the card would lose the keyboard.
   `--sent-notice [routed]` shows the closed notch's notice of a sent selection on fake chats. It starts
   the app: on fry use `--render-card`, which draws the notices too (`sent-routed-wrong-key` has the

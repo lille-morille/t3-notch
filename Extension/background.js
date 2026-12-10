@@ -265,6 +265,48 @@ function sourceOf(mark) {
     const loc = el.__svelte_meta?.loc;
     if (!source && loc?.file) source = `${tidy(loc.file)}:${loc.line}:${loc.column}`;
   } catch {}
+  try {
+    // Optional T3DevContext v1 emitted by dev-instrumented web apps.
+    let rawCtx = typeof globalThis.__T3_DEV_CONTEXT__ === "function"
+      ? globalThis.__T3_DEV_CONTEXT__()
+      : globalThis.__T3_DEV_CONTEXT__;
+    if (!rawCtx || typeof rawCtx !== "object") {
+      const meta = document.querySelector('meta[name="t3-dev-context"]');
+      if (meta?.content) rawCtx = JSON.parse(meta.content);
+    }
+    if (rawCtx && typeof rawCtx === "object" && (rawCtx.v === undefined || rawCtx.v === 1)) {
+      const pickStr = (v, max) => (typeof v === "string" && v.trim() ? v.trim().slice(0, max) : undefined);
+      const devContext = {
+        v: 1,
+        repo: pickStr(rawCtx.repo, 120),
+        worktree: pickStr(rawCtx.worktree, 300),
+        branch: pickStr(rawCtx.branch, 160),
+        commit: pickStr(rawCtx.commit, 64),
+        platform: pickStr(rawCtx.platform, 32) ?? "web",
+        app: pickStr(rawCtx.app, 120),
+        devServerURL: pickStr(rawCtx.devServerURL ?? rawCtx.dev_server, 300),
+        port: typeof rawCtx.port === "number" ? rawCtx.port : (location.port ? Number(location.port) : undefined),
+        screen: pickStr(rawCtx.screen ?? rawCtx.state?.screen, 120),
+        route: pickStr(rawCtx.route ?? rawCtx.state?.route, 200) ?? location.pathname.slice(0, 200),
+        userRole: pickStr(rawCtx.userRole ?? rawCtx.user_role ?? rawCtx.state?.userRole, 60),
+      };
+      const rawFlags = rawCtx.flags ?? rawCtx.state?.flags;
+      if (rawFlags && typeof rawFlags === "object" && !Array.isArray(rawFlags)) {
+        const flags = {};
+        for (const [k, v] of Object.entries(rawFlags).slice(0, 8)) {
+          if (typeof k === "string" && k.length <= 40 && (typeof v === "string" || typeof v === "number" || typeof v === "boolean")) {
+            flags[k] = String(v).slice(0, 80);
+          }
+        }
+        if (Object.keys(flags).length > 0) devContext.flags = flags;
+      }
+      const rawErrors = rawCtx.lastErrors ?? rawCtx.last_errors ?? rawCtx.state?.lastErrors;
+      if (Array.isArray(rawErrors) && rawErrors.length > 0) {
+        devContext.lastErrors = rawErrors.slice(0, 3).map((e) => String(e).slice(0, 120));
+      }
+      extra.devContext = devContext;
+    }
+  } catch {}
   return { components, source, usedAt, ...extra };
 }
 

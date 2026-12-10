@@ -343,6 +343,8 @@ MainActor.assumeIsolated { RouteCorrectCheck.runIfAsked() }
 
 // `--route-check <cases.json>` runs routing against fake chats and quits (see RouteCheck.swift).
 RouteCheck.runIfAsked()
+// `--dev-context-check` checks the T3DevContext parse and chat match, and quits (see DevContextCheck.swift).
+MainActor.assumeIsolated { DevContextCheck.runIfAsked() }
 RouteReplay.runIfAsked()
 RouteStableCheck.runIfAsked()
 MainActor.assumeIsolated { RouteIdleCheck.runIfAsked() }
@@ -377,5 +379,5 @@ let delegate = AppDelegate()
 // `--ear-check <dir>` films and measures the ear's and the island's motion (see EarCheck.swift).
 // `--ax-thread-check <dir>` calls every view's accessibility API from a background thread (see AXThreadCheck.swift).
 if !MainActor.assumeIsolated({ SettingsCheck.startIfAsked() || IdleCheck.startIfAsked() || EarCheck.startIfAsked()
-        || AXThreadCheck.startIfAsked() }) { app.delegate = delegate }
+        || AXThreadCheck.startIfAsked() || StatusCheck.startIfAsked() }) { app.delegate = delegate }
 app.run()

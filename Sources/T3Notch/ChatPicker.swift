@@ -109,7 +109,7 @@ struct ChatPicker: View {
                 ScrollView {
                     ZStack(alignment: .topLeading) {
                         PickerHighlight(ui: ui, proxy: proxy)
-                        PickerRows(rows: rows, projects: store.projects, ui: ui, onPick: onPick, onMove: onMove)
+                        PickerRows(rows: rows, projects: store.projects, shown: store.shownInIsland, ui: ui, onPick: onPick, onMove: onMove)
                         // ⌘N with no project to show: one line that says why, never a bare beep.
                         if ui.projects && rows.isEmpty {
                             Text(store.newChatEmptyReason(query: ui.query))
@@ -161,6 +161,8 @@ extension Store {
 private struct PickerRows: View {
     let rows: [JSON]
     let projects: [String: JSON]
+    /// When the island last showed each chat (`Store.shownInIsland`).
+    let shown: [String: Double]
     let ui: PickerState
     let onPick: (Int) -> Void
     let onMove: ((Int) -> Void)?
@@ -169,7 +171,8 @@ private struct PickerRows: View {
         let now = Date()
         VStack(alignment: .leading, spacing: 2) {
             ForEach(Array(rows.enumerated()), id: \.element["key"].string) { i, t in
-                ThreadRow(thread: t, project: projects[Store.projectKey(for: t)], now: now)
+                ThreadRow(thread: t, project: projects[Store.projectKey(for: t)], now: now,
+                          shownAt: shown[t["key"].string ?? ""])
                     .contentShape(Rectangle())
                     .onTapGesture { onPick(i) }
                     .contextMenu {

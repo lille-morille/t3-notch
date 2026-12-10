@@ -5,8 +5,8 @@ import SwiftUI
 /// opens the overlay.
 ///
 /// It goes on the main display (the one with the menu bar, as set in System Settings). On a
-/// screen with a hardware notch, the notch grows black ears that hold the dot (`EarView`);
-/// `EarVariant` says where the dot and the text go. Without a hardware notch, the dot stands in
+/// screen with a hardware notch, the notch grows black ears that hold the dot (`EarView`, laid
+/// out by `EarSpec`). Without a hardware notch, the dot stands in
 /// the menu bar where the drawn notch would end. The island itself still opens on whichever
 /// screen the pointer is on.
 ///
@@ -227,7 +227,7 @@ final class StatusDotController {
         NSScreen.screens.first ?? NSScreen.main ?? NSScreen.screens[0]
     }
 
-    /// The canvas: centred on the notch, with room for the largest ear of every variant. It is
+    /// The canvas: centred on the notch, with room for the largest ear. It is
     /// set only when the screens change.
     private func place() {
         let g = NotchGeometry.forScreen(Self.dotScreen)
@@ -259,9 +259,6 @@ final class StatusDotController {
     }
 
     func endNoticeForCheck() { endNotice() }
-
-    /// `EarVariant.current` changed, for `--ear-check`.
-    func variantChangedForCheck() { layout.variant = EarVariant.current }
 
     /// The clear windows that take the ear's clicks and hover, and whether the pointer is on
     /// the ear, for `--ear-check`.
@@ -421,7 +418,6 @@ final class DotLayout {
     var onNotch = false
     /// The pointer is on the ear or the notch: the ear says what the dot means.
     var pointerOn: Bool { hovering || onNotch }
-    var variant = EarVariant.current
 
     /// A chat that finished, shown in the ear for a few seconds.
     struct Notice: Equatable {
@@ -447,7 +443,7 @@ struct EarView: View {
             ? store.indicator : .hidden
     }
 
-    /// What the ear shows now, laid out for the current variant. A finished chat's title ends
+    /// What the ear shows now (`EarSpec`). A finished chat's title ends
     /// when the island opens: it leaves the ear and the island in the open's own update, so the
     /// island takes the ear in on one spring.
     ///
@@ -461,7 +457,7 @@ struct EarView: View {
         let hint = closed && ui.ear.pointerOn && indicator != .hidden && ui.ear.notice == nil ? store.dotCause().words : nil
         let input = EarInput(indicator: indicator, count: store.waitingCount, marked: !ui.clips.isEmpty,
                              notice: closed ? ui.ear.notice?.title : nil, hint: hint, realNotch: ui.ear.realNotch)
-        return EarSpec.make(input, variant: ui.ear.variant, notch: ui.ear.notch)
+        return EarSpec.make(input, notch: ui.ear.notch)
     }
 
     var body: some View {
@@ -547,7 +543,7 @@ struct StatusDotGlyph: View {
 /// Draws the closed notch with its ear. `T3Notch --render-dots out.png` draws every dot state into
 /// one PNG (the README's picture). `T3Notch --render-notch <dir>` writes the checks of the ear:
 /// the states on a light and a dark menu bar, the hidden state, the selections' mark, the ear's
-/// outline, the count, a finished chat's title, a screen without a notch, and every variant.
+/// outline, the count, a finished chat's title and a screen without a notch.
 @MainActor
 enum DotPreview {
     private static let notch = CGSize(width: 190, height: 32)
@@ -562,12 +558,12 @@ enum DotPreview {
     /// A menu bar with the hardware notch in its middle and the ear's canvas where
     /// `StatusDotController.place` puts it.
     private static func bar(_ indicator: Store.Indicator, marked: Bool = false, count: Int = 0, notice: String? = nil,
-                            variant: EarVariant = .current, realNotch: Bool = true,
+                            realNotch: Bool = true,
                             barColor: Color = Color(white: 0.16), outline: Bool = false,
                             barWidth: CGFloat = barWidth) -> some View {
         let size = CGSize(width: notch.width, height: realNotch ? notch.height : 24)
         let spec = EarSpec.make(EarInput(indicator: indicator, count: count, marked: marked, notice: notice, realNotch: realNotch),
-                                variant: variant, notch: size)
+                                notch: size)
         let canvas = EarSpec.canvas(notch: size)
         return ZStack(alignment: .top) {
             VStack(spacing: 0) {
@@ -644,7 +640,6 @@ enum DotPreview {
         ]), to: file("notch-no-notch.png"))
         renderCounts(file)
         renderNotices(file)
-        renderVariants(file)
     }
 
     /// The count of chats that wait, next to the dot.
@@ -680,23 +675,6 @@ enum DotPreview {
             ("Long title, light bar", AnyView(bar(.done, notice: long, barColor: light, barWidth: wide))),
             ("Long title, outline", AnyView(bar(.done, notice: long, barColor: light, outline: true, barWidth: wide))),
         ]), to: file("notch-notice.png"))
-    }
-
-    /// Each variant (`EarVariant`) in each state, one sheet.
-    private static func renderVariants(_ file: (String) -> String) {
-        var rows: [(String, AnyView)] = []
-        for v in EarVariant.allCases {
-            let name = v.rawValue.uppercased()
-            rows += [
-                ("\(name): dot", AnyView(bar(.running, variant: v, barWidth: wide))),
-                ("\(name): dot, 3 wait", AnyView(bar(.needsYou, count: 3, variant: v, barWidth: wide))),
-                ("\(name): short title", AnyView(bar(.done, notice: short, variant: v, barWidth: wide))),
-                ("\(name): long title", AnyView(bar(.done, notice: long, variant: v, barWidth: wide))),
-                ("\(name): outline, 3 wait and title", AnyView(bar(.needsYou, count: 3, notice: short, variant: v,
-                                                                  barColor: Color(white: 0.86), outline: true, barWidth: wide))),
-            ]
-        }
-        write(sheet(rows), to: file("notch-variants.png"))
     }
 }
 

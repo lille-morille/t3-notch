@@ -19,12 +19,16 @@ public struct RouterCapture: @unchecked Sendable {
     public var screenText: String?
     /// The chat the window in front shows: a hard match.
     public var shownChat: String?
+    /// What a dev-instrumented app says about itself: a hard match when it names one chat.
+    public var devContext: DevContext?
+    public var sourceFile: String?
 
     public init(image: CGImage? = nil, jpeg: Data? = nil, app: String? = nil, window: String? = nil, host: String? = nil,
                 path: String? = nil, element: String? = nil, pickedBy: String? = nil, screenText: String? = nil,
-                shownChat: String? = nil) {
+                shownChat: String? = nil, devContext: DevContext? = nil, sourceFile: String? = nil) {
         self.image = image; self.jpeg = jpeg; self.app = app; self.window = window; self.host = host; self.path = path
         self.element = element; self.pickedBy = pickedBy; self.screenText = screenText; self.shownChat = shownChat
+        self.devContext = devContext; self.sourceFile = sourceFile
     }
 }
 
@@ -279,7 +283,8 @@ public final class RouterSession {
         let (model, last, rules, ready, servers, clock) = (self.model, lastOpened, self.rules, messagesReady, self.servers, self.clock)
         let eval = evalSignals
         let hint = RouteSelection(jpeg: nil, appName: c.app, windowTitle: c.window, host: c.host, path: c.path, element: c.element,
-                                  pickedBy: c.pickedBy, screenText: c.screenText)
+                                  pickedBy: c.pickedBy, screenText: c.screenText, devContext: c.devContext,
+                                  sourceFile: c.sourceFile)
         let picture = c
         early = Task.detached(priority: .userInitiated) {
             // What needs no search shows on the card at once. The answer after the searches (or

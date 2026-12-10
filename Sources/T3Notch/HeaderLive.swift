@@ -177,6 +177,16 @@ enum HeaderLive {
         place("dot for a chat in focus", top, { "\(oldDot($0))" }, { "\(newDot($0))" })
         place("top row counts", rows, { oldCount($0, now: now) }, { newCount($0, now: now) })
 
+        // Child chats that ask, rolled up to their parents (`ChildWaits`).
+        let asking = rows.filter { ChildWaits.ask($0) != nil }
+        let viaChild = top.filter { Store.waitsViaChild($0) && Store.waits($0, now: now) }
+        say("child waits: \(asking.count) child chats ask (\(asking.map { ChildWaits.ask($0) ?? "" }.sorted().joined(separator: ", "))); "
+            + "\(rows.filter { $0[ChildWaits.requestField].string != nil }.count) chats marked; \(viaChild.count) list rows wait only through a child; "
+            + "\(rows.filter { $0[ChildWaits.underParentField].bool == true }.count) delegated tasks show under their parent"
+            + (titles && !viaChild.isEmpty ? ": " + viaChild.map(title).sorted().joined(separator: " | ") : ""))
+        // Finished chats not seen: the list's check (T3's "Done").
+        let done = top.filter { Store.chatState($0) == nil && Store.finishedUnseen($0, shownAt: nil) }
+        say("done: \(done.count) list rows show the check, \(done.filter { Store.isActiveRow($0, now: now) }.count) of them in the active list")
         let shown = store.otherCounts(leaving: store.waitingElsewhere.count == 1 ? store.waitingElsewhere.first : nil)
         say("the island shows now: \(shown); the ear counts \(store.waiting.count) waiting")
     }
