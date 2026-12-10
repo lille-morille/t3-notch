@@ -472,3 +472,65 @@ only grows past it, so it does not come and go.
 
 `scripts/route-eval/stable-cases.json` holds made-up cases for `T3Notch --route-stable-check <file>`:
 the session with a fake model, no key and no call.
+
+### All cases and a fresh held-out split (2026-12-10)
+
+The new-chat cue was fixed after a look at the test flips, so `split:test` is no longer a clean
+held-out result. A fresh split came from the cases that were not yet collected:
+
+- `split:fresh` (67 cases): every case with a comment whose typing answers were missing after the
+  first collect (the key's limit stopped it). The split was made before any of their answers came
+  in, and no rule was tuned on it. 42 of them were in `split:tune` before and 25 in `split:test`;
+  a `was:tune` or `was:test` tag keeps that. `generate.py` does not make this tag: it is set in the
+  private case file, with the names in `fresh-split.json` beside it.
+- `split:tune` (87) and `split:test` (88) are the rest, each with its cases with no comment.
+- The replay now has the 37 cases with no comment too: their card is the anchor, and ⏎ lands there.
+
+The typing replay of the rule as committed (margin 0.35 on 2 reads, weak anchor below 0.6, 4
+words). `+⏎` is ⏎ with no pause after the last word:
+
+| | final right | R→W (cases) | changes per case |
+|---|---|---|---|
+| fresh, word, raw (phone) | 48 of 67 | 41 (17) | 2.94 |
+| fresh, word, mac (⏎ only) | 46 | 0 | 0.12 |
+| fresh, word, stable | 49 | 1 (1) | 0.21 |
+| fresh, pause, raw | 48 | 10 (8) | 0.93 |
+| fresh, pause, stable | 49 | 0 | 0.16 |
+| fresh, pause +⏎, stable | 45 | 0 | 0.09 |
+| tune, word, raw / mac / stable | 65 / 64 / 65 of 87 | 18 (12) / 1 / 2 (2) | 1.33 / 0.09 / 0.09 |
+| tune, pause, raw / mac / stable | 65 / 64 / 64 | 5 (5) / 1 / 1 (1) | 0.31 / 0.09 / 0.06 |
+| test, word, raw / mac / stable | 66 / 66 / 71 of 88 | 26 (13) / 2 / 0 | 2.08 / 0.14 / 0.14 |
+| test, pause, raw / mac / stable | 66 / 66 / 69 | 7 (7) / 2 / 0 | 0.42 / 0.14 / 0.11 |
+| all, word, raw / mac / stable | 179 / 176 / 185 of 242 | 85 (42) / 3 / 3 (3) | 2.05 / 0.12 / 0.14 |
+| all, pause, raw / mac / stable | 179 / 176 / 182 | 22 (20) / 3 / 1 (1) | 0.52 / 0.12 / 0.11 |
+
+The anchor alone was right in 163 of 242 (fresh 40, tune 61, test 62). The 37 cases with no
+comment: 26 right under every rule, no change.
+
+All three flips of the stable rule are `class:tempting` cases. That class (85 cases) lands right
+in 72 with word typing and 74 with pause typing, against 75 for `mac` and 77 for `raw`: a chat
+that looks right replaces the right one.
+
+The full eval (`--route-check`: the comment typed at once, one pause, then ⏎) against the run
+before the rule (the router module move), same cases and model:
+
+| final right | before | after |
+|---|---|---|
+| all | 176 of 242 | 174 |
+| fresh | 46 of 67 | 45 |
+| tune | 64 of 87 | 63 |
+| test | 66 of 88 | 66 |
+| `class:tempting` | 75 of 85 | 72 |
+| wrong chat shown, tempting: tune / test / fresh | 5/30, 4/34, 4/21 | 6/30, 4/34, 4/21 |
+
+The early answer is the same in both (163). The 3 more misses are stay cases that one read of the
+comment moved, through the weak-anchor rule. The before run reads the comment once at ⏎, held.
+
+Tuned again on `split:tune` only, with two more settings: how strong the comment's answer must
+be to replace a weak anchor (`--route-replay-weak-note`, 0.6 to 0.9) and on how many reads in a
+row (`--route-replay-weak-streak`, 1 or 2). Summed over the four kinds of typing on tune, the
+committed rule has 5 flips and 256 right. No flips costs the gain: 248, the anchor's level. Best
+on tune with fewer flips: margin 0.5 on one read, with no weak-anchor rule (3 flips, 256). On
+fresh it did worse (pause: 47 right and 1 flip, against 49 and 0), and on all cases it was not
+better (word 184, pause 180). The rule stays as committed; the two settings stay at the values
+that keep it (0.6, 1).

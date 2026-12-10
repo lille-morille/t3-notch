@@ -102,6 +102,10 @@ public struct RouterLanding: Sendable {
     public var streak = 2
     /// An anchor below this (or none) is weak: one strong answer to the note may replace it.
     public var weakAnchor = 0.6
+    /// The note's answer must give its chat this much, on `weakStreak` answers in a row, to
+    /// replace a weak anchor.
+    public var weakNote = 0.6
+    public var weakStreak = 1
     /// The most changes with no cue in the note, after the anchor.
     public var maxChanges = 1
     /// A note of fewer words changes nothing without a cue: it says too little.
@@ -168,6 +172,7 @@ public final class RouterSession {
     private var pending: Task<Void, Never>?
     /// The note's last answers that would move the selection elsewhere: that place and how many in a row.
     private var streak: (land: String, count: Int)?
+    private var weakRun: (land: String, count: Int)?
     /// Changes the note made with no cue.
     private var changes = 0
     /// The note's cue and the answer it shows; what the card showed before the cue.
@@ -270,6 +275,7 @@ public final class RouterSession {
         shownGuess = nil
         shown = nil
         streak = nil
+        weakRun = nil
         changes = 0
         intent = nil
         beforeIntent = nil
@@ -466,15 +472,19 @@ public final class RouterSession {
     /// answers in a row.
     private func weigh(_ a: RouteAnswer) {
         let now = land(shown), next = land(a)
-        guard next != now else { streak = nil; return }
+        guard next != now else { streak = nil; weakRun = nil; return }
         let anchorP = anchor.map { $0.probabilities[$0.pick] ?? 0 } ?? 0
-        let weak = anchorP < tuning.weakAnchor && a.destination(lastOpened: lastOpened) != nil
+        let strong = anchorP < tuning.weakAnchor && a.destination(lastOpened: lastOpened) != nil
+            && (a.probabilities[next] ?? 0) >= tuning.weakNote
+        weakRun = strong ? (next, weakRun?.land == next ? (weakRun?.count ?? 0) + 1 : 1) : nil
+        let weak = (weakRun?.count ?? 0) >= tuning.weakStreak
         let lead = (a.probabilities[next] ?? 0) - (a.probabilities[now] ?? 0)
         streak = lead >= tuning.margin ? (next, streak?.land == next ? (streak?.count ?? 0) + 1 : 1) : nil
         guard weak || (streak?.count ?? 0) >= tuning.streak else { return }
         if changes == 0 { anchorAnswer = shown }
         changes += 1
         streak = nil
+        weakRun = nil
         Router.log.note("note moved \(weak ? "weak-anchor" : "margin") to=\(Router.short(next)) \(Self.verdictFacts(a, lastOpened: lastOpened))")
         show(a)
     }

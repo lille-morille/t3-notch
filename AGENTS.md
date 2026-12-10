@@ -225,7 +225,10 @@ speed (`Motion.pace`) from an ear with the dot, with the count and with a title,
 - `Sources/T3Notch/RouteReplay.swift`: the typing replay. `--route-replay-collect <cases> --route-replay-answers
   <file>` asks once for each note prefix (paid; the file holds note text, keep it private);
   `--route-replay <cases> --route-replay-answers <file> [--route-replay-grid]` types each note again with no
-  calls and prints the raw, hold, Mac and stable rules side by side. Run it after a change to the rule.
+  calls and prints the raw, hold, Mac and stable rules side by side. Cases with no note count too (their
+  card is the anchor). `--route-only split:fresh` gives the fresh held-out split; the
+  `--route-replay-margin/streak/weak/weak-note/weak-streak/words` flags try other settings. Run it after a
+  change to the rule.
 - `Sources/T3Notch/RouteStableCheck.swift`: `--route-stable-check scripts/route-eval/stable-cases.json`:
   made-up notes typed into the session with a fake model (no key, no call); exits 1 on a fail. Run it after
   a change to `RouterSession` or `RouterIntent`.
