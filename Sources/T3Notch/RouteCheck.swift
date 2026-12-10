@@ -68,6 +68,9 @@ enum RouteCheck {
                         s.footprint = dump.hits(sel, chats: (c.chats ?? spec.chats ?? []).map { ($0.key, $0.footprint) }, at: c.at, now: now)
                         if let h = s.footprint { o["footprint"] = h.mapValues { "\($0.level).\($0.reason)" } }
                     }
+                    // Content origin unless `--route-origin-off`.
+                    if !args.contains("--route-origin-off") { s.origin = origin(c.chats ?? spec.chats ?? []) }
+                    if let h = s.origin { o["origin"] = h.mapValues { "\($0.level)" } }
                     let after = s.localGuess()
                     s.port = nil
                     s.file = nil
@@ -108,6 +111,8 @@ enum RouteCheck {
         options.only = value("--route-cases").map { Set($0.split(separator: "|").map(String.init)) }
         options.out = value("--route-out").map(URL.init(fileURLWithPath:))
         options.variant = RouteVariant(args: args, value: value)
+        // `--route-origin-medium N`: the tokens a content origin evidence line needs (medium).
+        if let n = value("--route-origin-medium").flatMap(Int.init) { RouteOrigin.mediumCount = n }
         let run = options
         Task { @MainActor in
             let code = await Self.run(file: file, run)
@@ -123,6 +128,21 @@ enum RouteCheck {
         var messages: [String]?, hosts: [String]?, served: [String]?
         /// The chat's key in the footprint dump (`RouteFootprintDumpFile`).
         var footprint: String?
+        /// The selected text's distinctive tokens this chat's recent messages hold (content
+        /// origin, `RouteOrigin`; generate.py writes them, the text itself stays out), and the
+        /// number of its word runs they share.
+        var origin: [String]?
+        var originRuns: Int?
+    }
+
+    /// Content origin from the cases' chats: the match on the tokens each chat holds and the runs
+    /// it shares. The tokens no chat holds change nothing in `RouteOrigin.match`, so their union
+    /// stands for the selection.
+    static func origin(_ chats: [Chat]) -> [String: RouteOrigin.Hit]? {
+        let sets = chats.reduce(into: [String: Set<String>]()) { out, c in if let o = c.origin { out[c.key] = Set(o) } }
+        let runs = chats.reduce(into: [String: Int]()) { out, c in if let r = c.originRuns { out[c.key] = r } }
+        let hits = RouteOrigin.match(picked: sets.values.reduce(into: Set<String>()) { $0.formUnion($1) }, chats: sets, runs: runs)
+        return hits.isEmpty ? nil : hits
     }
 
     struct Case: Decodable {
@@ -237,6 +257,7 @@ enum RouteCheck {
                     print("\(c.name): one chat, nothing to route"); failed += 1; continue
                 }
                 var signals = c.signals ?? RouteCaseSignals()
+                signals.origin = Self.origin(c.chats ?? spec.chats ?? [])
                 if let dump {
                     var sel = selection
                     if (c.tags ?? []).contains("src:phone") { sel.screenText = c.ocr }

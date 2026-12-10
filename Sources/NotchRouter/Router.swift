@@ -72,6 +72,9 @@ public enum Router {
         guard let key else { return "none" }
         let new = ChatKey.isNewChat(key)
         let id = key.split(separator: "/").last.map(String.init) ?? key
+        // A T3 id with a kind (`mcp:<uuid>`) keeps the kind and 8 characters of the uuid: the kind
+        // alone does not tell the chats apart (scripts/route-eval/misses.py joins by it).
+        if !new, let colon = id.firstIndex(of: ":") { return String(id[...colon]) + String(id[id.index(after: colon)...].prefix(8)) }
         return (new ? "new:" : "") + String(id.prefix(8))
     }
 

@@ -75,8 +75,8 @@ enum SelectRouteCheck {
         let route = CardRoute(stay: stay, model: model, toModel: kind == .routed)
         shown = nil
         let capture = select.onCapture
-        select.onCapture = { image, app, window, host, path, element, pickedBy, devContext, sourceFile in
-            capture(image, app, window, host, path, element, pickedBy, devContext, sourceFile)
+        select.onCapture = { image, app, window, host, path, element, pickedBy, devContext, sourceFile, pickedText in
+            capture(image, app, window, host, path, element, pickedBy, devContext, sourceFile, pickedText)
             DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
                 guard shown == nil, !measuring else { return }
                 shown = route
@@ -492,8 +492,8 @@ enum SelectRouteCheck {
             show(route)
         }
         let capture = select.onCapture
-        select.onCapture = { image, app, window, host, path, element, pickedBy, devContext, sourceFile in
-            capture(image, app, window, host, path, element, pickedBy, devContext, sourceFile)
+        select.onCapture = { image, app, window, host, path, element, pickedBy, devContext, sourceFile, pickedText in
+            capture(image, app, window, host, path, element, pickedBy, devContext, sourceFile, pickedText)
             session.capture(RouterCapture(app: "Safari", window: "Made-up page"), signals: RouteCaseSignals(), evidence: [])
         }
         select.noteChanged = { session.noteChanged($0) }

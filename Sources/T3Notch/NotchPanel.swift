@@ -1912,13 +1912,14 @@ final class PanelController {
             onEnd: { [weak self] end in self?.selectEnded(end, islandHadKeys: islandHadKeys, inTour: inTour) })
         if inTour { select.onScroll = { [weak self] in self?.onboardingSelectScrolled() } }
         select.onPick = { [weak self] image, rect, comment, now in self?.picked(image, rect, comment, now: now) }
-        select.onCapture = { [weak self] image, app, window, host, path, element, pickedBy, devContext, sourceFile in
+        select.onCapture = { [weak self] image, app, window, host, path, element, pickedBy, devContext, sourceFile, pickedText in
             guard let self else { return }
             // The app's bundle id, for the footprints (the chat that built or launched it).
             let bundle = app.flatMap { name in NSWorkspace.shared.runningApplications.first { $0.localizedName == name }?.bundleIdentifier }
             self.route?.capture(RouterCapture(image: image, app: app, window: window, host: host, path: path, element: element,
                                               pickedBy: pickedBy, shownChat: self.store.routeShownChat(app: app, window: window),
-                                              devContext: devContext, sourceFile: sourceFile, bundleID: bundle))
+                                              devContext: devContext, sourceFile: sourceFile, bundleID: bundle,
+                                              pickedText: pickedText))
         }
         // A swap on the card's chip is the user's choice: as a chat picked by hand.
         select.chooseRoute = { [weak self] id in

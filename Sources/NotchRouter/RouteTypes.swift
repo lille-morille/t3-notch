@@ -71,13 +71,16 @@ public struct RouteSelection: Sendable {
     public var devContext: DevContext?
     /// The selected element's source file (`file:line`), from framework dev hooks.
     public var sourceFile: String?
+    /// The selected text, read on this device, for content origin (`RouteOrigin`). It is never
+    /// sent and never kept: the model gets a count of its tokens that a chat holds.
+    public var pickedText: String?
 
     public init(jpeg: Data? = nil, comment: String = "", appName: String? = nil, windowTitle: String? = nil,
                 host: String? = nil, path: String? = nil, element: String? = nil, pickedBy: String? = nil,
-                screenText: String? = nil, devContext: DevContext? = nil, sourceFile: String? = nil) {
+                screenText: String? = nil, devContext: DevContext? = nil, sourceFile: String? = nil, pickedText: String? = nil) {
         self.jpeg = jpeg; self.comment = comment; self.appName = appName; self.windowTitle = windowTitle
         self.host = host; self.path = path; self.element = element; self.pickedBy = pickedBy; self.screenText = screenText
-        self.devContext = devContext; self.sourceFile = sourceFile
+        self.devContext = devContext; self.sourceFile = sourceFile; self.pickedText = pickedText
     }
 }
 

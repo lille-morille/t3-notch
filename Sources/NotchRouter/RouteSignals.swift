@@ -10,6 +10,14 @@ enum RouteEvidence {
         "the user moved a selection from this \(page ? "page" : "window") to this chat by hand before"
     }
     static let linked = "its latest message, less than an hour ago, links to the selected page"
+    /// Content origin (`RouteOrigin`): counts only, never the text.
+    static func origin(_ h: RouteOrigin.Hit) -> String {
+        switch h.level {
+        case .hard: return "the selected text names this chat's id"
+        case .strong: return "it likely wrote the selected text: its recent messages share \(h.runs) runs of 4 words with it, far more than any other chat"
+        default: return "its recent messages hold \(h.count) of the \(h.of) distinctive words of the selected text, more than any other chat"
+        }
+    }
     /// A footprint match (`RouteFootprints.match`). `of`: the chats with the same match; the
     /// latest of several says so.
     static func footprint(_ h: FootprintHit, of count: Int, latest: Bool) -> String {

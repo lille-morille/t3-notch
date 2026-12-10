@@ -694,3 +694,141 @@ browser), matched against the footprint.
 once with no call, two owners only suggest, a moderate note does not change a confident or a weak
 anchor, a very high one changes a weak anchor, a note that confirms the suggested chat moves there,
 and a cue wins over a sure anchor and over strong context.
+
+## Content origin: the chat that wrote the selected text (2026-12-10)
+
+**The miss.** An agent wrote a draft in its chat, and the user selected that draft in a web app
+whose page another chat had built. Routing sent the note to the builder: the footprint and `host`
+signals named 2 to 4 chats that had built or served the page, and the local guess suggested one of
+them. The chat that wrote the draft was in the candidate list (the user chose it from the card's
+list), and its messages of the last 2 days held all 7 distinctive tokens of the draft (issue
+numbers and an identifier). The builder's held none. Routing sent no text of the selection, so the
+model saw the draft only in the picture, and its early answer was flat (about 0.28). The short notes
+("should I send this?") did not change the answer, and should not.
+
+Neither the page's accessibility tree nor its URL named the chat that wrote the text, and the web
+app's record of the draft keeps no creator. So the only evidence is the text itself.
+
+**The signal** (`RouteOrigin`, AGENTS.md). The app reads the selected text: the page's text from the
+browser extension when it has it, else Vision text recognition of the selection's picture (accurate
+mode, 50 to 105 ms on the miss, run beside the address read, at most 0.3 s; skipped above 4 MP).
+The text stays on the Mac: never sent, never stored. It is matched against each candidate chat's
+messages that T3 sends (the last 10 user turns), of the last 2 days, indexed in the background
+when the messages load (`RouteMessages`), never on a key. The match takes under 1 ms on 30 chats
+(`--route-origin-check`). Two measures:
+- word runs: runs of 4 words in a row that the text and the chat's messages share. A chat that
+  wrote the text shares many; a chat on the same topic shares single words;
+- distinctive tokens: `#123`, UUIDs, long numbers, words with `.`, `_`, `/` or `::`, hyphenated
+  words with a digit, camelCase words, and plain words of 9 letters or more, each weighed by
+  `1 / chats that hold it`.
+
+A chat id in the text is hard evidence. One chat with at least 10 shared runs and 3 times the next
+chat's is strong: a sure local guess, before the app's owner and the last pick from the page (not
+sure when a correction from this place names another chat), and one line for the model ("it likely
+wrote the selected text: its recent messages share N runs of 4 words with it"). The model gets
+counts only.
+
+**Tokens alone were not enough.** The first version made the token match strong (3 tokens, a score
+of 2, 1.5 times the next chat). On the 258 cases (`generate.py` now writes each chat's held tokens
+and its shared run count, `origin` and `originRuns`, and the selection's counts), it made 18 sure
+guesses, and 10 of them were wrong: brand names, long plain words and the user's own mail address
+that a chat on the same topic also used. Coverage (held tokens of all tokens) did not separate them
+either. Shared runs did: of those 18, the chats that wrote the text shared 66 and 73 runs, the wrong
+ones 0 to 3. On the tune half, the chat with the most runs was right every time it had 17 or more,
+and right or wrong at 6 or fewer, so the bar is 10 runs and 3 times the next chat. On all 258 cases
+every chat over that bar is the right one (26 cases; the one wrong chat with many runs, 36, ties with
+another). The local guess (all 258 cases, with the footprint):
+
+| | sure guesses right | guesses right |
+|---|---|---|
+| before | 45/46 | 50/53 |
+| tokens strong | 53/64 | 58/71 |
+| **runs strong** | **57/58** | **62/65** |
+
+The 12 new sure guesses are right (0 on tune, 8 on test, 4 on fresh), and none was wrong before.
+
+**The model** (`google/gemini-decision-1`, the app's flow at the move level 0.85, local guesses off
+as in every eval run) on the 74 cases where any origin line fires, strong or medium (a medium line:
+the chat that holds the most tokens, at least N). Right of the cases, wrong moves (`w`), and the
+`class:tempting` cases that moved to a wrong chat. Two runs each of before and with the medium line
+at 2 gave the same numbers.
+
+| | tune (18) | test (26) | fresh (30) | tempting wrong (9 / 12 / 11) |
+|---|---|---|---|---|
+| before | 13, w2 | 23, w0 | 22, w2 | 1 / 0 / 2 |
+| **strong line only** | **13, w2** | **23, w0** | **24, w2** | **1 / 0 / 2** |
+| and medium at 2 tokens | 13, w4 | 23, w0 | 26, w1 | 1 / 0 / 0 |
+| and medium at 3 | 13, w3 | 23, w0 | 25, w1 | 1 / 0 / 1 |
+| and medium at 4 | 13, w3 | 23, w0 | 22, w2 | 1 / 0 / 2 |
+
+The medium line helped on fresh but gained nothing on tune and added wrong moves there, so it is
+off (`RouteOrigin.mediumCount` nil; `--route-origin-medium N` turns it on in the eval). The cases
+with no strong line get the same prompt as before, so the other 184 do not change. In the app most
+strong cases end at the sure local guess, with no call.
+
+**The miss again**, replayed locally only (no call; its content stays in the private folder): the
+right chat shares 69 and 75 runs with the draft at the two sends, the next candidate 2, the builder
+0. Both sends now give the right chat as a sure local guess, over the builder's footprint
+(`--route-origin-check` on a private folder of the same shape as `origin-cases.json`).
+
+```sh
+# Made-up cases, in the repository (no key, no T3; exit 1 on a fail):
+.build/release/T3Notch --route-origin-check scripts/route-eval
+python3 -I scripts/route-eval/generate.py --self-test    # the eval reads the same tokens and runs
+# The local guess with and without content origin (no call):
+.build/release/T3Notch --route-local-guess "$T3NOTCH_ROUTE_EVAL_DIR/cases.json" --route-footprint-on [--route-origin-off]
+# The model with the strong line (the app's evidence):
+scripts/route-eval/run.sh --route-signals port,file,t3window,lastPick,corrected,linked,footprint,origin
+```
+
+## Notes with no route (2026-12-10)
+
+A short note that points at the selection ("this", "should I send this?", "kan jeg sende dette
+nå?") names no place, so it must not move the anchor. The session reads a note at a pause only when
+it has a word that can name a place (`RouterIntent.carriesRoute`: a word that is not a pointer, a
+function word or a generic verb, in English or Norwegian); else the log says "note not read".
+`stable-cases.json` checks that both notes keep a weak anchor, and `origin-cases.json` lists notes
+with and without a route.
+
+## Misses: from the route log to eval cases (2026-12-10)
+
+`misses.py` turns the sends that routing got wrong into cases. A miss, as the app's `route` log
+shows it (ids only):
+- `corrected`: routing showed a chat and the user chose another by hand before the send
+  (`landed corrected`);
+- `away`: routing showed no answer yet and the user chose a chat other than the anchor by hand
+  (`landed chosen ... lastOpened=false`).
+
+```sh
+# On the Mac that sent (leela's shell is fish: wrap it in bash -lc there):
+log show --style compact --info --predicate 'category == "route"' --last 7d > route.log
+# On the Mac with T3's database (reads it, sends nothing; private folder, mode 700 and 600):
+python3 -I scripts/route-eval/misses.py --log route.log --tz Europe/Zurich
+python3 -I scripts/route-eval/generate.py --out ~/.local/share/t3-notch/route-misses/eval \
+    --pins ~/.local/share/t3-notch/route-misses/misses.json --only-pins [--footprints FOOTPRINTS.json]
+.build/release/T3Notch --route-local-guess ~/.local/share/t3-notch/route-misses/eval/cases.json --route-footprint-on
+```
+
+Each miss is joined to its T3 message (the user's message with a picture in the chat it landed in,
+within a minute) and kept in `misses.json` as a pinned case: the message, the right chat, the anchor
+and `miss` = {kind, chosen (the chat routing showed), user_error, why}. `user_error` is the review:
+`yes` (the user chose wrong), `maybe`, or `no` (routing was wrong), with one line of why. A new miss
+starts as `maybe`, "not reviewed"; edit the file to review it, and later runs keep the review. A
+case gets the tags `miss`, `miss:<kind>` and `user-error:<value>`, and `miss` with the keys of the
+shown and the right chat. `yes` cases get no split, so they tune nothing; `score.py` leaves `yes` and
+`maybe` cases out of the headline and reports them on their own. A miss case has content origin for
+every chat (tokens and run counts, no message text), as the app has.
+
+The cases hold real screen content, often from work chats: they stay in the private folder, and go
+to the model only when that content may go to the provider. Run them on the local guess.
+
+Since 2026-12-10 the `landed` line also has `routed=` (routing's chat at the send), and a short id of
+a T3 id with a kind keeps 8 characters after the kind (`mcp:1a2b3c4d`): an older `mcp:ba4a` fits
+several chats, and `misses.py` takes the one with the latest message before the send.
+
+The first run, on leela's log of 2026-12-08 to 10: 10 misses (9 corrected, 1 away). In 2 the right
+chat was a new chat, which makes no case (the message started its chat). 8 cases: the 2 sends of the
+draft miss above are reviewed `no` ("the chat that wrote the draft was right; routing followed the
+app's builder"); 6 are `maybe`, not reviewed. On the local guess, content origin makes the 2 `no`
+cases sure and right and changes none of the other 6 (in the `away` case the shown chat shares 9
+runs, under the bar).

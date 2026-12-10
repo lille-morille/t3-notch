@@ -233,6 +233,74 @@ def same_address(page, mention):
     return ph == mh or ph in LOCAL_HOSTS or mh in LOCAL_HOSTS or ph.split(".")[0] == mh or mh.split(".")[0] == ph
 
 
+# Content origin (`RouteOrigin.tokens` in Sources/NotchRouter/RouteOrigin.swift, the same rules):
+# the distinctive tokens of a text, lowercased. scripts/route-eval/origin-tokens.json holds texts
+# and their tokens; both sides check them (`--self-test`, `--route-origin-check`).
+ORIGIN_PATTERN = re.compile(r"https?://[^\s<>\"'`)\]]+|#\d{2,6}\b|[A-Za-z0-9][A-Za-z0-9_\-]*(?:(?:\.|/|::)[A-Za-z0-9_\-]+)+"
+                            r"|[A-Za-z0-9_\-]{4,}")
+ORIGIN_COMMON = {
+    "something", "everything", "otherwise", "important", "different", "following", "currently",
+    "available", "therefore", "basically", "including", "according", "certainly", "obviously",
+    "yesterday", "beautiful", "interesting", "information", "understand", "everybody", "somewhere",
+    "questions", "probably", "definitely", "especially", "absolutely", "completely", "immediately",
+    "anything", "together", "actually", "although", "possible", "whatever", "tomorrow",
+}
+ORIGIN_MAX_CHAT_TOKENS = 3000  # RouteOrigin.maxChatTokens
+
+
+def origin_distinctive(t):
+    if t.startswith("#"):
+        return len(t) >= 3 and t[1:].isdigit()
+    if t.isdigit():
+        return len(t) >= 5
+    if any(ch in "._/:" for ch in t):
+        return any(ch.isalpha() for ch in t)
+    if "-" in t:
+        return any(ch.isdigit() for ch in t) and any(ch.isalpha() for ch in t)
+    return len(t) >= 9 and t not in ORIGIN_COMMON
+
+
+def origin_camel(raw):
+    return len(raw) >= 6 and raw.isalpha() and any(a.islower() and b.isupper() for a, b in zip(raw, raw[1:]))
+
+
+def origin_tokens(text):
+    out = set()
+    for m in ORIGIN_PATTERN.finditer(text or ""):
+        raw = m.group(0).rstrip(".,:;!?)]}'\"-/")
+        t = raw.lower()
+        if t.startswith("https://"):
+            t = t[8:]
+        elif t.startswith("http://"):
+            t = t[7:]
+        if 4 <= len(t) <= 80 and (origin_distinctive(t) or origin_camel(raw)):
+            out.add(t)
+    return out
+
+
+ORIGIN_RUN = 4  # RouteOrigin.runWords
+
+
+def origin_runs(text):
+    """The text's runs of `ORIGIN_RUN` words in a row, lowercased (`RouteOrigin.runs`): a chat that
+    wrote the text shares runs with it, a chat on the same topic shares single words."""
+    words = re.findall(r"[^\W_]+", (text or "").lower())
+    return {" ".join(words[i:i + ORIGIN_RUN]) for i in range(len(words) - ORIGIN_RUN + 1)}
+
+
+def origin_self_test():
+    """Checks `origin_tokens` and `origin_runs` against scripts/route-eval/origin-tokens.json.
+    Returns the failures."""
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "origin-tokens.json")
+    bad = []
+    for row in json.load(open(path)):
+        got = sorted(origin_tokens(row["text"]))
+        runs = len(origin_runs(row["text"]))
+        if got != sorted(row["tokens"]) or runs != row["runs"]:
+            bad.append((row["text"][:40], got, runs, sorted(row["tokens"]), row["runs"]))
+    return bad
+
+
 def footprint_key(thread_id):
     """A chat's key in `T3Notch --route-footprint-dump`: the first 12 hex digits of the SHA-256 of
     its thread id (`RouteFootprintDump.key`)."""
@@ -278,9 +346,11 @@ def significant(text):
     return {w for w in re.findall(r"[a-zæøå]{5,}", (text or "").lower()) if w not in STOP_WORDS}
 
 
-def run_ocr(paths, out):
-    """{path: text} by `ocr.swift`, built once into the output folder. Kept in `ocr-cache.json`."""
-    cache_path = os.path.join(out, "ocr-cache.json")
+def run_ocr(paths, out, full=False):
+    """{path: text} by `ocr.swift`, built once into the output folder. Kept in `ocr-cache.json`.
+    `full`: all the text, with no language correction, as the app reads a selection for content
+    origin (`ScreenText.text`); kept in `ocr-full-cache.json`."""
+    cache_path = os.path.join(out, "ocr-full-cache.json" if full else "ocr-cache.json")
     cache = json.load(open(cache_path)) if os.path.exists(cache_path) else {}
     todo = [p for p in dict.fromkeys(paths) if p not in cache]
     if todo:
@@ -289,7 +359,7 @@ def run_ocr(paths, out):
         if not os.path.exists(binary) or os.path.getmtime(binary) < os.path.getmtime(source):
             subprocess.run(["swiftc", "-O", source, "-o", binary], check=True, capture_output=True)
         for i in range(0, len(todo), 40):
-            res = subprocess.run([binary, *todo[i:i + 40]], capture_output=True, text=True)
+            res = subprocess.run([binary, *(["--full"] if full else []), *todo[i:i + 40]], capture_output=True, text=True)
             for line in res.stdout.splitlines():
                 row = json.loads(line)
                 cache[row["path"]] = row["text"]
@@ -456,7 +526,17 @@ def main():
     ap.add_argument("--footprints", help="footprints.json from `T3Notch --route-footprint-dump`: gives each chat its "
                     "footprint key and makes the class:app-owner cases")
     ap.add_argument("--owner-cases", type=int, default=60, help="cap on extra class:app-owner cases")
+    ap.add_argument("--pins", help="the pinned cases to make (default: pinned.json in the output folder), such as "
+                    "the misses that scripts/route-eval/misses.py wrote")
+    ap.add_argument("--only-pins", action="store_true", help="make the pinned cases only")
+    ap.add_argument("--self-test", action="store_true", help="check the content origin tokens and quit")
     args = ap.parse_args()
+    if args.self_test:
+        bad = origin_self_test()
+        for b in bad:
+            print("origin tokens differ:", b)
+        print(f"origin tokens: {'FAIL' if bad else 'PASS'}")
+        sys.exit(1 if bad else 0)
 
     out = os.path.realpath(os.path.expanduser(args.out))
     repo = os.path.realpath(os.path.join(os.path.dirname(__file__), "..", ".."))
@@ -648,6 +728,38 @@ def main():
                     break
         return out
 
+    # Each chat's rows as content origin reads them (`RouteMessages.read`): user and agent
+    # messages, T3's notifications left out, newest first.
+    origin_rows = defaultdict(list)
+    for r in db.execute("select thread_id, created_at, json_extract(payload_json,'$.text') as text, "
+                        "json_extract(payload_json,'$.notification') as note "
+                        "from orchestration_v2_projection_messages where streaming=0 and role in ('user','assistant')"):
+        if r["text"] and r["note"] is None:
+            origin_rows[r["thread_id"]].append((ms(r["created_at"]), r["text"]))
+    for v in origin_rows.values():
+        v.sort(key=lambda x: -x[0])
+
+    def chat_tokens(thread_id, at):
+        """The distinctive tokens of the chat's messages that T3 sends (the last `USER_TURNS` user
+        turns) in the `SIGNAL_HOURS` before `at`, newest first up to `ORIGIN_MAX_CHAT_TOKENS`."""
+        lo = max(window_start(thread_id, at), at - SIGNAL_HOURS * 3600_000)
+        out = set()
+        for t, x in origin_rows.get(thread_id, []):
+            if len(out) >= ORIGIN_MAX_CHAT_TOKENS:
+                break
+            if lo <= t < at:
+                out |= origin_tokens(strip_chips(x))
+        return out
+
+    def chat_runs(thread_id, at):
+        """The word runs of the same messages as `chat_tokens`."""
+        lo = max(window_start(thread_id, at), at - SIGNAL_HOURS * 3600_000)
+        out = set()
+        for t, x in origin_rows.get(thread_id, []):
+            if lo <= t < at:
+                out |= origin_runs(strip_chips(x))
+        return out
+
     def chat_list(at, right_id):
         """The chats that existed just before `at`, with what was true of them then, most recent
         first. Returns (chats, recent_deleted)."""
@@ -686,7 +798,7 @@ def main():
     footprints = json.load(open(args.footprints)) if args.footprints else {}
 
     pinned = []
-    pin_path = os.path.join(out, "pinned.json")
+    pin_path = args.pins or os.path.join(out, "pinned.json")
     if os.path.exists(pin_path):
         pinned = json.load(open(pin_path))
 
@@ -730,13 +842,30 @@ def main():
             subprocess.run(["sips", "--cropOffset", str(y), str(x), "-c", str(h), str(w), src, "--out", cut],
                            check=True, capture_output=True)
             src = cut
-        c = {"message": row["message_id"], "at": at, "sel": sel, "src": src, "rows": rows, "thread": right}
+        c = {"message": row["message_id"], "at": at, "sel": sel, "src": src, "rows": rows, "thread": right,
+             "miss": bool(pin.get("miss"))}
+        if pin.get("miss", {}).get("chosen"):
+            shown = thread_ref(pin["miss"]["chosen"], at)
+            c["key_of"] = shown and shown["id"]
+        seen = sel.get("ocr") or run_ocr([src], out, full=True).get(src) or ""
+        c["picked_tokens"], c["picked_runs"] = origin_tokens(seen), origin_runs(seen)
         suffix = pin.get("suffix", "")
+        miss = pin.get("miss")
         tags = ("pinned",) + ((f"pinned{suffix}",) if suffix else ()) + \
-            (("new-chat", "expect-fail") if new_project else ())
+            (("new-chat", "expect-fail") if new_project else ()) + \
+            (("miss", f"miss:{miss['kind']}", f"user-error:{miss['user_error']}") if miss else ())
         case = build_case(c, "move" if right["id"] != last["id"] else "stay", last["id"], tags, suffix)
+        if case and c.get("key_of"):
+            case["keyOf"] = {pin["miss"]["chosen"]: case["keyOf"][c["key_of"]]}
         if pin.get("crop"):
             os.remove(src)
+        if case and miss:
+            # A miss (scripts/route-eval/misses.py): the chat routing showed and the right one, by
+            # key. A user error is kept, but never in a split: it tunes nothing.
+            case["miss"] = {"kind": miss["kind"], "chosen": case.pop("keyOf", {}).get(miss.get("chosen")),
+                            "right": case["expect"], "user_error": miss["user_error"], "why": miss.get("why", "")}
+            if miss["user_error"] == "yes":
+                case["tags"] = [t for t in case["tags"] if not t.startswith("split:")]
         return case
 
     counts = Counter()
@@ -870,6 +999,16 @@ def main():
                 sv = recent(served.get(r["thread"]["id"], []), c["at"])
                 if sv:
                     chat["served"] = sv
+            if personal or c.get("miss"):
+                # Content origin: the selected text's tokens this chat's recent messages hold, and
+                # the number of word runs they share. A miss (private, never sent) has it for
+                # every chat: tokens and a count, no message text.
+                held = c.get("picked_tokens", set()) & chat_tokens(r["thread"]["id"], c["at"])
+                if held:
+                    chat["origin"] = sorted(held)
+                runs_ = len(c.get("picked_runs", set()) & chat_runs(r["thread"]["id"], c["at"]))
+                if runs_:
+                    chat["originRuns"] = runs_
             chats.append(chat)
         chats.sort(key=lambda ch: ch["key"])
         sel = c["sel"]
@@ -959,13 +1098,21 @@ def main():
         return {"name": name, "at": c["at"] / 1000, "image": shot, "comment": comment or None, "ocr": c.get("ocr"), "app": sel.get("app"),
                 "window": sel.get("window"), "host": host_of(sel.get("url")), "path": path_of(sel.get("url")),
                 "element": sel.get("element"), "lastOpened": keys[last],
+                "originTokens": len(c.get("picked_tokens", ())), "originRuns": len(c.get("picked_runs", ())),
                 "expect": keys[right_id] if right_id else "new:" + projects[c["thread"]["project"]]["title"], "tags": tags,
-                "project": projects[c["thread"]["project"]]["title"], "signals": signals, "chats": chats}
+                "project": projects[c["thread"]["project"]]["title"], "signals": signals, "chats": chats,
+                **({"keyOf": {c["key_of"]: keys.get(c["key_of"])}} if c.get("key_of") else {})}
 
     # The text on each candidate's picture: what the phone sent, else Vision on this Mac.
     ocr_text = run_ocr([c["src"] for c in candidates if not c["sel"].get("ocr")], out)
     for c in candidates:
         c["ocr"] = c["sel"].get("ocr") or ocr_text.get(c["src"]) or None
+    # The selected text as the app reads it for content origin (`ScreenText.text`: all the text,
+    # no language correction), or what the phone sent; only its tokens are kept.
+    full_text = run_ocr([c["src"] for c in candidates if not c["sel"].get("ocr")], out, full=True)
+    for c in candidates:
+        c["picked_tokens"] = origin_tokens(c["sel"].get("ocr") or full_text.get(c["src"]) or "")
+        c["picked_runs"] = origin_runs(c["sel"].get("ocr") or full_text.get(c["src"]) or "")
 
     # The classes, from what was true just before each selection.
     def active(r, at):
@@ -1032,6 +1179,8 @@ def main():
         case = build_pinned(pin)
         if case:
             cases.append(case)
+    if args.only_pins:
+        candidates = []
 
     rng = random.Random(args.seed)
     rng.shuffle(candidates)

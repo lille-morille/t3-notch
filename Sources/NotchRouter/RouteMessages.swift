@@ -28,6 +28,9 @@ public final class RouteMessages {
         var earlier: [String] = []
         /// The `host:port` addresses its messages named in the last 2 days, newest first.
         var hosts: [String] = []
+        /// The distinctive tokens and word runs of its messages in the last 2 days
+        /// (`RouteOrigin.Text`), for the `origin` signal. Never sent.
+        var origin = RouteOrigin.Text()
     }
 
     /// By chat key.
@@ -66,6 +69,14 @@ public final class RouteMessages {
     public func hosts(_ chats: [RouteChat]) -> [String: [String]] {
         chats.reduce(into: [:]) { out, c in
             if !c.isNew, let h = entries[c.key]?.hosts, !h.isEmpty { out[c.key] = h }
+        }
+    }
+
+    /// The tokens and word runs of each chat's recent messages, by chat key, for the `origin`
+    /// signal.
+    public func origin(_ chats: [RouteChat]) -> [String: RouteOrigin.Text] {
+        chats.reduce(into: [:]) { out, c in
+            if !c.isNew, let t = entries[c.key]?.origin, !t.isEmpty { out[c.key] = t }
         }
     }
 
@@ -111,7 +122,7 @@ public final class RouteMessages {
         guard let projection = try? await rpc.call("orchestration.getThreadProjection", payload) else { return }
         let read = await Task.detached(priority: .userInitiated) { Self.read(projection, now: Date()) }.value
         entries[key] = Entry(stamp: stamp, text: read.texts.first, at: read.at, earlier: Array(read.texts.dropFirst()),
-                             hosts: read.hosts)
+                             hosts: read.hosts, origin: read.origin)
         if entries.count > Self.maxEntries {
             for k in entries.sorted(by: { $0.value.stamp < $1.value.stamp }).prefix(entries.count - Self.maxEntries).map(\.key) {
                 entries[k] = nil
@@ -129,9 +140,12 @@ public final class RouteMessages {
     /// The last `messages` finished messages of the user or the agent, newest first, without T3's
     /// context chips (`last_messages` in generate.py), the time of the last one, and the
     /// `host:port` addresses the messages of the last `hostWindow` named, newest first
-    /// (`hosts`: link targets count, as an agent's link to a dev server). T3 sends the messages of
-    /// the last 10 user turns only; the eval reads the same (`USER_TURNS`).
-    public nonisolated static func read(_ projection: JSON, now: Date) -> (texts: [String], at: Date?, hosts: [String]) {
+    /// (`hosts`: link targets count, as an agent's link to a dev server), and the distinctive
+    /// tokens and word runs of the same messages, newest first up to `RouteOrigin.maxChatTokens`
+    /// and `maxChatRuns` (`origin`, for content origin; T3's notifications are left out). T3 sends the messages of the last 10 user
+    /// turns only; the eval reads the same (`USER_TURNS`).
+    public nonisolated static func read(_ projection: JSON, now: Date)
+        -> (texts: [String], at: Date?, hosts: [String], origin: RouteOrigin.Text) {
         var rows: [(at: Double, raw: String, notification: Bool)] = []
         for m in projection["messages"].array ?? [] {
             guard let role = m["role"].string, role == "user" || role == "assistant", m["streaming"].bool != true,
@@ -153,7 +167,14 @@ public final class RouteMessages {
         for r in rows where r.at >= since && hosts.count < maxHosts {
             for h in addresses(in: r.raw) where !hosts.contains(h) && hosts.count < maxHosts { hosts.append(h) }
         }
-        return (texts, at, hosts)
+        var origin = RouteOrigin.Text()
+        for r in rows where r.at >= since && !r.notification {
+            let text = stripChips(r.raw)
+            if origin.tokens.count < RouteOrigin.maxChatTokens { origin.tokens.formUnion(RouteOrigin.tokens(in: text)) }
+            if origin.runs.count < RouteOrigin.maxChatRuns { origin.runs.formUnion(RouteOrigin.runs(in: text)) }
+            if origin.tokens.count >= RouteOrigin.maxChatTokens && origin.runs.count >= RouteOrigin.maxChatRuns { break }
+        }
+        return (texts, at, hosts, origin)
     }
 
     /// `host:port` addresses in a text, lowercased, in order (`HOST_PORT` in generate.py). A

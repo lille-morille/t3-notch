@@ -1,0 +1,396 @@
+{
+  "about": "Made-up cases for T3Notch --route-origin-check: content origin (RouteOrigin). picked: the selected text as the app reads it. chats: each candidate's recent messages. signals: the other signals of the capture (RouteCaseSignals). expect: the local guess (key, sure, reason), or null for none. evidence: the origin level each chat's evidence line must show (strong, medium, hard), and only these chats get one. mediumCount: RouteOrigin.mediumCount for the case (no medium line without it, as in the app). notes: notes and whether they carry a route (RouterIntent.carriesRoute).",
+  "cases": [
+    {
+      "name": "a draft written by chat a, shown in an app that chat b built",
+      "picked": "Quick update: #412 and #389 are merged. Two left for review: tooling #455 and infra #461. #470 waits because Orchard.BillingService is not registered on plum-prod-03.",
+      "chats": {
+        "local/a": [
+          "Here is the draft for the team:\n\nQuick update: #412 and #389 are merged. Two left for review: tooling #455 and infra #461. #470 waits because Orchard.BillingService is not registered on plum-prod-03."
+        ],
+        "local/b": [
+          "The composer now keeps the draft when you switch tabs. Restarted the dev server on port 5173."
+        ],
+        "local/c": [
+          "Release notes for 2.4 are ready."
+        ]
+      },
+      "signals": {
+        "footprint": {
+          "local/b": {
+            "level": 3,
+            "reason": "address",
+            "last": 1765000000
+          }
+        },
+        "host": [
+          "local/b"
+        ]
+      },
+      "expect": {
+        "key": "local/a",
+        "sure": true,
+        "reason": "origin"
+      },
+      "evidence": {
+        "local/a": "strong"
+      }
+    },
+    {
+      "name": "the same draft after a correction from this page to the builder chat",
+      "picked": "Quick update: #412 and #389 are merged. Two left for review: tooling #455 and infra #461. #470 waits because Orchard.BillingService is not registered on plum-prod-03.",
+      "chats": {
+        "local/a": [
+          "Here is the draft for the team:\n\nQuick update: #412 and #389 are merged. Two left for review: tooling #455 and infra #461. #470 waits because Orchard.BillingService is not registered on plum-prod-03."
+        ],
+        "local/b": [
+          "The composer now keeps the draft when you switch tabs."
+        ],
+        "local/c": [
+          "Release notes for 2.4 are ready."
+        ]
+      },
+      "signals": {
+        "footprint": {
+          "local/b": {
+            "level": 3,
+            "reason": "address",
+            "last": 1765000000
+          }
+        },
+        "corrected": {
+          "kind": "page",
+          "chats": [
+            "local/b"
+          ]
+        }
+      },
+      "expect": {
+        "key": "local/a",
+        "sure": false,
+        "reason": "origin"
+      },
+      "evidence": {
+        "local/a": "strong"
+      }
+    },
+    {
+      "name": "a chat id in the selected text names its chat",
+      "picked": "Drafted by thread 3f2a9c1e-77b0-4c1d-9e2a-5b6c7d8e9f01. Please review before Friday.",
+      "chats": {
+        "local/3f2a9c1e-77b0-4c1d-9e2a-5b6c7d8e9f01": [
+          "Working on the review list."
+        ],
+        "local/9b1c2d3e-0000-4000-8000-000000000002": [
+          "The dashboard shows drafts from every chat."
+        ]
+      },
+      "signals": {
+        "footprint": {
+          "local/9b1c2d3e-0000-4000-8000-000000000002": {
+            "level": 3,
+            "reason": "address",
+            "last": 1765000000
+          }
+        }
+      },
+      "expect": {
+        "key": "local/3f2a9c1e-77b0-4c1d-9e2a-5b6c7d8e9f01",
+        "sure": true,
+        "reason": "origin"
+      },
+      "evidence": {
+        "local/3f2a9c1e-77b0-4c1d-9e2a-5b6c7d8e9f01": "hard"
+      }
+    },
+    {
+      "name": "the chat that wrote the text beats one that only names the same numbers",
+      "picked": "Status: #1201 #1202 #1203 #1204 #1205 are done, plum-cache-7 is warm again, and PearQueue.Worker restarted cleanly after the deploy.",
+      "chats": {
+        "local/a": [
+          "Draft: Status: #1201 #1202 #1203 #1204 #1205 are done, plum-cache-7 is warm again, and PearQueue.Worker restarted cleanly after the deploy."
+        ],
+        "local/c": [
+          "Yesterday: #1201 #1202 #1203 #1204 #1205 opened for review, plum-cache-7 cold, PearQueue.Worker slow."
+        ],
+        "local/b": [
+          "Built the status page."
+        ]
+      },
+      "signals": {
+        "footprint": {
+          "local/b": {
+            "level": 3,
+            "reason": "address",
+            "last": 1765000000
+          }
+        }
+      },
+      "expect": {
+        "key": "local/a",
+        "sure": true,
+        "reason": "origin"
+      },
+      "evidence": {
+        "local/a": "strong"
+      }
+    },
+    {
+      "name": "a chat on the same topic shares long words but no runs: no guess",
+      "picked": "Compare messengers: WhatsApp, Instagram and LinkedIn all ask for the contacts permission, Telegram does not.",
+      "chats": {
+        "local/a": [
+          "I looked at WhatsApp and Instagram exports yesterday; LinkedIn has no export for contacts, and Telegram keeps a permission screen."
+        ],
+        "local/b": [
+          "Built the comparison page."
+        ]
+      },
+      "signals": {
+        "footprint": {
+          "local/b": {
+            "level": 3,
+            "reason": "address",
+            "last": 1765000000
+          }
+        }
+      },
+      "expect": {
+        "key": "local/b",
+        "sure": true,
+        "reason": "address"
+      },
+      "evidence": {}
+    },
+    {
+      "name": "one quoted sentence is not enough",
+      "picked": "Quick update: #412 and #389 are merged. Two left for review: tooling #455 and infra #461. #470 waits because Orchard.BillingService is not registered on plum-prod-03.",
+      "chats": {
+        "local/a": [
+          "The note says #470 waits because Orchard.BillingService is not registered."
+        ],
+        "local/b": [
+          "Built the review page."
+        ]
+      },
+      "signals": {
+        "footprint": {
+          "local/b": {
+            "level": 3,
+            "reason": "address",
+            "last": 1765000000
+          }
+        }
+      },
+      "expect": {
+        "key": "local/b",
+        "sure": true,
+        "reason": "address"
+      },
+      "evidence": {}
+    },
+    {
+      "name": "two chats that hold the same text name no author",
+      "picked": "Merged #2301, #2302 and #2303 into main after the review of the new search index and the cache layer.",
+      "chats": {
+        "local/a": [
+          "Merged #2301, #2302 and #2303 into main after the review of the new search index and the cache layer."
+        ],
+        "local/c": [
+          "Copy: Merged #2301, #2302 and #2303 into main after the review of the new search index and the cache layer."
+        ],
+        "local/b": [
+          "Built the merge dashboard."
+        ]
+      },
+      "signals": {
+        "footprint": {
+          "local/b": {
+            "level": 3,
+            "reason": "address",
+            "last": 1765000000
+          }
+        }
+      },
+      "expect": {
+        "key": "local/b",
+        "sure": true,
+        "reason": "address"
+      },
+      "evidence": {}
+    },
+    {
+      "name": "a short common phrase is not enough",
+      "picked": "Thanks, this looks good to me.",
+      "chats": {
+        "local/a": [
+          "Thanks, this looks good to me. Ship it."
+        ],
+        "local/b": [
+          "Built the chat page."
+        ]
+      },
+      "signals": {
+        "footprint": {
+          "local/b": {
+            "level": 3,
+            "reason": "address",
+            "last": 1765000000
+          }
+        }
+      },
+      "expect": {
+        "key": "local/b",
+        "sure": true,
+        "reason": "address"
+      },
+      "evidence": {}
+    },
+    {
+      "name": "one shared token is not enough",
+      "picked": "Can you look at #3150 when you have time?",
+      "chats": {
+        "local/a": [
+          "Opened #3150 for the fix."
+        ],
+        "local/b": [
+          "Built the review page."
+        ]
+      },
+      "signals": {
+        "footprint": {
+          "local/b": {
+            "level": 3,
+            "reason": "address",
+            "last": 1765000000
+          }
+        }
+      },
+      "expect": {
+        "key": "local/b",
+        "sure": true,
+        "reason": "address"
+      },
+      "evidence": {}
+    },
+    {
+      "name": "two tokens give an evidence line when the medium line is on, and leave the owner's guess",
+      "picked": "Please check #3150 and Orchard.Ledger before the call.",
+      "chats": {
+        "local/a": [
+          "#3150 touches Orchard.Ledger."
+        ],
+        "local/b": [
+          "Built the review page."
+        ]
+      },
+      "signals": {
+        "footprint": {
+          "local/b": {
+            "level": 3,
+            "reason": "address",
+            "last": 1765000000
+          }
+        }
+      },
+      "expect": {
+        "key": "local/b",
+        "sure": true,
+        "reason": "address"
+      },
+      "evidence": {
+        "local/a": "medium"
+      },
+      "mediumCount": 2
+    },
+    {
+      "name": "the chat that wrote the text wins over the last selection from this page",
+      "picked": "Weekly report: plum-03 and pear-07 are patched, ticket 48812 closed, AppleSync.Retry tuned and the nightly backup moved to two in the morning.",
+      "chats": {
+        "local/a": [
+          "Report draft below.\nWeekly report: plum-03 and pear-07 are patched, ticket 48812 closed, AppleSync.Retry tuned and the nightly backup moved to two in the morning."
+        ],
+        "local/b": [
+          "The report page lists every weekly report."
+        ]
+      },
+      "signals": {
+        "lastPick": {
+          "kind": "page",
+          "chats": [
+            "local/b"
+          ]
+        }
+      },
+      "expect": {
+        "key": "local/a",
+        "sure": true,
+        "reason": "origin"
+      },
+      "evidence": {
+        "local/a": "strong"
+      }
+    },
+    {
+      "name": "the medium line is off by default",
+      "picked": "Please check #3150 and Orchard.Ledger before the call.",
+      "chats": {
+        "local/a": [
+          "#3150 touches Orchard.Ledger."
+        ],
+        "local/b": [
+          "Built the review page."
+        ]
+      },
+      "signals": {
+        "footprint": {
+          "local/b": {
+            "level": 3,
+            "reason": "address",
+            "last": 1765000000
+          }
+        }
+      },
+      "expect": {
+        "key": "local/b",
+        "sure": true,
+        "reason": "address"
+      },
+      "evidence": {}
+    }
+  ],
+  "notes": [
+    {
+      "note": "should I send this?",
+      "route": false
+    },
+    {
+      "note": "fix this",
+      "route": false
+    },
+    {
+      "note": "is this ok to send now?",
+      "route": false
+    },
+    {
+      "note": "kan jeg sende dette nå?",
+      "route": false
+    },
+    {
+      "note": "what is this",
+      "route": false
+    },
+    {
+      "note": "make the save button blue",
+      "route": true
+    },
+    {
+      "note": "send this to the release notes chat",
+      "route": true
+    },
+    {
+      "note": "the search results are empty after the first query",
+      "route": true
+    }
+  ]
+}
