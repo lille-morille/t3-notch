@@ -105,15 +105,10 @@ struct CardRoute: Equatable {
     /// The other one, on the chip.
     var other: Chat { toModel ? stay : model }
 
-    /// What an answer says, for these two chats: routed (`toModel`), a suggestion, or nothing.
-    static func from(_ answer: RouteAnswer, lastOpened: Chat, title: (String) -> String?, detail: String? = nil) -> CardRoute? {
-        if let to = answer.destination(lastOpened: lastOpened.key), let t = title(to) {
-            return CardRoute(stay: lastOpened, model: Chat(key: to, title: t, detail: detail), toModel: true)
-        }
-        if let to = answer.suggestion(lastOpened: lastOpened.key), let t = title(to) {
-            return CardRoute(stay: lastOpened, model: Chat(key: to, title: t, detail: detail), toModel: false)
-        }
-        return nil
+    /// What the router's state says, for these two chats: routed (`toModel`), a suggestion, or nothing.
+    static func from(_ state: RouterState, lastOpened: Chat, title: (String) -> String?) -> CardRoute? {
+        guard let to = state.target, state.kind != .stay, let t = title(to) else { return nil }
+        return CardRoute(stay: lastOpened, model: Chat(key: to, title: t, detail: state.model?.short), toModel: state.kind == .move)
     }
 }
 
@@ -171,7 +166,7 @@ struct CommentCard: View {
         let slots = state.routing || route != nil
         // A new chat in a project picked by hand (⌘N or the list): the project's icon in place of
         // the arrow, and "New chat in" before its name. Routing's new chat: a plus.
-        let isNew = route.map { Store.isNewChat($0.destination.key) } ?? state.destinationIsNew
+        let isNew = route.map { ChatKey.isNewChat($0.destination.key) } ?? state.destinationIsNew
         let project = route == nil && isNew ? state.destinationProject : nil
         let name = route?.destination.title ?? (state.destination.isEmpty ? "No chat"
             : project != nil ? "New chat in \(state.destination)" : state.destination)
@@ -244,7 +239,7 @@ struct CommentCard: View {
         Button { state.onSwap?() } label: {
             HStack(spacing: 4) {
                 Text("⇥").opacity(0.55)
-                if Store.isNewChat(chat.key) { Image(systemName: "plus").font(.system(size: 9, weight: .semibold)) }
+                if ChatKey.isNewChat(chat.key) { Image(systemName: "plus").font(.system(size: 9, weight: .semibold)) }
                 Text(chat.title).lineLimit(1).truncationMode(.tail)
             }
             .padding(.horizontal, 6)

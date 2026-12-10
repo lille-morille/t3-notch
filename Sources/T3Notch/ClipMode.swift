@@ -151,6 +151,8 @@ final class ClipController {
         var chooseRoute: (String) -> Void = { _ in }
         /// Routing runs for this selection: the card's row keeps room for its chip from the start.
         var routing = false
+        /// The comment changed: routing reads it (`RouterSession.noteChanged`).
+        var noteChanged: (String) -> Void = { _ in }
     }
 
     enum SelectEnd {
@@ -466,6 +468,7 @@ final class ClipController {
         state.onChats = { [weak self] open in self?.setChats(open) }
         state.onChatPicked = { [weak self] i in self?.pickChat(i) }
         state.onSwap = { [weak self] in self?.swapRoute() }
+        state.onComment = { [weak self] text in self?.select?.noteChanged(text) }
         state.enterSends = Settings.selectSends
         state.asksComment = asksComment
         state.routing = select?.routing ?? false
@@ -927,7 +930,7 @@ final class ClipController {
     /// The card names the chat the selection goes to: a chat, or a new chat in a project.
     private func showDestination() {
         state.destination = select?.title() ?? ""
-        state.destinationIsNew = Store.isNewChat(select?.target())
+        state.destinationIsNew = ChatKey.isNewChat(select?.target())
         state.destinationProject = state.destinationIsNew ? select?.store.newChatProject(select?.target()) : nil
     }
 
@@ -1106,8 +1109,9 @@ final class ClipState {
     }
     /// Select mode: a dragged rectangle is the selection, in place of an element.
     var region: CGRect? { screenPicker.region }
-    /// Select mode: the comment being written.
-    var comment = ""
+    /// Select mode: the comment being written. Each change goes to routing (`onComment`).
+    var comment = "" { didSet { if comment != oldValue { onComment?(comment) } } }
+    @ObservationIgnored var onComment: ((String) -> Void)?
     /// The level you want (see `ScreenPicker.depth`).
     var depth: Int {
         get { screenPicker.depth }

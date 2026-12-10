@@ -97,7 +97,7 @@ enum EarCheck {
             "projects": .array((0..<3).map { .object(["id": .string("p\($0)"), "title": .string("Project \($0)"),
                                                       "workspaceRoot": .string("/tmp/p\($0)")]) }),
         ]])
-        store.focusedThreadId = Store.key("demo", "t0")
+        store.focusedThreadId = ChatKey.make("demo", "t0")
         try? await Task.sleep(for: .seconds(1.5))
 
         let film = Film(windows: { [panel.panel, dot.panelForCheck] })
@@ -530,7 +530,7 @@ let strip = !filming ? nil : motion.name == "notice on" ? "strip-notice-appears.
             store.demoApply(["kind": "thread.updated", "location": "active", "thread": row(i, status: status, request: request)])
         }
         // A row marks its chat as just opened in T3, and the store follows T3: focus after it.
-        func focus(_ i: Int) { store.focusedThreadId = Store.key("demo", "t\(i)") }
+        func focus(_ i: Int) { store.focusedThreadId = ChatKey.make("demo", "t\(i)") }
         func pointer(_ on: Bool) {
             guard let w = dot.hitWindowsForCheck.first, let view = w.contentView else { return }
             let p = NSPoint(x: w.frame.width / 2, y: w.frame.height / 2)
@@ -635,7 +635,7 @@ let strip = !filming ? nil : motion.name == "notice on" ? "strip-notice-appears.
         let named = Store.ChatCounts(working: 2)
         for (name, title) in [("long", "Grok Bot for Personal Assistant Setup"), ("short", "Fix the login")] {
             put(1, status: "idle", title: title, ended: 4, seen: 1)
-            store.focusedThreadId = Store.key("demo", "t1")
+            store.focusedThreadId = ChatKey.make("demo", "t1")
             try? await Task.sleep(for: .seconds(0.8))
             panel.peek(autoHide: false, compact: true, cause: "check")
             try? await Task.sleep(for: .seconds(1))
@@ -660,7 +660,7 @@ let strip = !filming ? nil : motion.name == "notice on" ? "strip-notice-appears.
         try? await Task.sleep(for: .seconds(0.8))
         expect("open, a new approval took the focus", named)
         // Back on chat 1, two others wait: the row says how many and names none, so the counts keep both.
-        store.focusedThreadId = Store.key("demo", "t1")
+        store.focusedThreadId = ChatKey.make("demo", "t1")
         try? await Task.sleep(for: .seconds(0.8))
         film.still(dir.appendingPathComponent("two-waiting-open.png"))
         expect("open, two waiting chats", Store.ChatCounts(working: 2, question: 1, approve: 1))
@@ -668,7 +668,7 @@ let strip = !filming ? nil : motion.name == "notice on" ? "strip-notice-appears.
         // takes the focus of a calm chat, as the approval did: back to chat 1 to count it.
         put(5, status: "failed", ended: 3, seen: 200)
         try? await Task.sleep(for: .seconds(0.8))
-        store.focusedThreadId = Store.key("demo", "t1")
+        store.focusedThreadId = ChatKey.make("demo", "t1")
         try? await Task.sleep(for: .seconds(0.8))
         expect("open, a new failure", Store.ChatCounts(working: 2, question: 1, approve: 1, failed: 1))
         put(5, status: "failed", ended: 3, seen: 1)
@@ -687,7 +687,7 @@ let strip = !filming ? nil : motion.name == "notice on" ? "strip-notice-appears.
         try? await Task.sleep(for: .seconds(0.8))
         for i in 0..<12 { store.demoApply(["kind": "thread.updated", "location": "active", "thread": thread(i, waits: false)]) }
         for i in 12..<16 { store.demoApply(["kind": "thread.removed", "threadId": .string("t\(i)")]) }
-        store.focusedThreadId = Store.key("demo", "t0")
+        store.focusedThreadId = ChatKey.make("demo", "t0")
         print("  header: stills in \(dir.path)")
         return failures + (await places(store))
     }
@@ -727,7 +727,7 @@ let strip = !filming ? nil : motion.name == "notice on" ? "strip-notice-appears.
         }
         func put(_ t: JSON) { store.demoApply(["kind": "thread.updated", "location": "active", "thread": t]) }
         func focus(_ i: Int) async {
-            store.focusedThreadId = Store.key("demo", "t\(i)")
+            store.focusedThreadId = ChatKey.make("demo", "t\(i)")
             try? await Task.sleep(for: .seconds(0.6))
         }
         // The ear's count: only chats T3 shows waiting in its active list.
@@ -739,13 +739,13 @@ let strip = !filming ? nil : motion.name == "notice on" ? "strip-notice-appears.
         put(chat(24, "idle", "auth_refresh"))                                                       // a sign-in refresh
         put(chat(25, "running", nil, ["pendingRuntimeRequest": ["id": "r25", "kind": "user_input", "blocking": false]]))
         await focus(0)
-        let want = Set([23, 25].map { Store.key("demo", "t\($0)") })
+        let want = Set([23, 25].map { ChatKey.make("demo", "t\($0)") })
         if Set(store.waiting) != want {
             failures.append("ear count: \(store.waiting.sorted()) instead of \(want.sorted())")
         }
         // The elsewhere row's words: what each waiting chat asks.
-        for (i, words) in [(23, "Approve"), (25, "Question")] where store.asks(Store.key("demo", "t\(i)")) != words {
-            failures.append("elsewhere row, chat \(i): \(store.asks(Store.key("demo", "t\(i)"))) instead of \(words)")
+        for (i, words) in [(23, "Approve"), (25, "Question")] where store.asks(ChatKey.make("demo", "t\(i)")) != words {
+            failures.append("elsewhere row, chat \(i): \(store.asks(ChatKey.make("demo", "t\(i)"))) instead of \(words)")
         }
         for i in 21...25 { store.demoApply(["kind": "thread.removed", "threadId": .string("t\(i)")]) }
         // The dot and its words for the focused chat: a usage limit is not a failure.

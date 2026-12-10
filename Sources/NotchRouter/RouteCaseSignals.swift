@@ -1,0 +1,90 @@
+import Foundation
+
+/// The signals of one selection, as chat keys: what the app finds at capture time
+/// (`RouteSignals.find`), what an eval case records (`scripts/route-eval/generate.py`) and what a
+/// learned case keeps (`RouteLearning`). The model gets them as each chat's evidence.
+public struct RouteCaseSignals: Codable, Sendable {
+    public struct Named: Codable, Sendable {
+        public var value: String; public var message: [String]; public var command: [String]?
+        public init(value: String, message: [String], command: [String]? = nil) { self.value = value; self.message = message; self.command = command }
+    }
+    public struct Pick: Codable, Sendable {
+        public var kind: String; public var chats: [String]
+        public init(kind: String, chats: [String]) { self.kind = kind; self.chats = chats }
+    }
+    public var port: Named?
+    public var file: Named?
+    public var t3window: [String]?
+    public var lastPick: Pick?
+    public init() {}
+
+    /// The chat the user moved the last selection from this page or window to, by hand.
+    public var corrected: Pick?
+    /// The chats whose latest message, less than an hour old, links to the selected page.
+    public var linked: [String]?
+    /// The chats whose messages of the last 2 days named the page's `host:port` address
+    /// (`RouteSignals.hosted`). No evidence line: the chat line lists its addresses.
+    public var host: [String]?
+
+    /// Every signal the eval knows (`--route-signals`).
+    public static let all: Set<String> = ["port", "file", "t3window", "lastPick", "corrected", "linked"]
+    /// The signals the app sends. Each one is here because the eval kept it (see
+    /// scripts/route-eval/README.md); one that did not raise the score went out again.
+    public static let inApp: Set<String> = ["port", "file", "t3window", "lastPick", "corrected", "linked"]
+
+    /// Fills the signals the app keeps in memory (`RouteSignals`): the last selection from this
+    /// place and a correction from it.
+    mutating func addMemory(of s: RouteSelection, keys: Set<String>) {
+        if let place = RouteSignals.place(of: s) {
+            let kind = place.hasPrefix("page:") ? "page" : "window"
+            if let key = RouteSignals.lastPicks()[place], keys.contains(key) { lastPick = .init(kind: kind, chats: [key]) }
+            if let key = RouteSignals.corrections()[place], keys.contains(key) { corrected = .init(kind: kind, chats: [key]) }
+        }
+    }
+
+    /// The chat the signals name before the model is asked, for the card at once, and whether it
+    /// is sure enough to skip the call. Sure: the T3 Code window's chat, or a fresh link or last
+    /// selection that no other signal contradicts (right in 24 of 24 eval cases, above the
+    /// model's sure answers at 0.94), or the one chat that named the page's address (`host`). A correction or a lone port is a guess the model checks.
+    /// Before the searches are back (`port` and `file` nil), it is the guess for the card only.
+    public func localGuess() -> (key: String, sure: Bool)? {
+        if let t = t3window, t.count == 1 { return (t[0], true) }
+        // One chat named the page's address: its agent started or showed that server. Right in
+        // every eval case where it fired, as a hard rule before the model (6 of 6 with 2 days of
+        // messages, 2 of 2 with the turns T3 sends).
+        if let h = host, h.count == 1 { return (h[0], true) }
+        let fresh = Set(linked ?? [])
+        var last = lastPick?.chats.first
+        if let l = last, !fresh.isEmpty, !fresh.contains(l) { last = nil }
+        let correction = corrected?.chats.first
+        if correction != nil { last = nil }
+        let named = fresh.union(last.map { [$0] } ?? []).union(port?.message ?? []).union(file?.message ?? [])
+            .union(correction.map { [$0] } ?? [])
+        let guess = correction ?? (fresh.count == 1 ? fresh.first : nil) ?? last ?? (port?.message.count == 1 ? port?.message.first : nil)
+        guard let key = guess else { return nil }
+        // Signals that disagree go to the model, even when one outweighs the other as evidence.
+        let sure = correction == nil && (fresh.contains(key) || last == key) && named == [key]
+            && (lastPick?.chats.first).map { $0 == key } ?? true
+        return (key, sure)
+    }
+
+    /// The evidence lines for one chat. A correction outweighs the plain last selection from the
+    /// same place: with one, the last selection's line is left out. So does a fresh link to the
+    /// page in another chat's latest message: the last selection may be hours old.
+    public func evidence(for key: String, using names: Set<String>) -> [String]? {
+        var out: [String] = []
+        let correction = names.contains("corrected") ? corrected.flatMap { $0.chats.isEmpty ? nil : $0 } : nil
+        let fresh = names.contains("linked") ? Set(linked ?? []) : []
+        var lastPick = self.lastPick
+        if let p = lastPick, !fresh.isEmpty, !p.chats.contains(where: fresh.contains) { lastPick = nil }
+        if let c = correction, c.chats.contains(key) { out.append(RouteEvidence.corrected(page: c.kind == "page")) }
+        if names.contains("port"), let p = port, p.message.contains(key) { out.append(RouteEvidence.port(p.value)) }
+        if names.contains("file"), let f = file, f.message.contains(key) { out.append(RouteEvidence.file(f.value)) }
+        if names.contains("t3window"), t3window?.contains(key) == true { out.append(RouteEvidence.t3Window) }
+        if names.contains("linked"), linked?.contains(key) == true { out.append(RouteEvidence.linked) }
+        if correction == nil, names.contains("lastPick"), let p = lastPick, p.chats.contains(key) {
+            out.append(RouteEvidence.lastPick(page: p.kind == "page"))
+        }
+        return out.isEmpty ? nil : out
+    }
+}

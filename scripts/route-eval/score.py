@@ -5,9 +5,10 @@
 
 It prints counts, tags and keys only, never a chat title or a comment.
 
-Outcomes, for the answer after the app's flow (the early call, then the call with the comment when
-the early one was not sure, held against the early one as the card holds it: `hold`) and for the
-early call alone:
+Outcomes, for the answer after the app's flow and for the early call alone. The app's flow is the
+`final` stage of a run since 2026-12-10 (the router session's own landing: the anchor, unless the
+comment's cue or its read changed it). For an older run it is the call with the comment when the
+early one was not sure, held against the early one as the card held it (`hold`):
 - right: the selection lands in the right chat (moved there, or stayed when the last opened was right);
 - wrong: it moved to a chat that is not the right one;
 - left alone: it stayed on the last opened chat, but another chat was right;
@@ -73,8 +74,12 @@ def hold(shown, new, last):
 
 
 def final_answer(rec, has_comment=True):
-    """The answer the app lands on: the comment call's held against the early one (`hold`)."""
+    """The answer the app lands on. A run since the typing rule (2026-12-10) records it as the
+    `final` stage (`RouterSession`); an older run made it from the comment call held against the
+    early one (`hold`)."""
     by = {s["stage"]: s for s in rec["stages"]}
+    if "final" in by:
+        return answer(by["final"])
     early = answer(by.get("early"))
     comment = answer(by.get("comment")) if has_comment else None
     return hold(early, comment, rec["lastOpened"]) if comment else early
@@ -84,6 +89,8 @@ def final_stage(rec, has_comment=True):
     """The stage the app would act on: the comment call when it answered, else the early one.
     A comment call is ignored when the case has no comment now (made again since the run)."""
     by = {s["stage"]: s for s in rec["stages"]}
+    if "final" in by:
+        return by["final"]
     if has_comment and answer(by.get("comment")):
         return by["comment"]
     return by.get("early")
@@ -209,13 +216,15 @@ def main():
         print(f"  {th:<8}" + "".join(f"{c[k]:>12}" for k in KINDS[:4]))
 
     # Calls and time.
-    calls = [s for r in records for s in r["stages"] if s.get("ms") is not None]
+    # `final` is the answer the app landed on, not a call; `note` is a read of the comment (since 2026-12-10).
+    calls = [s for r in records for s in r["stages"] if s.get("ms") is not None and s["stage"] != "final"]
     failures = [s for r in records for s in r["stages"] if s.get("error")]
     ms_ = sorted(s["ms"] for s in calls)
     early_ms = sorted(s["ms"] for r in records for s in r["stages"] if s["stage"] == "early" and s.get("ms"))
-    comment_ms = sorted(s["ms"] for r in records for s in r["stages"] if s["stage"] == "comment" and s.get("ms"))
-    second = sum(1 for r in records if any(s["stage"] == "comment" for s in r["stages"]))
-    stale = sum(1 for r in records if not has_comment(cases, r) and any(s["stage"] == "comment" for s in r["stages"]))
+    second_call = ("comment", "note")
+    comment_ms = sorted(s["ms"] for r in records for s in r["stages"] if s["stage"] in second_call and s.get("ms"))
+    second = sum(1 for r in records if any(s["stage"] in second_call for s in r["stages"]))
+    stale = sum(1 for r in records if not has_comment(cases, r) and any(s["stage"] in second_call for s in r["stages"]))
 
     def q(v, f):
         return v[min(len(v) - 1, int(f * len(v)))] if v else 0

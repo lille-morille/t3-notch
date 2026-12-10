@@ -306,6 +306,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 }
 
 
+// The router module's log lines go to the app's `route` log.
+Router.log = RouteLog()
+
 // `t3notch …` (the script `--install-cli` writes) or `T3Notch settings …`: the command line for
 // settings, which quits when done (see SettingsCLI.swift).
 MainActor.assumeIsolated { SettingsCLI.runIfAsked() }
@@ -340,6 +343,8 @@ MainActor.assumeIsolated { RouteCorrectCheck.runIfAsked() }
 
 // `--route-check <cases.json>` runs routing against fake chats and quits (see RouteCheck.swift).
 RouteCheck.runIfAsked()
+RouteReplay.runIfAsked()
+RouteStableCheck.runIfAsked()
 MainActor.assumeIsolated { RouteIdleCheck.runIfAsked() }
 
 // `--composer-live at [query]` runs the `@` list against the real servers, read-only, and quits (see ComposerLive.swift).

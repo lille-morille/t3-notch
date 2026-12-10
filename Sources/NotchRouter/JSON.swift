@@ -2,7 +2,7 @@ import Foundation
 
 /// A loose JSON value. T3's wire format changes between releases, so the app reads
 /// only the fields it needs and ignores the rest instead of decoding strict structs.
-enum JSON: Codable, Sendable, Equatable {
+public enum JSON: Codable, Sendable, Equatable {
     case null
     case bool(Bool)
     case number(Double)
@@ -10,7 +10,7 @@ enum JSON: Codable, Sendable, Equatable {
     case array([JSON])
     case object([String: JSON])
 
-    init(from decoder: Decoder) throws {
+    public init(from decoder: Decoder) throws {
         let c = try decoder.singleValueContainer()
         if c.decodeNil() { self = .null }
         else if let b = try? c.decode(Bool.self) { self = .bool(b) }
@@ -20,7 +20,7 @@ enum JSON: Codable, Sendable, Equatable {
         else { self = .object(try c.decode([String: JSON].self)) }
     }
 
-    func encode(to encoder: Encoder) throws {
+    public func encode(to encoder: Encoder) throws {
         var c = encoder.singleValueContainer()
         switch self {
         case .null: try c.encodeNil()
@@ -33,22 +33,22 @@ enum JSON: Codable, Sendable, Equatable {
         }
     }
 
-    subscript(key: String) -> JSON {
+    public subscript(key: String) -> JSON {
         if case .object(let o) = self { return o[key] ?? .null }
         return .null
     }
 
-    var string: String? { if case .string(let s) = self { return s }; return nil }
-    var double: Double? { if case .number(let n) = self { return n }; return nil }
-    var bool: Bool? { if case .bool(let b) = self { return b }; return nil }
-    var array: [JSON]? { if case .array(let a) = self { return a }; return nil }
-    var object: [String: JSON]? { if case .object(let o) = self { return o }; return nil }
-    var isNull: Bool { if case .null = self { return true }; return false }
+    public var string: String? { if case .string(let s) = self { return s }; return nil }
+    public var double: Double? { if case .number(let n) = self { return n }; return nil }
+    public var bool: Bool? { if case .bool(let b) = self { return b }; return nil }
+    public var array: [JSON]? { if case .array(let a) = self { return a }; return nil }
+    public var object: [String: JSON]? { if case .object(let o) = self { return o }; return nil }
+    public var isNull: Bool { if case .null = self { return true }; return false }
 
     /// Milliseconds since epoch for ISO-8601 strings or numeric epoch-ms values. Parsed dates
     /// are cached: sorting the chat list compares the same timestamps many times, and
     /// ISO8601DateFormatter is slow.
-    var epochMs: Double? {
+    public var epochMs: Double? {
         if let n = double { return n }
         guard let s = string else { return nil }
         return JSON.epochCache.value(for: s) {
@@ -67,11 +67,11 @@ enum JSON: Codable, Sendable, Equatable {
     nonisolated(unsafe) private static let isoNoFrac = ISO8601DateFormatter()
 
     /// Parses with JSONSerialization, several times faster than a Codable decode of this enum.
-    static func parse(_ data: Data) throws -> JSON {
+    public static func parse(_ data: Data) throws -> JSON {
         JSON(any: try JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed]))
     }
 
-    init(any value: Any) {
+    public init(any value: Any) {
         switch value {
         case let n as NSNumber:
             self = CFGetTypeID(n) == CFBooleanGetTypeID() ? .bool(n.boolValue) : .number(n.doubleValue)
@@ -84,7 +84,7 @@ enum JSON: Codable, Sendable, Equatable {
 
     /// Writes the bytes directly: many times faster than JSONEncoder for this enum, which
     /// matters for the saved shell of a big linked environment.
-    func encoded() -> Data {
+    public func encoded() -> Data {
         var out: [UInt8] = []
         out.reserveCapacity(256)
         write(to: &out)
@@ -141,12 +141,12 @@ enum JSON: Codable, Sendable, Equatable {
 }
 
 extension JSON: ExpressibleByStringLiteral, ExpressibleByDictionaryLiteral, ExpressibleByArrayLiteral, ExpressibleByBooleanLiteral {
-    init(stringLiteral value: String) { self = .string(value) }
-    init(dictionaryLiteral elements: (String, JSON)...) {
+    public init(stringLiteral value: String) { self = .string(value) }
+    public init(dictionaryLiteral elements: (String, JSON)...) {
         self = .object(Dictionary(elements, uniquingKeysWith: { _, b in b }))
     }
-    init(arrayLiteral elements: JSON...) { self = .array(elements) }
-    init(booleanLiteral value: Bool) { self = .bool(value) }
+    public init(arrayLiteral elements: JSON...) { self = .array(elements) }
+    public init(booleanLiteral value: Bool) { self = .bool(value) }
 }
 
 /// A small thread-safe memo of ISO timestamp → epoch ms.

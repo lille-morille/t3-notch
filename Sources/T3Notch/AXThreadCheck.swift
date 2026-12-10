@@ -49,7 +49,7 @@ enum AXThreadCheck {
             ]],
             "projects": [["id": "p0", "title": "Project", "workspaceRoot": "/tmp/p0"]],
         ]])
-        store.focusedThreadId = Store.key("demo", "t0")
+        store.focusedThreadId = ChatKey.make("demo", "t0")
         try? await Task.sleep(for: .seconds(1.5))
         say("Accessibility \(AXIsProcessTrusted() ? "granted" : "not granted")")
 

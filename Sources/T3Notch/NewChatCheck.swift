@@ -125,7 +125,7 @@ enum NewChatCheck {
 private func chosenModel(_ rule: String?, rpc: RPCClient) async throws -> NewChatModel? {
     guard let rule else { return nil }
     let providers = try await rpc.call("server.getConfig", [:])["providers"].array ?? []
-    let model = Store.ruleModels(providers, rules: rule).first.flatMap { Store.offered($0, in: providers) }
+    let model = NewChatOptions.ruleModels(providers, rules: rule).first.flatMap { NewChatOptions.offered($0, in: providers) }
     print(model.map { "model: \($0.label) (\($0.instanceId)/\($0.slug)\($0.effort.map { " " + $0 } ?? ""))" }
           ?? "model: \"\(rule)\" is not offered: the project's default")
     return model

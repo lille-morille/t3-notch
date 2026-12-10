@@ -87,7 +87,7 @@ enum IdleCheck {
             "projects": .array((0..<5).map { .object(["id": .string("p\($0)"), "title": .string("Project \($0)"),
                                                       "workspaceRoot": .string("/tmp/p\($0)")]) }),
         ]])
-        store.focusedThreadId = Store.key("demo", "t0")
+        store.focusedThreadId = ChatKey.make("demo", "t0")
         // Let the first layout, the dot's entry and the timers' first run pass.
         try? await Task.sleep(for: .seconds(3))
         let length = seconds

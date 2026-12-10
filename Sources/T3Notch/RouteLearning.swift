@@ -1,24 +1,6 @@
 import AppKit
 import Foundation
 
-/// One routed selection as the app saw it: enough to replay it in the eval
-/// (`--route-check`, the case format of scripts/route-check/cases.json).
-struct RouteTrace: Sendable {
-    var selection: RouteSelection
-    /// The chats the model chose from, new chats too.
-    var chats: [RouteChat]
-    var signals: RouteCaseSignals
-    var lastOpened: String
-    /// The answer the landing used, or the last one shown; nil when no call was made.
-    var answer: RouteAnswer?
-    /// A hard match chose the chat, with no call.
-    var hard = false
-    /// Strong local evidence chose the chat, with no call (`RouteCaseSignals.localGuess`).
-    var local = false
-    var rules: String?
-    var at = Date()
-}
-
 /// What routing learns, kept on this Mac only, in the private eval folder
 /// (`~/.local/share/t3-notch/route-eval/`, folders 700, files 600):
 /// - `learned/cases.json`: each selection that landed, as an eval case. A chat picked by hand
@@ -32,7 +14,7 @@ enum RouteLearning {
     static let maxLearned = 300
     static let maxSends = 50
 
-    enum Kind: String { case corrected, chosen, accepted }
+    typealias Kind = RouterLanding.Kind
 
     /// The line the agent gets with a note the model routed (`Store.agentNote`).
     static let agentNote = "T3 Notch's automatic routing chose this chat for the selection. If the user says it is the "

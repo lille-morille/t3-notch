@@ -75,7 +75,7 @@ extension Store {
         lastSendError = nil
         let rpc = source.rpc
         let sideId = UUID().uuidString.lowercased()
-        let sideKey = Self.key(source.environmentId, sideId)
+        let sideKey = ChatKey.make(source.environmentId, sideId)
         func discard() async {
             _ = try? await rpc.call("orchestration.dispatchCommand",
                                     ["type": "thread.delete", "commandId": .string(UUID().uuidString.lowercased()),
