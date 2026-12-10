@@ -1,0 +1,221 @@
+import AppKit
+import NotchRouter
+
+/// `T3Notch --status-check <dir>`: puts fake chats in the store and checks the states that the
+/// list, the counts and the ear show, against T3's sidebar rules:
+///
+/// - Child chats (`ChildWaits`): a subagent's approval or user-only question, a chain of
+///   subagents, a side chat, a task delegated from another environment, and the cases T3 leaves
+///   out (a question the coordinator answers, a provider-native subagent, a child whose run
+///   ended). The parent waits and counts once; ⏎ on it opens the child.
+///
+/// It writes `status.txt` and pictures of the list in `<dir>`, and quits. It connects to nothing.
+@MainActor
+enum StatusCheck {
+    static var dir: URL? {
+        let args = CommandLine.arguments
+        guard let i = args.firstIndex(of: "--status-check"), args.indices.contains(i + 1) else { return nil }
+        return URL(fileURLWithPath: args[i + 1])
+    }
+
+    private static var keep: [AnyObject] = []
+    private static let stamps = ISO8601DateFormatter()
+
+    static func startIfAsked() -> Bool {
+        guard let dir else { return false }
+        Store.demo = true
+        DispatchQueue.main.async { Task { await run(dir) } }
+        return true
+    }
+
+    private static func say(_ line: String) {
+        print("status-check: \(line)")
+        fflush(stdout)
+    }
+
+    private static func run(_ dir: URL) async {
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        OverlayUIState.remembersDot = false
+        let store = Store()
+        let panel = PanelController(store: store)
+        panel.ui.dotHiddenByUser = false
+        let dot = StatusDotController(store: store, ui: panel.ui, onClick: {}, onRightClick: {})
+        keep = [store, panel, dot]
+        store.demoConnect()
+        store.demoApply(["kind": "snapshot", "snapshot": [
+            "snapshotSequence": .number(1), "threads": [],
+            "projects": [["id": "p0", "title": "Notch", "workspaceRoot": "/tmp/notch"],
+                         ["id": "p1", "title": "Router", "workspaceRoot": "/tmp/router"]],
+        ]])
+        var failures: [String] = []
+        failures += await childWaits(store, panel, dir)
+        let text = failures.isEmpty ? "status check passed\n" : failures.map { "FAIL: \($0)" }.joined(separator: "\n") + "\n"
+        try? text.write(to: dir.appendingPathComponent("status.txt"), atomically: true, encoding: .utf8)
+        print(text, terminator: "")
+        exit(failures.isEmpty ? 0 : 1)
+    }
+
+    // MARK: Fake chats
+
+    /// A chat as T3's shell stream sends it. `status` "idle" is a run that ended ("completed").
+    private static func chat(_ id: String, _ title: String, status: String = "idle", minutesAgo: Double = 5,
+                             _ more: [String: JSON] = [:]) -> JSON {
+        let stamp = JSON.string(stamps.string(from: Date().addingTimeInterval(-minutesAgo * 60)))
+        let runs: Set<String> = ["preparing", "starting", "running", "waiting"]
+        let status = status == "idle" ? "completed" : status
+        var o: [String: JSON] = [
+            "id": .string(id), "title": .string(title), "projectId": "p0", "providerInstanceId": "claudeAgent",
+            "lineage": ["parentThreadId": .null], "createdAt": stamp, "updatedAt": stamp, "latestUserMessageAt": stamp,
+            "latestRunId": .string("run-\(id)"), "latestRunStartedAt": stamp,
+            "latestRunCompletedAt": runs.contains(status) ? .null : stamp,
+            "status": .string(status), "activityRunStatus": runs.contains(status) ? .string(status) : .null,
+            "deletedAt": .null, "archivedAt": .null, "settledAt": .null, "pinnedAt": .null, "branch": .null,
+            "pendingRuntimeRequest": .null,
+        ]
+        o.merge(more) { $1 }
+        return .object(o)
+    }
+
+    private static func request(_ id: String, _ kind: String, userOnly: Bool = false) -> JSON {
+        var o: [String: JSON] = ["id": .string("r-\(id)"), "kind": .string(kind), "blocking": true,
+                                 "createdAt": .string(stamps.string(from: Date()))]
+        if userOnly { o["userOnly"] = true }
+        return .object(o)
+    }
+
+    private static func subagent(of parent: String, _ more: [String: JSON] = [:]) -> [String: JSON] {
+        ["lineage": ["parentThreadId": .string(parent), "relationshipToParent": "subagent"]].merging(more) { $1 }
+    }
+
+    private static func put(_ store: Store, _ t: JSON, env: String = "demo") {
+        store.demoApply(["kind": "thread.updated", "location": "active", "thread": t], environmentId: env,
+                        label: env == "demo" ? nil : "Server")
+    }
+
+    private static func remove(_ store: Store, _ id: String, env: String = "demo") {
+        store.demoApply(["kind": "thread.removed", "threadId": .string(id)], environmentId: env)
+    }
+
+    private static func key(_ id: String, env: String = "demo") -> String { ChatKey.make(env, id) }
+
+    // MARK: 1. Child chats
+
+    private static func childWaits(_ store: Store, _ panel: PanelController, _ dir: URL) async -> [String] {
+        var failures: [String] = []
+        let soon = JSON.string(stamps.string(from: Date().addingTimeInterval(3600)))
+        let before = JSON.string(stamps.string(from: Date().addingTimeInterval(-60)))
+        // The child comes before its parent, as a snapshot may send them.
+        put(store, chat("c1", "Subagent: run the tests", status: "running", subagent(of: "p1", ["pendingRuntimeRequest": request("c1", "approval")])))
+        put(store, chat("p1", "Ship the release", minutesAgo: 30))
+        put(store, chat("p2", "Fix the flaky test", minutesAgo: 31))
+        put(store, chat("c2", "Subagent: read the logs", status: "running", subagent(of: "p2", ["pendingRuntimeRequest": request("c2", "user_input")])))
+        put(store, chat("p3", "Pick a name", minutesAgo: 32))
+        put(store, chat("c3", "Subagent: ask Henrik", status: "running", subagent(of: "p3", ["pendingRuntimeRequest": request("c3", "user_input", userOnly: true)])))
+        put(store, chat("p4", "Port the router", minutesAgo: 33))
+        put(store, chat("c4", "Subagent: plan", status: "running", subagent(of: "p4")))
+        put(store, chat("c5", "Subagent of a subagent", status: "running", subagent(of: "c4", ["pendingRuntimeRequest": request("c5", "approval")])))
+        put(store, chat("p6", "Write the docs", minutesAgo: 34))
+        put(store, chat("s6", "Side chat", status: "running", ["lineage": ["parentThreadId": "p6", "sideChat": true],
+                                                              "pendingRuntimeRequest": request("s6", "user_input")]))
+        put(store, chat("p7", "Clean the cache", minutesAgo: 35))
+        put(store, chat("c7", "Provider subagent", status: "running", subagent(of: "p7", ["creationSource": "provider",
+                                                                                          "pendingRuntimeRequest": request("c7", "approval")])))
+        put(store, chat("c7b", "Subagent that ended", subagent(of: "p7", ["pendingRuntimeRequest": request("c7b", "approval")])))
+        put(store, chat("p8", "Deploy to the server", minutesAgo: 36))
+        put(store, chat("d8", "Delegated: deploy", status: "running", ["delegatedFrom": ["environmentId": "demo", "threadId": "p8"],
+                                                                        "pendingRuntimeRequest": request("d8", "approval")]), env: "remote")
+        put(store, chat("p9", "Review the branch", minutesAgo: 37))
+        for c in ["c9a", "c9b"] {
+            put(store, chat(c, "Subagent: review", status: "running", subagent(of: "p9", ["pendingRuntimeRequest": request(c, "approval")])))
+        }
+        put(store, chat("p10", "Snoozed chat", minutesAgo: 38, ["snoozedUntil": soon, "snoozedAt": before]))
+        put(store, chat("c10", "Subagent: migrate", status: "running", subagent(of: "p10", ["pendingRuntimeRequest": request("c10", "approval")])))
+        put(store, chat("w0", "Make the notch calm", status: "running", minutesAgo: 1))
+        store.focusedThreadId = key("w0")
+        try? await Task.sleep(for: .seconds(0.5))
+
+        let states: [(String, String, Store.ChatState?)] = [
+            ("a subagent's approval", "p1", .approval),
+            ("a subagent's question the coordinator answers", "p2", nil),
+            ("a subagent's question only you can answer", "p3", .input),
+            ("a subagent of a subagent: the top chat", "p4", .approval),
+            ("a subagent of a subagent: the middle one", "c4", .approval),
+            ("a side chat's question", "p6", .input),
+            ("a provider-native subagent, and a child whose run ended", "p7", nil),
+            ("a task delegated to another environment", "p8", .approval),
+            ("two subagents", "p9", .approval),
+            ("a snoozed chat whose subagent asks", "p10", .approval),
+        ]
+        for (name, id, want) in states {
+            let got = store.threads[key(id)].flatMap(Store.chatState)
+            if got != want { failures.append("child waits, \(name): \(got.map { "\($0)" } ?? "no state") instead of \(want.map { "\($0)" } ?? "no state")") }
+        }
+        let waiting = Set(["p1", "p3", "p4", "p6", "p8", "p9", "p10"].map { key($0) })
+        if Set(store.waiting) != waiting {
+            failures.append("child waits, ear count: \(store.waiting.sorted()) instead of \(waiting.sorted())")
+        }
+        let counts = store.otherCounts()
+        if counts.approve != 5 || counts.question != 2 {
+            failures.append("child waits, top row: \(counts.approve) to approve and \(counts.question) questions, not 5 and 2")
+        }
+        let listed = store.sidebarThreads.compactMap { $0["key"].string }
+        if listed.contains(key("d8", env: "remote")) { failures.append("child waits: the delegated task has its own row in the list") }
+        if listed.contains(where: { $0.contains("/c") || $0.contains("/s6") }) { failures.append("child waits: a child chat has its own row") }
+        for (parent, child) in [("p1", "c1"), ("p4", "c5"), ("p6", "s6"), ("p8", "d8")] {
+            let want = child == "d8" ? key(child, env: "remote") : key(child)
+            if store.chatToOpen(key(parent)) != want { failures.append("child waits, ⏎ on \(parent): opens \(store.chatToOpen(key(parent))), not \(want)") }
+        }
+        if store.chatToOpen(key("w0")) != key("w0") { failures.append("child waits: ⏎ on a chat without a child opens another chat") }
+        if store.threads[key("p9")]?[ChildWaits.countField].double != 2 { failures.append("child waits: p9 does not say two children ask") }
+
+        // Pictures: the list with the parents.
+        panel.expand(cause: "check")
+        try? await Task.sleep(for: .seconds(0.6))
+        panel.setPicker(true)
+        try? await Task.sleep(for: .seconds(1.2))
+        save(panel, dir.appendingPathComponent("1a-child-waits.png"))
+        panel.ui.picker.query = "Review"
+        try? await Task.sleep(for: .seconds(0.8))
+        save(panel, dir.appendingPathComponent("1a-two-children.png"))
+        panel.ui.picker.query = ""
+        panel.setPicker(false)
+        panel.hide(cause: "check")
+        try? await Task.sleep(for: .seconds(0.6))
+
+        // Answered: the child's request goes, and so does the parent's wait.
+        put(store, chat("c1", "Subagent: run the tests", status: "running", subagent(of: "p1")))
+        remove(store, "d8", env: "remote")
+        remove(store, "c5")
+        try? await Task.sleep(for: .seconds(0.3))
+        for id in ["p1", "p4", "c4", "p8"] where store.threads[key(id)].flatMap(Store.chatState) == .approval {
+            failures.append("child waits, \(id) after its child's request went: still waits")
+        }
+        if store.waiting.contains(key("p1")) { failures.append("child waits: p1 still in the ear count after the answer") }
+        if store.threads[key("p8")]?[ChildWaits.requestField] != .null { failures.append("child waits: p8 keeps its mark") }
+        say("child waits: \(states.count) states, the ear count, the top row, ⏎ and the answer checked")
+        for id in ["c1", "p1", "p2", "c2", "p3", "c3", "p4", "c4", "p6", "s6", "p7", "c7", "c7b", "p8", "p9", "c9a", "c9b", "p10", "c10"] {
+            remove(store, id)
+        }
+        return failures
+    }
+
+    // MARK: Pictures
+
+    /// The island's window from the screen, or as it draws itself without Screen Recording.
+    private static func save(_ panel: PanelController, _ url: URL) {
+        let capture = Process()
+        capture.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+        capture.arguments = ["-x", "-o", "-l", String(panel.panel.windowNumber), url.path]
+        if (try? capture.run()) != nil {
+            capture.waitUntilExit()
+            if capture.terminationStatus == 0, let image = NSImage(contentsOf: url), image.isValid {
+                say("saved \(url.lastPathComponent)")
+                return
+            }
+        }
+        guard let view = panel.panel.contentView, let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
+        view.cacheDisplay(in: view.bounds, to: rep)
+        try? rep.representation(using: .png, properties: [:])?.write(to: url)
+        say("saved \(url.lastPathComponent) (drawn, no glass)")
+    }
+}

@@ -104,7 +104,15 @@ struct ThreadRow: View {
         if isNewChat {
             Image(systemName: "plus").font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
         } else if let (label, color) = status {
-            Text(label).font(.system(size: 12, weight: .medium)).foregroundStyle(color)
+            HStack(spacing: 3) {
+                // The request is a child chat's (`ChildWaits`): a branch, and how many when more than one.
+                if Store.waitsViaChild(thread) {
+                    Image(systemName: "arrow.triangle.branch").font(.system(size: 10, weight: .semibold))
+                    if let n = thread[ChildWaits.countField].double, n > 1 { Text("\(Int(n))").monospacedDigit() }
+                }
+                Text(label)
+            }
+            .font(.system(size: 12, weight: .medium)).foregroundStyle(color)
         } else if let ms = Store.activityMs(thread) {
             Text(Self.elapsed(since: ms, now: now)).font(.system(size: 12)).monospacedDigit()
                 .foregroundStyle(.secondary)

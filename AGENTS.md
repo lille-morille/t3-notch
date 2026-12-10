@@ -69,6 +69,14 @@ animate `NotchShape.progress` only. The body starts as the whole closed bar (the
   stays event based (`unseenReply`, `doneElsewhere`). `--header-live [--titles]` prints, on the real chats
   and read-only, how many chats each place shows other than the rules before it. The header pass of the ear
   check checks each place on fixtures.
+- Child chats (`ChildWaits.swift`, T3's `pendingSubagentRequestsByThread`): a subagent's approval or
+  user-only question, a side chat's request and a task delegated from another environment mark the parent row
+  with T3's field `pendingSubagentRequest`, which `chatState` reads. The marks are kept in `Store.setRow`
+  from the chats that ask, not from a pass over all chats, and the saved copy of the rows leaves them out
+  (`ChildWaits.plain`). A delegated task whose parent is in the list shows under it (`listed`). A row, the
+  ear or the elsewhere row that waits only through a child opens that child (`Store.chatToOpen`); the row
+  shows a branch, and a number when more than one child asks. `--status-check <dir>` checks the states,
+  counts and pictures of the list on fixtures, and writes `status.txt`.
 - `Sources/T3Notch/EarCheck.swift`: `--ear-check <dir> [--ear-variant a|b|c|d|all] [--ear-no-film]` puts the
   ear and the island through every motion that involves the ear (dot, count, notice, open, close, peek) on a
   fake store, measures the black shape's reach on each frame of the display (120 a second; from pixels for

@@ -2360,7 +2360,7 @@ final class PanelController {
             return
         }
         withAnimation(Motion.content) {
-            store.focusedThreadId = rows[ui.picker.index]["key"].string
+            store.focusedThreadId = rows[ui.picker.index]["key"].string.map(store.chatToOpen)
             ui.pickerOpen = false
             ui.picker.query = ""
         }
