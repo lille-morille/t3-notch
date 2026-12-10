@@ -70,11 +70,9 @@ final class Store {
         rows[key] = row
         routeIndex.set(key, row)
         if key == focusedThreadId { targetRevision &+= 1 }
-        let waits = row.map { Self.waits($0) } ?? false
-        if waits != waitingKeys.contains(key) {
-            if waits { waitingKeys.insert(key) } else { waitingKeys.remove(key) }
-            waitingRevision &+= 1
-        }
+        let now = Date().timeIntervalSince1970 * 1000
+        updateWaiting(key, row, now: now)
+        noteSnooze(key, row, now: now)
         if lastOpenedKnown {
             let at = row.flatMap(Self.openedAt)
             if let at, at > lastOpened?.at ?? .distantPast { lastOpened = (key, at) }
@@ -97,6 +95,8 @@ final class Store {
             waitingKeys = waits
             waitingRevision &+= 1
         }
+        snoozeEnds = rows.compactMapValues { $0["snoozedUntil"].epochMs.flatMap { $0 > now ? $0 : nil } }
+        scheduleSnoozeTimer()
         lastOpenedKnown = false
     }
 
@@ -117,6 +117,61 @@ final class Store {
         var own = t
         if case .object(var o) = t { o[ChildWaits.requestField] = nil; own = .object(o) }
         return chatState(own) != state
+    }
+
+    private func updateWaiting(_ key: String, _ row: JSON?, now: Double) {
+        let waits = row.map { Self.waits($0, now: now) } ?? false
+        if waits != waitingKeys.contains(key) {
+            if waits { waitingKeys.insert(key) } else { waitingKeys.remove(key) }
+            waitingRevision &+= 1
+        }
+    }
+
+    // MARK: Snoozes that end
+
+    /// When each chat's snooze ends, in ms, for the chats snoozed now, kept with each change to
+    /// `rows`. A snooze ends with no change to the row, so one timer fires at the next end and
+    /// takes the chat back into the ear's count, the counts and the list's active part
+    /// (`snoozesEnded`), as T3's `useSnoozeWakeClock` does. No polling.
+    @ObservationIgnored private var snoozeEnds: [String: Double] = [:]
+    @ObservationIgnored private var snoozeTimer: Timer?
+    @ObservationIgnored private var snoozeTimerAt: Double?
+    /// When the snooze timer fires next, in ms; nil for none.
+    var snoozeTimerAtForCheck: Double? { snoozeTimer?.isValid == true ? snoozeTimerAt : nil }
+
+    private func noteSnooze(_ key: String, _ row: JSON?, now: Double) {
+        let end = row?["snoozedUntil"].epochMs.flatMap { $0 > now ? $0 : nil }
+        let old = snoozeEnds[key]
+        guard old != end else { return }
+        snoozeEnds[key] = end
+        if let end, end < snoozeTimerAt ?? .infinity { scheduleSnoozeTimer() }
+        else if old != nil, old == snoozeTimerAt { scheduleSnoozeTimer() }
+    }
+
+    private func scheduleSnoozeTimer() {
+        snoozeTimer?.invalidate()
+        snoozeTimer = nil
+        snoozeTimerAt = snoozeEnds.values.min()
+        guard let next = snoozeTimerAt else { return }
+        let timer = Timer(fire: Date(timeIntervalSince1970: next / 1000 + 0.05), interval: 0, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated { self?.snoozesEnded() }
+        }
+        timer.tolerance = 0.5
+        RunLoop.main.add(timer, forMode: .common)
+        snoozeTimer = timer
+    }
+
+    /// The snoozes that have ended: their chats count again. Also after sleep, when the timer
+    /// may fire late.
+    func snoozesEnded() {
+        let now = Date().timeIntervalSince1970 * 1000
+        let ended = snoozeEnds.filter { $0.value <= now }.map(\.key)
+        for key in ended {
+            snoozeEnds[key] = nil
+            updateWaiting(key, rows[key], now: now)
+        }
+        if !ended.isEmpty { shellVersion &+= 1 }
+        scheduleSnoozeTimer()
     }
 
     /// What routing reads of each chat, kept with each change to `rows`.
@@ -853,7 +908,10 @@ if doneElsewhere.count >= 2 { return DotCause(words: "\(doneElsewhere.count) cha
         checkPresence()
         // A socket to another machine is dead after sleep, and says so only 40 s later.
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in self?.linked.values.forEach { $0.reconnectNow() } }
+            Task { @MainActor in
+                self?.linked.values.forEach { $0.reconnectNow() }
+                self?.snoozesEnded()
+            }
         }
         presenceTimer = Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.checkPresence() }

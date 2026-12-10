@@ -10,6 +10,7 @@ import NotchRouter
 ///   ended). The parent waits and counts once; ⏎ on it opens the child.
 /// - Finished chats not seen (`Store.finishedUnseen`, T3's "Done"): a muted check, which goes
 ///   when T3 or the island shows the chat.
+/// - Snoozes that end: the ear's count and the top row's counts change at the end, from one timer.
 ///
 /// It writes `status.txt` and pictures of the list in `<dir>`, and quits. It connects to nothing.
 @MainActor
@@ -52,6 +53,7 @@ enum StatusCheck {
         var failures: [String] = []
         failures += await childWaits(store, panel, dir)
         failures += await finishedUnseen(store, panel, dir)
+        failures += await snoozeEnds(store)
         let text = failures.isEmpty ? "status check passed\n" : failures.map { "FAIL: \($0)" }.joined(separator: "\n") + "\n"
         try? text.write(to: dir.appendingPathComponent("status.txt"), atomically: true, encoding: .utf8)
         print(text, terminator: "")
@@ -252,6 +254,36 @@ enum StatusCheck {
         try? await Task.sleep(for: .seconds(0.6))
         for (_, t, _) in cases { remove(store, t["id"].string ?? "") }
         say("done: \(cases.count) cases, a picture, and the check going on an open")
+        return failures
+    }
+
+    // MARK: 3. Snoozes that end
+
+    /// A snooze ends with no change to the row: the one timer takes the chat back into the ear's
+    /// count and the top row's counts at its end, and then waits for the next end.
+    private static func snoozeEnds(_ store: Store) async -> [String] {
+        var failures: [String] = []
+        func at(_ seconds: Double) -> JSON { .string(stamps.string(from: Date().addingTimeInterval(seconds))) }
+        let ends = (question: Date().addingTimeInterval(2), work: Date().addingTimeInterval(3.5))
+        // A question asked before the snooze stays hidden until the snooze ends, as in T3.
+        put(store, chat("z1", "Snoozed question", status: "running", ["snoozedAt": at(-60), "snoozedUntil": .string(stamps.string(from: ends.question)),
+                                                                     "pendingRuntimeRequest": ["id": "r-z1", "kind": "user_input", "blocking": true, "createdAt": at(-120)]]))
+        put(store, chat("z2", "Snoozed work", status: "running", ["snoozedAt": at(-60), "snoozedUntil": .string(stamps.string(from: ends.work))]))
+        put(store, chat("w0", "Make the notch calm", status: "running", minutesAgo: 1))
+        store.focusedThreadId = key("w0")
+        try? await Task.sleep(for: .seconds(0.2))
+        let working = store.otherCounts().working
+        if store.waiting.contains(key("z1")) { failures.append("snooze: the snoozed question counts before its end") }
+        func near(_ a: Double?, _ b: Date) -> Bool { a.map { abs($0 / 1000 - b.timeIntervalSince1970) < 1 } ?? false }
+        if !near(store.snoozeTimerAtForCheck, ends.question) { failures.append("snooze: the timer is not set for the first end") }
+        while Date() < ends.question.addingTimeInterval(0.6) { try? await Task.sleep(for: .milliseconds(50)) }
+        if !store.waiting.contains(key("z1")) { failures.append("snooze: the ear does not count the question 0.6 s after its snooze ended") }
+        if !near(store.snoozeTimerAtForCheck, ends.work) { failures.append("snooze: the timer is not set for the next end") }
+        while Date() < ends.work.addingTimeInterval(0.6) { try? await Task.sleep(for: .milliseconds(50)) }
+        if store.otherCounts().working != working + 1 { failures.append("snooze: the top row does not count the work 0.6 s after its snooze ended") }
+        if store.snoozeTimerAtForCheck != nil { failures.append("snooze: a timer is left with no snooze") }
+        for id in ["z1", "z2"] { remove(store, id) }
+        say("snooze: the ear and the top row count each chat at its snooze end, one timer at a time")
         return failures
     }
 
