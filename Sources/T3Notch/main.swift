@@ -356,6 +356,8 @@ MainActor.assumeIsolated { ComposerLive.runIfAsked() }
 // `--route-messages-live <seconds>` reads routing's candidate chats' latest messages, read-only, and quits.
 MainActor.assumeIsolated { RouteMessagesLive.runIfAsked() }
 MainActor.assumeIsolated { RouteFootprintLive.runIfAsked() }
+// `--route-origin-check <folder>` checks content origin on made-up cases and quits (RouteOriginCheck.swift).
+RouteOriginCheck.runIfAsked()
 // `--search-snapshot` saves the real chat list for the ⌘K search's eval, read-only; `--search-eval` and
 // `--search-tune` score and tune the ranker on the cases, and quit (see SearchEval.swift).
 MainActor.assumeIsolated { SearchEval.runIfAsked() }

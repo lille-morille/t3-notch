@@ -26,15 +26,18 @@ public struct RouterCapture: @unchecked Sendable {
     /// What a dev-instrumented app says about itself: a hard match when it names one chat.
     public var devContext: DevContext?
     public var sourceFile: String?
+    /// The selected text, read on this device: matched against the chats' recent messages
+    /// (`RouteOrigin`), never sent.
+    public var pickedText: String?
 
     public init(image: CGImage? = nil, jpeg: Data? = nil, app: String? = nil, window: String? = nil, host: String? = nil,
                 path: String? = nil, element: String? = nil, pickedBy: String? = nil, screenText: String? = nil,
                 shownChat: String? = nil, devContext: DevContext? = nil, sourceFile: String? = nil,
-                bundleID: String? = nil, scheme: String? = nil) {
+                bundleID: String? = nil, scheme: String? = nil, pickedText: String? = nil) {
         self.image = image; self.jpeg = jpeg; self.app = app; self.window = window; self.host = host; self.path = path
         self.element = element; self.pickedBy = pickedBy; self.screenText = screenText; self.shownChat = shownChat
         self.devContext = devContext; self.sourceFile = sourceFile
-        self.bundleID = bundleID; self.scheme = scheme
+        self.bundleID = bundleID; self.scheme = scheme; self.pickedText = pickedText
     }
 }
 
@@ -281,6 +284,23 @@ public final class RouterSession {
 
     /// For the log: the pick, whether it is the last opened chat, the last opened chat's score
     /// and rank, and what the card makes of it.
+    /// Content origin (`RouteOrigin.match`), nil when no chat holds a token. The log gets counts
+    /// and the best chat's id only.
+    nonisolated static func origin(_ picked: RouteOrigin.Text, _ chats: [String: RouteOrigin.Text], log: Bool) -> [String: RouteOrigin.Hit]? {
+        let t = ContinuousClock.now
+        let hits = RouteOrigin.match(picked: picked, chats: chats)
+        if log {
+            let us = Int(((ContinuousClock.now - t) / .microseconds(1)).rounded())
+            let best = hits.max { ($0.value.level, $0.value.runs, $0.value.score) < ($1.value.level, $1.value.runs, $1.value.score) }
+            Router.log.note("""
+                origin match \(us) us, tokens=\(picked.tokens.count) runs=\(picked.runs.count) indexed=\(chats.count) \
+                holders=\(hits.count) best=\(Router.short(best?.key)) count=\(best?.value.count ?? 0) of=\(best?.value.of ?? 0) \
+                shared=\(best?.value.runs ?? 0) level=\(best.map { "\($0.value.level)" } ?? "none")
+                """)
+        }
+        return hits.isEmpty ? nil : hits
+    }
+
     nonisolated static func verdictFacts(_ a: RouteAnswer, lastOpened: String) -> String {
         let p = a.probabilities[a.pick] ?? 0
         let lo = a.probabilities[lastOpened] ?? 0
@@ -316,8 +336,11 @@ public final class RouterSession {
         let marks = footprints.map { index in chats.reduce(into: [String: RouteFootprint]()) { $0[$1.key] = index.footprints[$1.key] } }
         let hint = RouteSelection(jpeg: nil, appName: c.app, windowTitle: c.window, host: c.host, path: c.path, element: c.element,
                                   pickedBy: c.pickedBy, screenText: c.screenText, devContext: c.devContext,
-                                  sourceFile: c.sourceFile)
+                                  sourceFile: c.sourceFile, pickedText: c.pickedText)
         let picture = c
+        // The candidates' message tokens and runs read so far, for content origin; read again
+        // after the loads still going.
+        let originNow = messages?.origin(chats)
         setPrior(RouterPrior())
         early = Task.detached(priority: .userInitiated) {
             // The routing memory is read here, off the main thread.
@@ -336,6 +359,8 @@ public final class RouterSession {
                     medium=\(hits.values.filter { $0.level == .medium }.count)
                     """)
             }
+            let picked = RouteOrigin.Text(hint.pickedText ?? "")
+            if eval == nil, let originNow { quick.signals.origin = Self.origin(picked, originNow, log: false) }
             let guess = eval == nil ? quick.signals.localGuess().map(RouteAnswer.guess) : nil
             await MainActor.run { [weak self] in
                 guard let self, self.generation == mine else { return }
@@ -361,12 +386,13 @@ public final class RouterSession {
             var chats = chats
             if let ready, eval == nil {
                 _ = await valueOf(ready, within: RouteMessages.wait)
-                if let (filled, hosts) = await MainActor.run(body: { [weak self] in
-                    self?.messages.map { ($0.fill(chats), $0.hosts(chats)) }
+                if let (filled, hosts, origin) = await MainActor.run(body: { [weak self] in
+                    self?.messages.map { ($0.fill(chats), $0.hosts(chats), $0.origin(chats)) }
                 }) {
                     chats = filled
                     found.signals.linked = RouteSignals.linked(hint, chats: chats, now: clock.now())
                     found.signals.host = RouteSignals.hosted(hint, hosts: hosts)
+                    found.signals.origin = Self.origin(picked, origin, log: true)
                 }
             }
             Router.log.note("""
@@ -491,6 +517,11 @@ public final class RouterSession {
         // read again when the anchor comes.
         guard intent == nil, earlyOutcome != nil, mayChange, let s = selection,
               text.split(whereSeparator: \.isWhitespace).count >= tuning.minWords else { return }
+        // "Should I send this?" says nothing about where it goes: no read, the anchor stays.
+        guard RouterIntent.carriesRoute(text) else {
+            Router.log.note("note not read: no word that names a place, words=\(text.split(whereSeparator: \.isWhitespace).count)")
+            return
+        }
         var with = s
         with.comment = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let (model, chats, last, now) = (self.model, sentChats ?? self.chats, lastOpened, clock.now())
@@ -626,7 +657,7 @@ public final class RouterSession {
             : (routedTo.map { $0 != destination } ?? false) ? .corrected : .chosen
         Router.log.note("""
             landed \(kind.rawValue) at=\(Router.short(destination)) \
-            lastOpened=\(destination == self.lastOpened) \
+            routed=\(Router.short(routedTo)) lastOpened=\(destination == self.lastOpened) \
             modelPick=\(Router.short(t.answer?.pick)) hard=\(t.hard) \
             local=\(t.local)
             """)

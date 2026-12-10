@@ -32,7 +32,11 @@ struct Pick: Equatable {
     var source: PickSource
 }
 
-/// What routing may know about a pick before its call. No page text beyond a label.
+/// The text Vision read off a pick's picture, handed across threads once (`PickFacts.pickedText`).
+private final class SeenText: @unchecked Sendable { var text: String? }
+
+/// What routing may know about a pick before its call. The model gets no page text beyond a
+/// label; the selected text (`pickedText`) stays on this Mac.
 struct PickFacts: Sendable {
     var app: String?
     var window: String?
@@ -43,6 +47,9 @@ struct PickFacts: Sendable {
     var devContext: DevContext?
     /// Raw source file path (`file:line:col`) from framework dev hooks, if present.
     var sourceFile: String?
+    /// The selected text, read on this Mac: the page element's text from the extension, else
+    /// Vision on the picture. For content origin (`RouteOrigin`) only: never sent.
+    var pickedText: String?
     /// How the pick was made (`PickSource`'s raw value).
     var pickedBy: String?
     /// How long the page address took to read; nil when it was not read.
@@ -542,6 +549,15 @@ final class ScreenPicker {
         // For routing: the page element's label, nearest components and source file (no page text).
         let node = inWindow ? dom(for: rect) : nil
         let label = inWindow ? label(for: rect) : nil
+        // The selected text, for content origin: Vision on the picture (this Mac only, 50 to 100 ms
+        // on a note-sized selection), beside the address read. The page's own text wins when the
+        // extension gives it.
+        let seen = SeenText()
+        let ocr = DispatchGroup()
+        // A picture of more than 4 megapixels is a window or more, not one piece of text.
+        if image.width * image.height <= 4_000_000 {
+            DispatchQueue.global(qos: .userInitiated).async(group: ocr) { seen.text = ScreenText.text(in: picture.image) }
+        }
         DispatchQueue.global(qos: .userInitiated).async {
             let reading = ContinuousClock.now
             let url = web.flatMap { ref -> URL? in
@@ -559,6 +575,8 @@ final class ScreenPicker {
                                                  source: page?["source"] as? String)
             facts.devContext = DevContext.parse(page?["devContext"])
             facts.sourceFile = page?["source"] as? String
+            let own = (page?["text"] as? String).flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }
+            facts.pickedText = own ?? (ocr.wait(timeout: .now() + 0.3) == .success ? seen.text : nil)
             let answer = facts
             DispatchQueue.main.async { MainActor.assumeIsolated { done(picture.image, answer) } }
         }

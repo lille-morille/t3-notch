@@ -1,0 +1,14 @@
+[
+ {"text": "Both fixes are in: #412 and #389 are merged. The release waits on #77.", "tokens": ["#389", "#412"], "runs": 11},
+ {"text": "Set Orchard.BillingService to read REPLICA_URL from the vault, then rerun ./scripts/seed-db.sh.", "tokens": ["orchard.billingservice", "replica_url", "scripts/seed-db.sh"], "runs": 13},
+ {"text": "Open https://garden.example.dev/plots/42?tab=water and check the watering schedule.", "tokens": ["garden.example.dev/plots/42?tab=water"], "runs": 11},
+ {"text": "The useHarvestPlan hook calls fetchPlots twice; RouterSession is fine.", "tokens": ["fetchplots", "routersession", "useharvestplan"], "runs": 6},
+ {"text": "Deploy to plum-03 and pear-west, not apple. Ticket 1990 and order 123456 are done.", "tokens": ["123456", "plum-03"], "runs": 13},
+ {"text": "Chat 3f2a9c1e-77b0-4c1d-9e2a-5b6c7d8e9f01 wrote this.", "tokens": ["3f2a9c1e-77b0-4c1d-9e2a-5b6c7d8e9f01"], "runs": 5},
+ {"text": "should I send this?", "tokens": [], "runs": 1},
+ {"text": "Something important: everything is different tomorrow, otherwise fine. Irrigation scheduler overloaded.", "tokens": ["irrigation", "overloaded", "scheduler"], "runs": 8},
+ {"text": "Halvparten av vanningsplanen er ferdig, se weekly_harvest.csv og v2.4.1.", "tokens": ["halvparten", "v2.4.1", "vanningsplanen", "weekly_harvest.csv"], "runs": 10},
+ {"text": "Fixed it.", "tokens": [], "runs": 0},
+ {"text": "Svar til Bjørn: møtet flyttes til fredag, og rapporten for Ærø-prosjektet er ferdig før påske.", "tokens": ["rapporten"], "runs": 13},
+ {"text": "Repeat repeat repeat repeat repeat: the same run counts once, the same run counts once.", "tokens": [], "runs": 9}
+]

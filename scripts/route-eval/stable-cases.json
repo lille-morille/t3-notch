@@ -488,6 +488,54 @@
         "c"
       ],
       "landed": "c"
+    },
+    {
+      "name": "a note that names no place keeps a weak anchor",
+      "lastOpened": "a",
+      "anchor": {
+        "a": 0.5,
+        "b": 0.3,
+        "c": 0.2
+      },
+      "answers": [
+        {
+          "from": 1,
+          "to": 99,
+          "p": {
+            "b": 0.99,
+            "a": 0.01
+          }
+        }
+      ],
+      "note": "should I send this as it is?",
+      "shown": [
+        "a"
+      ],
+      "landed": "a"
+    },
+    {
+      "name": "a Norwegian note that names no place keeps a weak anchor",
+      "lastOpened": "a",
+      "anchor": {
+        "a": 0.5,
+        "b": 0.3,
+        "c": 0.2
+      },
+      "answers": [
+        {
+          "from": 1,
+          "to": 99,
+          "p": {
+            "b": 0.99,
+            "a": 0.01
+          }
+        }
+      ],
+      "note": "kan jeg sende dette nå?",
+      "shown": [
+        "a"
+      ],
+      "landed": "a"
     }
   ]
 }

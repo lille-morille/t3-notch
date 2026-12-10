@@ -28,12 +28,23 @@ public struct RouteCaseSignals: Codable, Sendable {
     /// The chats whose footprint ties them to the app or page in front (`RouteFootprints.match`):
     /// the agent ran its server, built or launched it, or put its strings on screen.
     public var footprint: [String: FootprintHit]?
+    /// The chats whose recent messages hold the selected text's distinctive tokens
+    /// (`RouteOrigin.match`): the chat that wrote the text, as against the one that built the app
+    /// it shows in.
+    public var origin: [String: RouteOrigin.Hit]?
 
     /// Every signal the eval knows (`--route-signals`).
-    public static let all: Set<String> = ["port", "file", "t3window", "lastPick", "corrected", "linked", "footprint"]
+    public static let all: Set<String> = ["port", "file", "t3window", "lastPick", "corrected", "linked", "footprint", "origin"]
     /// The signals the app sends. Each one is here because the eval kept it (see
     /// scripts/route-eval/README.md); one that did not raise the score went out again.
-    public static let inApp: Set<String> = ["port", "file", "t3window", "lastPick", "corrected", "linked", "footprint"]
+    public static let inApp: Set<String> = ["port", "file", "t3window", "lastPick", "corrected", "linked", "footprint", "origin"]
+
+    /// The chat that wrote the selected text, when one stands out (strong or hard).
+    public var author: (key: String, hit: RouteOrigin.Hit)? {
+        guard let best = origin?.max(by: { $0.value.score < $1.value.score || ($0.value.score == $1.value.score && $0.key > $1.key) }),
+              best.value.level >= .strong else { return nil }
+        return (best.key, best.value)
+    }
 
     /// Fills the signals the app keeps in memory (`RouteSignals`): the last selection from this
     /// place and a correction from it.
@@ -60,6 +71,12 @@ public struct RouteCaseSignals: Codable, Sendable {
     public func localGuess() -> (key: String, sure: Bool, reason: String)? {
         if let t = t3window, t.count == 1 { return (t[0], true, "window") }
         let correction = corrected?.chats.first
+        // The chat that wrote the selected text outweighs the one that built the app it shows in,
+        // and the last selection from this place. A chat id in the text is sure; a strong match is
+        // sure unless the user moved a selection from this place to another chat by hand.
+        if let a = author {
+            return (a.key, a.hit.level == .hard || correction == nil || correction == a.key, "origin")
+        }
         let owners = (footprint ?? [:]).filter { $0.value.level == .strong }
         if let g = RouteFootprints.guess(owners) {
             let other = correction ?? lastPick?.chats.first
@@ -96,6 +113,7 @@ public struct RouteCaseSignals: Codable, Sendable {
     /// `model`.
     public func reason(for key: String) -> String {
         if t3window?.contains(key) == true { return "window" }
+        if author?.key == key { return "origin" }
         if let h = footprint?[key], h.level >= .medium { return h.reason }
         if corrected?.chats.contains(key) == true { return "corrected" }
         if linked?.contains(key) == true { return "linked" }
@@ -119,6 +137,7 @@ public struct RouteCaseSignals: Codable, Sendable {
         if names.contains("file"), let f = file, f.message.contains(key) { out.append(RouteEvidence.file(f.value)) }
         if names.contains("t3window"), t3window?.contains(key) == true { out.append(RouteEvidence.t3Window) }
         if names.contains("linked"), linked?.contains(key) == true { out.append(RouteEvidence.linked) }
+        if names.contains("origin"), let h = origin?[key], h.level >= .medium { out.append(RouteEvidence.origin(h)) }
         // Only a strong match goes to the model: in the eval a medium one (strings on screen)
         // moved one case to a wrong chat and helped none (scripts/route-eval/README.md).
         if names.contains("footprint"), let hits = footprint, let h = hits[key], h.level == .strong {

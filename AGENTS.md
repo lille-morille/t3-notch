@@ -212,7 +212,9 @@ speed (`Motion.pace`) from an ear with the dot, with the count and with a title,
   selection's page path and element excerpt. `RouteCaseSignals.inApp` lists the signals the app sends;
   each one is there because the eval kept it. `RouteSignals.quick` is the part with no search: its
   guess (`RouteCaseSignals.localGuess`) shows on the card at once, and a sure guess skips the call.
-  `--route-local-guess <cases.json>` prints that guess for each eval case, with no call.
+  `--route-local-guess <cases.json> [--route-footprint-on] [--route-origin-off]` prints that guess for each
+  eval case, with no call. `scripts/route-eval/misses.py` turns the misses in the `route` log
+  (`landed corrected`, or a chat chosen by hand away from the anchor) into private eval cases.
 - `Sources/NotchRouter/RouteMessages.swift`: each candidate chat's last three messages (`RouteChat.lastMessage`,
   `earlierMessages`) and the `host:port` addresses its messages named (`hosts`, for the `host` signal:
   one chat naming the page's address is a sure local guess; the list itself is not sent).
@@ -225,6 +227,19 @@ speed (`Motion.pace`) from an ear with the dot, with the count and with a title,
   `--route-messages-live <seconds>` (`Sources/T3Notch/RouteMessagesLive.swift`) reads them from the real servers, read-only, and prints counts
   and times (`--route-messages-out <file>` writes ids, texts and addresses, mode 600, to compare with
   the eval).
+- `Sources/NotchRouter/RouteOrigin.swift`: content origin, the chat that wrote the selected text (an
+  agent's draft shown in an app another chat built). The picker reads the selected text
+  (`PickFacts.pickedText`: the page's text from the extension, else Vision text recognition of the
+  selection, `ScreenText.text`, at most 0.3 s) into `RouterCapture.pickedText`; it is never sent or
+  stored. `RouteMessages` indexes each candidate's tokens and word runs (`RouteOrigin.Text`) when its
+  messages load, never on a key. One chat that shares 10 or more runs of 4 words with the text, and 3
+  times the next chat's, is strong: a sure local guess before the app's owner, and a line with counts
+  for the model. A chat id in the text is hard. Tokens alone are no guess: they matched chats on the
+  same topic (scripts/route-eval/README.md, "Content origin"). `--route-origin-check scripts/route-eval`
+  (`Sources/T3Notch/RouteOriginCheck.swift`) runs `origin-tokens.json` and `origin-cases.json`, the
+  notes with no route, and the match time (no key, no T3; exit 1 on a fail); run it and
+  `generate.py --self-test` after a change to `RouteOrigin`. A note with no word that names a place
+  ("should I send this?") is not read (`RouterIntent.carriesRoute`).
 - `Sources/NotchRouter/RouteFootprint.swift` and `RouteFootprintIndex.swift`: each candidate chat's
   footprint, what its agent ran, opened or built (`localhost:port` addresses, bundle ids, URL schemes,
   domains, UI strings from changed files, and names from the project, folders, branch and PR repos).

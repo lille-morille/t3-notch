@@ -142,6 +142,10 @@ def main():
         if r["name"] in cases:
             r["tags"] = cases[r["name"]]["tags"]
     scored = score(records, cases)
+    # Misses the user reviewed (scripts/route-eval/misses.py): a user error (`yes`) or an unsure
+    # one (`maybe`) is left out of the headline and reported on its own at the end.
+    apart = {k: [r for r in records if f"user-error:{k}" in r["tags"]] for k in ("maybe", "yes")}
+    records = [r for r in records if not any(f"user-error:{k}" in r["tags"] for k in apart)]
 
     # Outcomes, overall and by tag.
     for which, label in (("early", "Early call only (no comment)"), ("final", "App flow (early, then with the comment when not sure)")):
@@ -252,6 +256,12 @@ def main():
             flips = Counter((old[n][which], scored[n][which]) for n in common if old[n][which] != scored[n][which])
             for (a, b), n in flips.most_common():
                 print(f"         {a} -> {b}: {n}")
+    if any(apart.values()):
+        print("\nMisses left out of the headline (user_error in the case's miss)")
+        for k, rs in apart.items():
+            if rs:
+                c = Counter(scored[r["name"]]["final"] for r in rs)
+                print(f"  user_error {k:<6} {len(rs)} cases: " + ", ".join(f"{o} {c[o]}" for o in KINDS if c[o]))
     missing = [n for n in cases if n not in scored]
     if missing:
         print(f"\n{len(missing)} cases have no record (the run stopped early?)")

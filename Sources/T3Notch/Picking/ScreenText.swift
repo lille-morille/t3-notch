@@ -16,6 +16,16 @@ enum ScreenText {
         var wordTexts: [String] = []
     }
 
+    /// All the text in `image`, line by line (accurate recognition, no language correction).
+    static func text(in image: CGImage) -> String? {
+        let request = VNRecognizeTextRequest()
+        request.recognitionLevel = .accurate
+        request.usesLanguageCorrection = false
+        try? VNImageRequestHandler(cgImage: image, options: [:]).perform([request])
+        let lines = (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }
+        return lines.isEmpty ? nil : lines.joined(separator: "\n")
+    }
+
     /// The text lines in `image` (which shows `screen`), with a box per word, in global points.
     static func lines(in image: CGImage, screen: CGRect, fast: Bool = false, region: CGRect? = nil) -> [Line] {
         var image = image, screen = screen

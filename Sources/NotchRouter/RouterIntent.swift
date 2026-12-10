@@ -161,6 +161,37 @@ enum RouterIntent {
 
     static func distinctive(_ w: String) -> Bool { w.count >= 4 && !common.contains(w) && !w.allSatisfy(\.isNumber) }
 
+    // MARK: - Notes with no route
+
+    /// Whether a note has a word a chat could be chosen by. Pointers ("this", "it"), question
+    /// and helper words ("should I", "what"), and verbs that fit a note on anything ("send",
+    /// "fix", "check") carry none: "should I send this?" or "fix this" leaves the route where the
+    /// selection put it. English and Norwegian.
+    static func carriesRoute(_ note: String) -> Bool {
+        tokens(note.lowercased()).contains { $0.count > 1 && !noRoute.contains($0) }
+    }
+
+    static let noRoute: Set<String> = [
+        // English
+        "this", "that", "these", "those", "it", "its", "here", "there", "what", "whats", "which", "who", "why",
+        "how", "when", "where", "is", "are", "was", "were", "be", "been", "do", "does", "did", "should", "could",
+        "would", "can", "will", "shall", "may", "might", "must", "we", "you", "me", "my", "our", "your", "an",
+        "the", "to", "of", "for", "on", "in", "at", "with", "and", "or", "but", "so", "not", "no", "yes", "ok",
+        "okay", "please", "pls", "look", "see", "check", "send", "fix", "change", "thing", "one", "good", "bad",
+        "fine", "nice", "wrong", "right", "now", "again", "also", "just", "like", "think", "mean", "about", "hmm",
+        "huh", "wdyt", "thoughts", "any", "some", "if", "am", "im", "id", "ill", "all", "still", "really", "wait",
+        "sent", "ready", "go", "ship", "use", "try", "make", "same", "issue", "problem", "broken", "works",
+        "work", "working", "better", "worse", "ugly", "off", "weird", "odd", "help", "need", "want",
+        "as", "by", "from", "up", "out", "than", "then", "too", "very", "much", "more", "less", "get", "got",
+        "let", "lets", "them", "they", "him", "his", "she", "he", "us", "has", "have", "had", "way", "yet",
+        // Norwegian
+        "dette", "denne", "disse", "det", "den", "her", "der", "hva", "hvorfor", "hvordan", "hvor", "når", "skal",
+        "burde", "bør", "kan", "vil", "må", "jeg", "vi", "du", "meg", "min", "mitt", "sende", "sjekk", "fiks",
+        "endre", "og", "eller", "men", "er", "var", "på", "til", "med", "ikke", "ja", "nei", "se", "ser",
+        "bra", "feil", "nå", "igjen", "også", "bare", "tenk", "tenker", "mener", "om", "en", "et", "ei", "noe",
+        "sånn", "slik", "funker", "virker", "rart", "stygt", "bedre", "verre", "klar",
+    ]
+
     static func tokens(_ text: String) -> [String] {
         text.components(separatedBy: CharacterSet.alphanumerics.inverted).filter { !$0.isEmpty }
     }
@@ -168,4 +199,9 @@ enum RouterIntent {
     private static func matches(_ re: NSRegularExpression, _ text: String) -> Bool {
         re.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil
     }
+}
+
+/// Checks: whether a note carries a route (`RouterIntent.carriesRoute`).
+@_spi(Checks) public enum RouterIntentCheck {
+    public static func carriesRoute(_ note: String) -> Bool { RouterIntent.carriesRoute(note) }
 }
