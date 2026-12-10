@@ -558,11 +558,20 @@ enum SelectRouteCheck {
                     NSApp.postEvent(e, atStart: false)
                 }
                 var afterTab: CardRoute?
-                DispatchQueue.main.asyncAfter(deadline: .now() + 9.8) {
-                    afterTab = state.route
-                    show(CardRoute.from(RouterCheckRules.state(of: RouteAnswer(pick: model, probabilities: [model: 0.97, stay.key: 0.02, other: 0.01], seconds: 0), lastOpened: stay.key), lastOpened: stay, title: { titles[$0] }))
+                // The sure answer comes once ⇥ has landed. A fixed delay raced the key: on a host
+                // with no screen in use, macOS fires timers in batches about 0.6 s apart, and the
+                // read could run before the posted ⇥ was handled.
+                @MainActor func lateAnswer(tries: Int) {
+                    guard state.route?.chosen != true, tries > 0 else {
+                        afterTab = state.route
+                        show(CardRoute.from(RouterCheckRules.state(of: RouteAnswer(pick: model, probabilities: [model: 0.97, stay.key: 0.02, other: 0.01], seconds: 0), lastOpened: stay.key), lastOpened: stay, title: { titles[$0] }))
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { finish() }
+                        return
+                    }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { lateAnswer(tries: tries - 1) }
                 }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 10.8) {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 9.3) { lateAnswer(tries: 60) }
+                @MainActor func finish() {
                     probe.stop()
                     let listAfter = panel.store.pickerRows(state.picker).compactMap { $0["key"].string }
                     let reads = session.stages.filter { $0.stage == "note" }.count
