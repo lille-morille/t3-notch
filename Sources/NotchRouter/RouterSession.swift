@@ -17,14 +17,19 @@ public struct RouterCapture: @unchecked Sendable {
     public var pickedBy: String?
     /// The text on the screen, by text recognition (the phone sends it).
     public var screenText: String?
+    /// The bundle id of the app in front, and the page's URL scheme when it is not http(s):
+    /// matched against the chats' footprints (`RouteFootprints.match`).
+    public var bundleID: String?
+    public var scheme: String?
     /// The chat the window in front shows: a hard match.
     public var shownChat: String?
 
     public init(image: CGImage? = nil, jpeg: Data? = nil, app: String? = nil, window: String? = nil, host: String? = nil,
                 path: String? = nil, element: String? = nil, pickedBy: String? = nil, screenText: String? = nil,
-                shownChat: String? = nil) {
+                shownChat: String? = nil, bundleID: String? = nil, scheme: String? = nil) {
         self.image = image; self.jpeg = jpeg; self.app = app; self.window = window; self.host = host; self.path = path
         self.element = element; self.pickedBy = pickedBy; self.screenText = screenText; self.shownChat = shownChat
+        self.bundleID = bundleID; self.scheme = scheme
     }
 }
 
@@ -46,12 +51,15 @@ public struct RouterSetup {
     /// The user's rules, for the trace (the model has its own copy).
     public var rules: String
     public var clock: any RouterClock
+    /// Which chat works on which app (`RouteFootprintIndex`), kept by the caller. Nil: no match.
+    public var footprints: RouteFootprintIndex?
 
     public init(lastOpened: String, candidates: [RouteChat], projects: [RouterProject] = [], model: any RouterModel,
                 servers: [String: any RouterServer] = [:], messages: RouteMessages? = nil, rules: String = "",
-                clock: any RouterClock = SystemClock()) {
+                clock: any RouterClock = SystemClock(), footprints: RouteFootprintIndex? = nil) {
         self.lastOpened = lastOpened; self.candidates = candidates; self.projects = projects; self.model = model
         self.servers = servers; self.messages = messages; self.rules = rules; self.clock = clock
+        self.footprints = footprints
     }
 }
 
@@ -76,9 +84,15 @@ public struct RouterState: Equatable, Sendable {
     public var locked = false
     /// The model a new chat starts with, from the user's rules; nil for the project's default.
     public var model: NewChatModel?
+    /// Why the route, in short: `window` (the T3 Code window), `address` (its agent runs the
+    /// page's server), `app` (it builds the app in front), `named` (its changes are on screen),
+    /// `recent` (the latest of several chats on this app), `linked`, `last`, `corrected`, `port`,
+    /// `project`, `cue` (the note said so), `note` or `model`. Nil with no route. Not shown.
+    public var reason: String?
 
-    public init(target: String? = nil, kind: Kind = .stay, band: Band = .low, locked: Bool = false, model: NewChatModel? = nil) {
-        self.target = target; self.kind = kind; self.band = band; self.locked = locked; self.model = model
+    public init(target: String? = nil, kind: Kind = .stay, band: Band = .low, locked: Bool = false, model: NewChatModel? = nil,
+                reason: String? = nil) {
+        self.target = target; self.kind = kind; self.band = band; self.locked = locked; self.model = model; self.reason = reason
     }
 }
 
@@ -138,6 +152,7 @@ public final class RouterSession {
     private let messages: RouteMessages?
     private let rules: String
     private let clock: any RouterClock
+    private let footprints: RouteFootprintIndex?
     /// A chat was chosen by hand: no routing.
     public private(set) var manual = false
     /// The state as it changes, for the card. Not after a chat was chosen by hand.
@@ -193,6 +208,7 @@ public final class RouterSession {
         messages = setup.messages
         rules = setup.rules
         clock = setup.clock
+        footprints = setup.footprints
         // The chats' latest messages load while the keys are held (`RouteMessages`).
         messagesReady = messages?.refresh(chats, servers: servers)
         let real = (messages?.fill(chats) ?? chats).filter { !$0.isNew }
@@ -284,13 +300,26 @@ public final class RouterSession {
         let chats = messages?.fill(self.chats) ?? self.chats
         let (model, last, rules, ready, servers, clock) = (self.model, lastOpened, self.rules, messagesReady, self.servers, self.clock)
         let eval = evalSignals
+        // The candidates' footprints as they are now: the match runs off the main thread.
+        let marks = footprints.map { index in chats.reduce(into: [String: RouteFootprint]()) { $0[$1.key] = index.footprints[$1.key] } }
         let hint = RouteSelection(jpeg: nil, appName: c.app, windowTitle: c.window, host: c.host, path: c.path, element: c.element,
                                   pickedBy: c.pickedBy, screenText: c.screenText)
         let picture = c
         early = Task.detached(priority: .userInitiated) {
             // What needs no search shows on the card at once. The answer after the searches (or
             // the model's) confirms or replaces it in place.
-            let quick = RouteSignals.quick(hint, chats: chats, t3Chat: picture.shownChat)
+            var quick = RouteSignals.quick(hint, chats: chats, t3Chat: picture.shownChat)
+            if let marks, eval == nil {
+                let t = ContinuousClock.now
+                let hits = RouteFootprints.match(hint, bundle: picture.bundleID, scheme: picture.scheme, footprints: marks, now: clock.now())
+                quick.signals.footprint = hits.isEmpty ? nil : hits
+                let us = Int(((ContinuousClock.now - t) / .microseconds(1)).rounded())
+                Router.log.note("""
+                    footprint match \(us) us, footprints=\(marks.count) \
+                    strong=\(hits.values.filter { $0.level == .strong }.count) \
+                    medium=\(hits.values.filter { $0.level == .medium }.count)
+                    """)
+            }
             let guess = eval == nil ? quick.signals.localGuess().map(RouteAnswer.guess) : nil
             await MainActor.run { [weak self] in
                 guard let self, self.generation == mine, let guess else { return }
@@ -357,7 +386,10 @@ public final class RouterSession {
                 if case .success(let a) = outcome, found.hard == nil { self.trace?.answer = a }
                 if found.hard == nil, local == nil { self.stages.append(("early", outcome)) }
                 self.note(outcome, stage: "early", jpeg: jpeg, called: found.hard == nil && local == nil)
-                if case .success(let a) = outcome { self.showAnchor(a) }
+                if case .success(var a) = outcome {
+                    a.reason = a.reason ?? (found.hard != nil ? "window" : found.signals.reason(for: a.pick))
+                    self.showAnchor(a)
+                }
                 // A note typed before the anchor came is read now.
                 if !self.note.isEmpty { self.noteChanged(self.note, force: true) }
             }
@@ -486,6 +518,8 @@ public final class RouterSession {
         streak = nil
         weakRun = nil
         Router.log.note("note moved \(weak ? "weak-anchor" : "margin") to=\(Router.short(next)) \(Self.verdictFacts(a, lastOpened: lastOpened))")
+        var a = a
+        a.reason = "note"
         show(a)
     }
 
@@ -514,7 +548,9 @@ public final class RouterSession {
         case .newChat(let p): key = ChatKey.newChat(project: p)
         }
         Router.log.note("note cue \(found.kind) to=\(Router.short(key)) lastOpened=\(key == lastOpened)")
-        show(RouteAnswer(pick: key, probabilities: [key: 1], seconds: 0))
+        var cue = RouteAnswer(pick: key, probabilities: [key: 1], seconds: 0)
+        cue.reason = "cue"
+        show(cue)
     }
 
     // MARK: - ⏎
@@ -599,12 +635,12 @@ public final class RouterSession {
     /// What the card shows for an answer.
     nonisolated static func state(of a: RouteAnswer, lastOpened: String, model: NewChatModel?, locked: Bool) -> RouterState {
         if let to = a.destination(lastOpened: lastOpened) {
-            return RouterState(target: to, kind: .move, band: a.isSure ? .high : .medium, locked: locked, model: model)
+            return RouterState(target: to, kind: .move, band: a.isSure ? .high : .medium, locked: locked, model: model, reason: a.reason)
         }
         if let to = a.suggestion(lastOpened: lastOpened) {
-            return RouterState(target: to, kind: .suggest, band: .low, locked: locked, model: model)
+            return RouterState(target: to, kind: .suggest, band: .low, locked: locked, model: model, reason: a.reason)
         }
-        return RouterState(kind: .stay, band: a.isSure ? .high : .low, locked: locked)
+        return RouterState(kind: .stay, band: a.isSure ? .high : .low, locked: locked, reason: a.reason)
     }
 
     /// How the destination was chosen, for the send log.

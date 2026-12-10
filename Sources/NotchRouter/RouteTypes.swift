@@ -84,6 +84,8 @@ public struct RouteAnswer: Sendable, Equatable {
     /// The option key of the new chat's model (`NewChatOptions`), or nil for the project's
     /// default model.
     public var model: String?
+    /// Why this chat, in short (`RouterState.reason`); not part of equality.
+    public var reason: String?
 
     public init(pick: String, probabilities: [String: Double], seconds: Double, cost: Double? = nil,
                 inputTokens: Int? = nil, timing: RouteTiming = RouteTiming(), model: String? = nil) {
@@ -132,9 +134,11 @@ public struct RouteAnswer: Sendable, Equatable {
     }
 
     /// A local guess as an answer: a sure one moves the selection, another is a suggestion.
-    static func guess(_ g: (key: String, sure: Bool)) -> RouteAnswer {
-        RouteAnswer(pick: g.key, probabilities: [g.key: g.sure ? 1 : (RouterRules.suggestAt + RouterRules.threshold) / 2],
-                    seconds: 0)
+    static func guess(_ g: (key: String, sure: Bool, reason: String)) -> RouteAnswer {
+        var a = RouteAnswer(pick: g.key, probabilities: [g.key: g.sure ? 1 : (RouterRules.suggestAt + RouterRules.threshold) / 2],
+                            seconds: 0)
+        a.reason = g.reason
+        return a
     }
 }
 

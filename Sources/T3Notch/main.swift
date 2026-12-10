@@ -345,12 +345,15 @@ MainActor.assumeIsolated { RouteCorrectCheck.runIfAsked() }
 RouteCheck.runIfAsked()
 RouteReplay.runIfAsked()
 RouteStableCheck.runIfAsked()
+RouteFootprintDump.runIfAsked()
+RouteFootprintCheck.runIfAsked()
 MainActor.assumeIsolated { RouteIdleCheck.runIfAsked() }
 
 // `--composer-live at [query]` runs the `@` list against the real servers, read-only, and quits (see ComposerLive.swift).
 MainActor.assumeIsolated { ComposerLive.runIfAsked() }
 // `--route-messages-live <seconds>` reads routing's candidate chats' latest messages, read-only, and quits.
 MainActor.assumeIsolated { RouteMessagesLive.runIfAsked() }
+MainActor.assumeIsolated { RouteFootprintLive.runIfAsked() }
 // `--header-live [--titles]` prints the top row's counts on the real chats, read-only, and quits (see HeaderLive.swift).
 MainActor.assumeIsolated { HeaderLive.runIfAsked() }
 

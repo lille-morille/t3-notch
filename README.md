@@ -311,6 +311,14 @@ model which chat a selection belongs to. The default is OpenRouter's Decisions e
   then confirms or replaces it in place. When a fresh link or the last selection names one chat and no
   other evidence names another, the selection goes there with no call: in the eval that was right in 24 of
   24 cases, and it made a call needless in 16% of cases (9% before).
+- **The chat that works on the app.** In the background, after a chat changes, the app notes what that
+  chat's agent ran, opened or built: the `localhost:port` of a dev server it started, the bundle id of an
+  app it built or launched, URL schemes and domains it used, and UI strings in the files it changed. This
+  footprint stays on this Mac (mode 600) and is never built at a pick. When you select in a page served at
+  such an address, or in such an app, that chat gets the evidence and the first guess. One such chat is a
+  sure guess; with several, the most recent one is the guess and the model decides. In the eval this made
+  the local guess right in 13 of 14 owner cases (10 of 11 before) and added no wrong sure guess. Matching
+  takes well under 1 ms at a pick.
 - No call when the island's draft already holds a selection (the next one goes with it), or when you pick a
   chat in the comment card (⇥ or its list).
 - The comment card shows the answer as it comes. The name on the left is where the selection goes; a chip

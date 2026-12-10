@@ -205,6 +205,26 @@ speed (`Motion.pace`) from an ear with the dot, with the count and with a title,
   `--route-messages-live <seconds>` (`Sources/T3Notch/RouteMessagesLive.swift`) reads them from the real servers, read-only, and prints counts
   and times (`--route-messages-out <file>` writes ids, texts and addresses, mode 600, to compare with
   the eval).
+- `Sources/NotchRouter/RouteFootprint.swift` and `RouteFootprintIndex.swift`: each candidate chat's
+  footprint, what its agent ran, opened or built (`localhost:port` addresses, bundle ids, URL schemes,
+  domains, UI strings from changed files, and names from the project, folders, branch and PR repos).
+  `RouteFootprintIndex` builds it from `orchestration.getThreadProjection` (`messages`, `turnItems`:
+  command inputs, tool inputs, the added lines of file diffs; T3 sends no command output) in the
+  background after a chat changes (`Store.routeFootprintsSoon`, 20 s after the change, each chat at most
+  every 10 min, two at a time), never at a pick or a key, and saves it with mode 600 to
+  `~/Library/Application Support/T3Notch/route-footprints.json`. At a pick the session matches the
+  candidates' footprints locally (`RouteFootprints.match`, well under 1 ms on real footprints): the same
+  host and port the agent started or opened, or the bundle id in front, is strong; a string or a domain is
+  medium; a name is weak. One strong owner is a sure local guess; several give the latest one, not sure.
+  Only strong hits reach the prompt. `RouterState.reason` says why a route was chosen (`window`,
+  `linked`, `corrected`, `last`, `recent`, `port`, `cue`, `note`, `model`). The log has ids, counts and
+  times only.
+  `--route-footprint-dump <statev2.sqlite> <out.json>` (`Sources/T3Notch/RouteFootprintDump.swift`)
+  writes every chat's marks with their times for the eval (mode 600, private eval folder);
+  `--route-footprint-check scripts/route-eval/footprint-cases.json` runs made-up apps and chats against
+  the match and the local guess and times it (no key, no T3; exit 1 on a fail; run it after a change to
+  the footprint); `--route-footprint-live <seconds>` (`RouteFootprintLive.swift`) builds footprints from
+  the running servers, read-only, and prints counts and times.
 - `Sources/T3Notch/RouteLearning.swift`: what routing keeps on this Mac (`RouteLearning`: learned cases,
   the send log, failures) and `RouteCorrection`, which moves a note sent to the wrong chat: `queued-run.cancel`
   while its run is queued, else `run.interrupt` and one fixed notice, then the note again to the right chat.

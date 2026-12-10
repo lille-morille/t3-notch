@@ -1,0 +1,438 @@
+[
+ {
+  "name": "exact address: the chat that ran the dev server, not the one that only mentions it",
+  "app": "Safari",
+  "window": "Harvest Board",
+  "host": "localhost:5174",
+  "path": "/plots",
+  "chats": [
+   {
+    "key": "a",
+    "names": [
+     "harvest-board"
+    ],
+    "texts": [
+     {
+      "role": "command",
+      "text": "cd ~/dev/harvest-board && pnpm dev --port 5174",
+      "hoursAgo": 5
+     }
+    ]
+   },
+   {
+    "key": "b",
+    "texts": [
+     {
+      "role": "message",
+      "text": "The board runs at http://localhost:5174 now.",
+      "hoursAgo": 2
+     }
+    ]
+   },
+   {
+    "key": "c",
+    "texts": [
+     {
+      "role": "command",
+      "text": "pnpm test",
+      "hoursAgo": 1
+     }
+    ]
+   }
+  ],
+  "expect": "a",
+  "sure": true,
+  "reason": "address",
+  "notStrong": [
+   "b"
+  ],
+  "hits": {
+   "a": "strong.address",
+   "b": "medium.address",
+   "c": "none"
+  }
+ },
+ {
+  "name": "same address on another host name (fry for localhost)",
+  "app": "Safari",
+  "host": "fry:5174",
+  "chats": [
+   {
+    "key": "a",
+    "texts": [
+     {
+      "role": "command",
+      "text": "curl -s http://localhost:5174/health",
+      "hoursAgo": 30
+     }
+    ]
+   },
+   {
+    "key": "b",
+    "texts": []
+   }
+  ],
+  "expect": "a",
+  "sure": true,
+  "reason": "address"
+ },
+ {
+  "name": "bundle id: the chat that launched the app in the simulator",
+  "app": "Tidepool",
+  "bundle": "com.example.tidepool",
+  "window": "Tides",
+  "chats": [
+   {
+    "key": "a",
+    "texts": [
+     {
+      "role": "command",
+      "text": "xcrun simctl launch booted com.example.tidepool",
+      "hoursAgo": 20
+     }
+    ]
+   },
+   {
+    "key": "b",
+    "texts": [
+     {
+      "role": "command",
+      "text": "xcrun simctl launch booted com.example.lantern",
+      "hoursAgo": 1
+     }
+    ]
+   }
+  ],
+  "expect": "a",
+  "sure": true,
+  "reason": "app",
+  "hits": {
+   "a": "strong.app",
+   "b": "none"
+  }
+ },
+ {
+  "name": "app name: the chat that built and opened the app",
+  "app": "Lumen Notes",
+  "window": "Inbox",
+  "chats": [
+   {
+    "key": "a",
+    "texts": [
+     {
+      "role": "command",
+      "text": "xcodebuild -scheme LumenNotes build && open -a \"Lumen Notes\"",
+      "hoursAgo": 50
+     }
+    ]
+   },
+   {
+    "key": "b",
+    "texts": [
+     {
+      "role": "message",
+      "text": "Lumen Notes looks nice.",
+      "hoursAgo": 1
+     }
+    ]
+   }
+  ],
+  "expect": "a",
+  "sure": true,
+  "reason": "app",
+  "notStrong": [
+   "b"
+  ]
+ },
+ {
+  "name": "URL scheme the app registers",
+  "app": "Tidepool",
+  "scheme": "tidepool",
+  "chats": [
+   {
+    "key": "a",
+    "texts": [
+     {
+      "role": "change",
+      "text": "Info.plist\n<key>CFBundleURLSchemes</key>\n<array>\n<string>tidepool</string>\n</array>",
+      "hoursAgo": 90
+     }
+    ]
+   },
+   {
+    "key": "b",
+    "texts": []
+   }
+  ],
+  "expect": "a",
+  "sure": true,
+  "reason": "app"
+ },
+ {
+  "name": "strings only: medium evidence, no guess on its own",
+  "app": "Safari",
+  "window": "Garden Planner",
+  "element": "heading Weekly harvest plan",
+  "screenText": "Weekly harvest plan  Order fresh seeds  Settings",
+  "chats": [
+   {
+    "key": "a",
+    "texts": [
+     {
+      "role": "change",
+      "text": "src/Plan.tsx\n<h2>Weekly harvest plan</h2>\n<button>Order fresh seeds</button>",
+      "hoursAgo": 10
+     }
+    ]
+   },
+   {
+    "key": "b",
+    "texts": [
+     {
+      "role": "change",
+      "text": "src/Other.tsx\n<h2>Monthly report</h2>",
+      "hoursAgo": 1
+     }
+    ]
+   }
+  ],
+  "expect": "none",
+  "hits": {
+   "a": "medium.named",
+   "b": "none"
+  }
+ },
+ {
+  "name": "two chats on one app: the latest is the guess, not sure",
+  "app": "Safari",
+  "host": "localhost:5174",
+  "chats": [
+   {
+    "key": "a",
+    "texts": [
+     {
+      "role": "command",
+      "text": "PORT=5174 pnpm dev",
+      "hoursAgo": 6
+     }
+    ]
+   },
+   {
+    "key": "b",
+    "texts": [
+     {
+      "role": "command",
+      "text": "open http://localhost:5174/plots",
+      "hoursAgo": 1
+     }
+    ]
+   }
+  ],
+  "expect": "b",
+  "sure": false,
+  "reason": "recent",
+  "hits": {
+   "a": "strong.address",
+   "b": "strong.address"
+  }
+ },
+ {
+  "name": "two chats on one app: the user's last pick here wins among them",
+  "app": "Safari",
+  "host": "localhost:5174",
+  "lastPick": "a",
+  "chats": [
+   {
+    "key": "a",
+    "texts": [
+     {
+      "role": "command",
+      "text": "PORT=5174 pnpm dev",
+      "hoursAgo": 6
+     }
+    ]
+   },
+   {
+    "key": "b",
+    "texts": [
+     {
+      "role": "command",
+      "text": "open http://localhost:5174/plots",
+      "hoursAgo": 1
+     }
+    ]
+   }
+  ],
+  "expect": "a",
+  "sure": false,
+  "reason": "last"
+ },
+ {
+  "name": "a fresh link from a chat that only mentions the app does not win",
+  "app": "Safari",
+  "host": "localhost:5174",
+  "linked": [
+   "b"
+  ],
+  "chats": [
+   {
+    "key": "a",
+    "texts": [
+     {
+      "role": "command",
+      "text": "pnpm dev --port 5174",
+      "hoursAgo": 14
+     }
+    ]
+   },
+   {
+    "key": "b",
+    "texts": [
+     {
+      "role": "message",
+      "text": "Open http://localhost:5174/plots to see it.",
+      "hoursAgo": 0.2
+     }
+    ]
+   }
+  ],
+  "expect": "a",
+  "sure": true,
+  "reason": "address",
+  "notStrong": [
+   "b"
+  ]
+ },
+ {
+  "name": "the last pick names another chat: the owner is a guess, not sure",
+  "app": "Safari",
+  "host": "localhost:5174",
+  "lastPick": "b",
+  "chats": [
+   {
+    "key": "a",
+    "texts": [
+     {
+      "role": "command",
+      "text": "pnpm dev --port 5174",
+      "hoursAgo": 14
+     }
+    ]
+   },
+   {
+    "key": "b",
+    "texts": []
+   }
+  ],
+  "expect": "b",
+  "sure": false
+ },
+ {
+  "name": "an app nobody builds: no change",
+  "app": "Ledgerly",
+  "window": "Accounts",
+  "host": "ledgerly.example.net",
+  "chats": [
+   {
+    "key": "a",
+    "texts": [
+     {
+      "role": "command",
+      "text": "pnpm dev --port 5174",
+      "hoursAgo": 2
+     }
+    ]
+   },
+   {
+    "key": "b",
+    "texts": [
+     {
+      "role": "message",
+      "text": "I use Ledgerly for my accounts.",
+      "hoursAgo": 1
+     }
+    ]
+   }
+  ],
+  "expect": "none",
+  "hits": {
+   "a": "none",
+   "b": "none"
+  }
+ },
+ {
+  "name": "a browser is no app: opening Safari ties no chat",
+  "app": "Safari",
+  "window": "Start Page",
+  "chats": [
+   {
+    "key": "a",
+    "texts": [
+     {
+      "role": "command",
+      "text": "open -a Safari https://example.org",
+      "hoursAgo": 2
+     }
+    ]
+   },
+   {
+    "key": "b",
+    "texts": []
+   }
+  ],
+  "expect": "none",
+  "hits": {
+   "a": "none"
+  }
+ },
+ {
+  "name": "a use older than two weeks does not count",
+  "app": "Safari",
+  "host": "localhost:5174",
+  "chats": [
+   {
+    "key": "a",
+    "texts": [
+     {
+      "role": "command",
+      "text": "pnpm dev --port 5174",
+      "hoursAgo": 400
+     }
+    ]
+   },
+   {
+    "key": "b",
+    "texts": []
+   }
+  ],
+  "expect": "none",
+  "hits": {
+   "a": "none"
+  }
+ },
+ {
+  "name": "a port in a command that starts no server does not count",
+  "app": "Safari",
+  "host": "localhost:5174",
+  "chats": [
+   {
+    "key": "a",
+    "texts": [
+     {
+      "role": "command",
+      "text": "lsof -nP -iTCP:5174 -sTCP:LISTEN; kill $(lsof -t -i :5174)",
+      "hoursAgo": 1
+     }
+    ]
+   },
+   {
+    "key": "b",
+    "texts": []
+   }
+  ],
+  "expect": "none",
+  "hits": {
+   "a": "none"
+  }
+ }
+]

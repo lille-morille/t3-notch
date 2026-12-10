@@ -534,3 +534,77 @@ on tune with fewer flips: margin 0.5 on one read, with no weak-anchor rule (3 fl
 fresh it did worse (pause: 47 right and 1 flip, against 49 and 0), and on all cases it was not
 better (word 184, pause 180). The rule stays as committed; the two settings stay at the values
 that keep it (0.6, 1).
+
+## Footprint: the chat that works on the app (2026-12-10)
+
+A chat whose agent started the dev server of the page in front, or built or launched the app in
+front, likely owns the selection, even when another chat linked to the page last. The app keeps a
+footprint per chat (`RouteFootprint`, AGENTS.md) and matches it at the pick. The eval rebuilds it
+for each case from T3's database, with only the marks from before the case:
+
+```sh
+# Once, after T3 has the chats (reads the database, sends nothing; mode 600, private folder):
+.build/release/T3Notch --route-footprint-dump ~/.t3/userdata/statev2.sqlite "$T3NOTCH_ROUTE_EVAL_DIR/footprints.json"
+python3 -I scripts/route-eval/generate.py --footprints "$T3NOTCH_ROUTE_EVAL_DIR/footprints.json"
+# With the footprint as evidence:
+scripts/route-eval/run.sh --route-signals port,file,t3window,lastPick,corrected,linked,footprint
+# The local guess with and without it (no call):
+.build/release/T3Notch --route-local-guess "$T3NOTCH_ROUTE_EVAL_DIR/cases.json" [--route-footprint-on]
+# Made-up apps and chats (in the repository, no key):
+.build/release/T3Notch --route-footprint-check scripts/route-eval/footprint-cases.json
+```
+
+`generate.py --footprints` gives each chat its footprint key and adds up to 60 `class:app-owner`
+cases: the right chat started the page's server (`owner:address`) or launched the app in front
+(`owner:app`) in the 2 weeks before the case. `owner:rival` marks a case where another listed chat
+also did. Each case has its time (`at`), so no mark from after it counts.
+
+What the footprint reads, and what it costs:
+
+- No call: the project's title and folder, the chat's worktree, branch and PR repositories. These
+  give names only, a weak hit.
+- One `orchestration.getThreadProjection` per changed chat (`messages`, `turnItems`): command inputs,
+  tool inputs and the added lines of changed files. A long chat's items are several MB, so the app
+  reads them in the background, never at a pick. T3 sends no command output (`outputOmitted`).
+
+Levels, from what the eval showed:
+
+- **Strong**: the same host and port as a server the agent started or a page it opened, or the
+  bundle id in front. One strong chat is a sure local guess; with several, the latest one is the
+  guess, not sure.
+- **Medium** (not sent to the model): a UI string from a changed file on the screen, or a domain.
+  With medium lines in the prompt, one case went from left alone to a wrong chat and none got
+  better (16 cases with evidence: 14 right and 1 wrong with medium lines, 15 and 0 with strong
+  lines only, 14 and 0 without the footprint). A plain domain also named public sites that many
+  chats used.
+- **Weak**: a project or folder name. Not used for a guess; the chat list already has it.
+- Command output is left out: in an earlier dump, marks from output over-counted (chats got
+  addresses they did not start or open), and T3 does not send output to the app anyway.
+
+The local guess on the 258 cases (sure right of sure / guessed right of guessed):
+
+| | without | with footprint |
+|---|---|---|
+| all | 44/45, 47/50 | 45/46, 50/53 |
+| tune (87) | 9/10, 11/14 | 9/10, 13/16 |
+| test (88) | 16/16, 17/17 | 16/16, 17/17 |
+| fresh (83) | 19/19, 19/19 | 20/20, 20/20 |
+| `class:app-owner` (17) | 8/9, 10/11 | 9/10, 13/14 |
+| `class:tempting` (92) | 17/18, 18/20 | 17/18, 19/21 |
+
+No new wrong sure guess. Two of the three new guesses come from the latest of several owners
+(`recent`), one from a bundle id (sure).
+
+The model eval with the footprint as evidence (strong lines only), against the same run without it
+(same 258 cases and model; landed right / model's top pick right / wrong chat shown):
+
+| | without | with footprint |
+|---|---|---|
+| tune (87) | 63 / 65 / 17 | 63 / 65 / 17 |
+| test (88) | 66 / 73 / 11 | 67 / 73 / 11 |
+| fresh (83) | 60 / 63 / 10 | 60 / 63 / 10 |
+| all | 189 / 201 / 38 | 190 / 201 / 38 |
+| `class:app-owner` (17) | 14 / 16 / 1 | 14 / 16 / 1 |
+
+The model already found most owners from the messages and the picture: the gain is in the local
+guess, which shows at once and skips the call when it is sure.

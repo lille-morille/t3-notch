@@ -25,12 +25,15 @@ public struct RouteCaseSignals: Codable, Sendable {
     /// The chats whose messages of the last 2 days named the page's `host:port` address
     /// (`RouteSignals.hosted`). No evidence line: the chat line lists its addresses.
     public var host: [String]?
+    /// The chats whose footprint ties them to the app or page in front (`RouteFootprints.match`):
+    /// the agent ran its server, built or launched it, or put its strings on screen.
+    public var footprint: [String: FootprintHit]?
 
     /// Every signal the eval knows (`--route-signals`).
-    public static let all: Set<String> = ["port", "file", "t3window", "lastPick", "corrected", "linked"]
+    public static let all: Set<String> = ["port", "file", "t3window", "lastPick", "corrected", "linked", "footprint"]
     /// The signals the app sends. Each one is here because the eval kept it (see
     /// scripts/route-eval/README.md); one that did not raise the score went out again.
-    public static let inApp: Set<String> = ["port", "file", "t3window", "lastPick", "corrected", "linked"]
+    public static let inApp: Set<String> = ["port", "file", "t3window", "lastPick", "corrected", "linked", "footprint"]
 
     /// Fills the signals the app keeps in memory (`RouteSignals`): the last selection from this
     /// place and a correction from it.
@@ -42,21 +45,38 @@ public struct RouteCaseSignals: Codable, Sendable {
         }
     }
 
-    /// The chat the signals name before the model is asked, for the card at once, and whether it
-    /// is sure enough to skip the call. Sure: the T3 Code window's chat, or a fresh link or last
-    /// selection that no other signal contradicts (right in 24 of 24 eval cases, above the
-    /// model's sure answers at 0.94), or the one chat that named the page's address (`host`). A correction or a lone port is a guess the model checks.
-    /// Before the searches are back (`port` and `file` nil), it is the guess for the card only.
-    public func localGuess() -> (key: String, sure: Bool)? {
-        if let t = t3window, t.count == 1 { return (t[0], true) }
+    /// The chat the signals name before the model is asked, for the card at once, whether it is
+    /// sure enough to skip the call, and why (`RouterState.reason`). Sure: the T3 Code window's
+    /// chat; the one chat whose agent ran the page's server or built the app in front (its
+    /// footprint), unless the user's last or corrected selection from this place names another;
+    /// a fresh link or last selection that no other signal contradicts (right in 24 of 24 eval
+    /// cases, above the model's sure answers at 0.94); or the one chat that named the page's
+    /// address (`host`). A chat that only names the page (a link, a message) never outweighs the
+    /// one that runs it: with owners, its link counts only when it is one of them. Several owners
+    /// give the latest one, or the one the user chose here, as a guess the model checks. A
+    /// correction or a lone port is a guess the model checks too. Before the searches are back
+    /// (`port` and `file` nil), it is the guess for the card only.
+    public func localGuess() -> (key: String, sure: Bool, reason: String)? {
+        if let t = t3window, t.count == 1 { return (t[0], true, "window") }
+        let correction = corrected?.chats.first
+        let owners = (footprint ?? [:]).filter { $0.value.level == .strong }
+        if let g = RouteFootprints.guess(owners) {
+            let other = correction ?? lastPick?.chats.first
+            if g.sure, other == nil || other == g.key { return (g.key, true, g.reason) }
+            if !g.sure {
+                if let c = correction { return (c, false, "corrected") }
+                if let l = lastPick?.chats.first, owners[l] != nil { return (l, false, "last") }
+                return (g.key, false, "recent")
+            }
+        }
         // One chat named the page's address: its agent started or showed that server. Right in
         // every eval case where it fired, as a hard rule before the model (6 of 6 with 2 days of
         // messages, 2 of 2 with the turns T3 sends).
-        if let h = host, h.count == 1 { return (h[0], true) }
-        let fresh = Set(linked ?? [])
+        if let h = host, h.count == 1, owners.isEmpty || owners[h[0]] != nil { return (h[0], true, "address") }
+        var fresh = Set(linked ?? [])
+        if !owners.isEmpty { fresh.formIntersection(owners.keys) }
         var last = lastPick?.chats.first
         if let l = last, !fresh.isEmpty, !fresh.contains(l) { last = nil }
-        let correction = corrected?.chats.first
         if correction != nil { last = nil }
         let named = fresh.union(last.map { [$0] } ?? []).union(port?.message ?? []).union(file?.message ?? [])
             .union(correction.map { [$0] } ?? [])
@@ -64,8 +84,22 @@ public struct RouteCaseSignals: Codable, Sendable {
         guard let key = guess else { return nil }
         // Signals that disagree go to the model, even when one outweighs the other as evidence.
         let sure = correction == nil && (fresh.contains(key) || last == key) && named == [key]
-            && (lastPick?.chats.first).map { $0 == key } ?? true
-        return (key, sure)
+            && (lastPick?.chats.first).map { $0 == key } ?? true && (owners.isEmpty || owners[key] != nil)
+        let reason = key == correction ? "corrected" : fresh.contains(key) ? "linked" : key == last ? "last" : "port"
+        return (key, sure, reason)
+    }
+
+    /// Why a model's answer chose `key`, for the card's state: its strongest evidence, else
+    /// `model`.
+    public func reason(for key: String) -> String {
+        if t3window?.contains(key) == true { return "window" }
+        if let h = footprint?[key], h.level >= .medium { return h.reason }
+        if corrected?.chats.contains(key) == true { return "corrected" }
+        if linked?.contains(key) == true { return "linked" }
+        if lastPick?.chats.contains(key) == true { return "last" }
+        if host?.contains(key) == true || port?.message.contains(key) == true { return "address" }
+        if let h = footprint?[key] { return h.reason }
+        return "model"
     }
 
     /// The evidence lines for one chat. A correction outweighs the plain last selection from the
@@ -82,6 +116,12 @@ public struct RouteCaseSignals: Codable, Sendable {
         if names.contains("file"), let f = file, f.message.contains(key) { out.append(RouteEvidence.file(f.value)) }
         if names.contains("t3window"), t3window?.contains(key) == true { out.append(RouteEvidence.t3Window) }
         if names.contains("linked"), linked?.contains(key) == true { out.append(RouteEvidence.linked) }
+        // Only a strong match goes to the model: in the eval a medium one (strings on screen)
+        // moved one case to a wrong chat and helped none (scripts/route-eval/README.md).
+        if names.contains("footprint"), let hits = footprint, let h = hits[key], h.level == .strong {
+            let peers = hits.values.filter { $0.level == h.level && $0.reason == h.reason }
+            out.append(RouteEvidence.footprint(h, of: peers.count, latest: peers.allSatisfy { $0.last <= h.last }))
+        }
         if correction == nil, names.contains("lastPick"), let p = lastPick, p.chats.contains(key) {
             out.append(RouteEvidence.lastPick(page: p.kind == "page"))
         }
