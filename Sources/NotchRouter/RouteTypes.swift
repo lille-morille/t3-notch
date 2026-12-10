@@ -5,6 +5,8 @@ public struct RouteChat: Sendable, Codable {
     public var key: String
     public var title: String
     public var project: String?
+    /// The project's key, for a note that names the project (`RouterIntent`). Not sent.
+    public var projectKey: String?
     public var branch: String?
     /// The worktree or project folder in short ("t3-notch/route-eval").
     public var folder: String?
@@ -33,11 +35,11 @@ public struct RouteChat: Sendable, Codable {
     public var hosts: [String]?
     public var served: [String]?
 
-    public init(key: String, title: String, project: String? = nil, branch: String? = nil, folder: String? = nil,
+    public init(key: String, title: String, project: String? = nil, projectKey: String? = nil, branch: String? = nil, folder: String? = nil,
                 openedAt: Date? = nil, activityAt: Date? = nil, status: String? = nil, lastMessage: String? = nil,
                 lastMessageAt: Date? = nil, evidence: [String]? = nil, isNew: Bool = false, model: NewChatModel? = nil,
                 defaultModel: Bool? = nil, earlierMessages: [String]? = nil, hosts: [String]? = nil, served: [String]? = nil) {
-        self.key = key; self.title = title; self.project = project; self.branch = branch; self.folder = folder
+        self.key = key; self.title = title; self.project = project; self.projectKey = projectKey; self.branch = branch; self.folder = folder
         self.openedAt = openedAt; self.activityAt = activityAt; self.status = status; self.lastMessage = lastMessage
         self.lastMessageAt = lastMessageAt; self.evidence = evidence; self.isNew = isNew; self.model = model
         self.defaultModel = defaultModel; self.earlierMessages = earlierMessages; self.hosts = hosts; self.served = served

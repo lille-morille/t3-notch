@@ -173,10 +173,19 @@ speed (`Motion.pace`) from an ear with the dot, with the count and with a title,
   case signals; `@_spi(Checks)` gives the card checks the card's rule. Build it for the phone with
   `xcodebuild -scheme NotchRouter -destination 'generic/platform=iOS' build`. `JSON`, `ChatKey` (chat and
   new-chat keys) and `NewChatOptions` (new chats and models from the rules) live here too.
+  The card stays while the note is typed (`RouterSession`, README "Routing"): the answer at the click is
+  the anchor; the note changes it only by a cue (`RouterIntent.swift`: a new chat, a chat by its title,
+  a project by its name, "this chat", read at a pause) or, from `minWords` words on, by the model's read
+  after a pause: a weak anchor and a strong answer, or a margin on two reads in a row; once at most. A
+  choice by hand locks it, an answer for an older note is dropped, and ⏎ takes the route shown. The
+  numbers (`RouterTuning`, `@_spi(Eval)`) come from the typing replay (scripts/route-eval/README.md,
+  "Typing"). Pass the projects (`RouterSetup.projects`) and each chat's `projectKey`, so a note can name
+  a project.
 - `Sources/T3Notch/Routing.swift`: this Mac's side of routing: the settings, the Keychain key (`RouteKey`),
   the log (`RouteLog`), and what the router gets from the store (`Store.routerSession`, `routeCandidates`,
-  `routeServers`, `routeShownChat`, `routeLanded`). `PanelController.picked` waits for the session's
-  `send` before the picture flies.
+  `routeServers`, `routeShownChat`, `routeLanded`, `routeProjects`). `PanelController.picked` waits for
+  the session's `send` before the picture flies. The card's note goes to `RouterSession.noteChanged` on
+  each change (`ClipState.comment`, `ClipController.Select.noteChanged`).
 - `Sources/NotchRouter/RouteSignals.swift`: the evidence routing finds before the call (`RouteSignals.find`:
   port and source file through `orchestration.searchThreads`, the T3 Code window's chat, a chat whose
   latest message links to the page, a correction and the last selection from the same place) and the
@@ -210,8 +219,16 @@ speed (`Motion.pace`) from an ear with the dot, with the count and with a title,
   first, so the note queues and the correction takes it back.
 - `Sources/T3Notch/RouteCheck.swift`: `--route-check`, `--store-route-key` and `--has-route-key`.
   The eval runs each case through the router's `RouterSession`, with the case's picture and signals
-  (`@_spi(Eval)`) and a fixed clock with no deadline, so it lands as the app lands (the card's hold rule
-  included); the app's hard and local answers with no call stay off, so it measures the model.
+  (`@_spi(Eval)`) and a fixed clock whose waits pass at once, so it lands as the app lands; the note goes in
+  as one paste with a pause before ⏎, and the session's landing is the record's `final` stage. The app's
+  hard and local answers with no call stay off, so it measures the model.
+- `Sources/T3Notch/RouteReplay.swift`: the typing replay. `--route-replay-collect <cases> --route-replay-answers
+  <file>` asks once for each note prefix (paid; the file holds note text, keep it private);
+  `--route-replay <cases> --route-replay-answers <file> [--route-replay-grid]` types each note again with no
+  calls and prints the raw, hold, Mac and stable rules side by side. Run it after a change to the rule.
+- `Sources/T3Notch/RouteStableCheck.swift`: `--route-stable-check scripts/route-eval/stable-cases.json`:
+  made-up notes typed into the session with a fake model (no key, no call); exits 1 on a fail. Run it after
+  a change to `RouterSession` or `RouterIntent`.
   `RouteEval.swift` holds its eval options (`--route-out`, `--route-without`, `--route-with`,
   `--route-instructions`, `--route-only`, `--route-signals`). `--route-instructions` replaces the built-in instruction
   (`DecisionClient.builtIn`); the rules still go after it.
@@ -232,8 +249,10 @@ speed (`Motion.pace`) from an ear with the dot, with the count and with a title,
   `--select-route-tab` added to `--select --select-dry --select-route suggested` opens the card with no
   click, writes a note, takes the suggestion with ⇥ and ⏎ through the event queue, and exits 0 on a pass.
   It works on a locked screen. `--select-route-typing` added to the same flags types a 60-character note
-  one key at a time while six routing answers come through the card's rule (`RouterCheckRules.hold`), then takes the other chat with
-  ⇥ and sends a sure answer. On each display frame it reads the card's parts as laid out
+  one key at a time into a real `RouterSession` with a fake model (the anchor, then reads of the note that
+  answer another chat); the card must change once (the anchor), the chat list must keep its order, then ⇥
+  takes the other chat and a sure answer must change nothing. `--select-shot <folder>` saves the card at
+  each step. On each display frame it reads the card's parts as laid out
   (`measuredForCheck`): nothing but the typed text may move (the row has fixed slots for the name, the
   chip and the hint while routing runs), weaker answers must leave the card as it is, and ⇥ is final.
   Run it after a change to the card or to how answers reach it. `--select-new-chat [--select-shot <folder>]` added to the same flags feeds

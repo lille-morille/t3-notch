@@ -144,7 +144,8 @@ extension Store {
         let rules = Routing.rules
         let chats = routeCandidates(lastOpened: last)
         let all = chats + routeNewChats(rules: rules)
-        guard let session = RouterSession(RouterSetup(lastOpened: last, candidates: all, model: DecisionClient(key: key, rules: rules),
+        guard let session = RouterSession(RouterSetup(lastOpened: last, candidates: all, projects: routeProjects(),
+                                                      model: DecisionClient(key: key, rules: rules),
                                                       servers: routeServers(for: chats), messages: routeMessages, rules: rules))
         else { return nil }
         if !newChatModels.isEmpty { newChatModels = [:] }
@@ -183,6 +184,15 @@ extension Store {
         return chat(named: window)
     }
 
+    /// The projects a note can name ("in <project>", "new chat"): the ⌘N list's.
+    func routeProjects() -> [RouterProject] {
+        newChatProjects.compactMap { p in
+            guard let key = p["key"].string, let title = p["title"].string else { return nil }
+            let folder = p["workspaceRoot"].string.map { ($0 as NSString).lastPathComponent }
+            return RouterProject(key: key, title: title, folder: folder)
+        }
+    }
+
     /// The servers of the chats' environments, for the router's messages and searches.
     func routeServers(for chats: [RouteChat]) -> [String: any RouterServer] {
         var out: [String: any RouterServer] = [:]
@@ -214,7 +224,7 @@ extension Store {
             guard let t = rows[key] else { return nil }
             let row = ThreadRow(thread: t, project: project(for: t), now: now)
             return RouteChat(
-                key: key, title: t["title"].string ?? "Untitled", project: projectTitle(for: t),
+                key: key, title: t["title"].string ?? "Untitled", project: projectTitle(for: t), projectKey: Store.projectKey(for: t),
                 branch: t["branch"].string,
                 openedAt: t["opens"]["openedAt"].double.map { Date(timeIntervalSince1970: $0 / 1000) },
                 activityAt: Store.activityMs(t).map { Date(timeIntervalSince1970: $0 / 1000) },

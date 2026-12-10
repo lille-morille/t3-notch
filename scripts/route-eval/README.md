@@ -208,8 +208,9 @@ new chat must be the choice key `new:<project title>` to score as right. `compar
 
 ## Scoring
 
-`score.py` scores the early call alone and the app's flow (the early call, then the call with the
-comment when the early one was below 0.9):
+`score.py` scores the early call alone and the app's flow: the router session's own landing (the
+`final` stage, since 2026-12-10; older runs: the early call, then the call with the comment when the
+early one was below 0.9):
 
 - **right**: the selection lands in the right chat;
 - **wrong**: it moved to another wrong chat;
@@ -411,3 +412,63 @@ Recency and the active state go in every variant (opened, last activity, `Workin
 10 cases that got worse with the last message were wrong in base too: they are hard cases, not a
 recency problem. Messages fixed 2 of them; addresses and screen text none.
 
+
+## Typing (2026-12-10)
+
+The phone re-routed on every pause in the draft, so the chat it showed changed while Henrik typed,
+often from the right one to a wrong one. The Mac's `route` log on leela showed no such change: 85
+sessions, 83 with no change of the card after the pick, 2 with one change at the pick. The rule now
+lives in the router module (`RouterSession`), for both apps.
+
+The typing replay types each case's comment again, word by word, and counts what the card shows:
+
+```sh
+# Once: the answer without the comment and for each prefix (paid, about 15 calls a case). The file
+# holds comment text: keep it in the private eval folder.
+T3NOTCH_ROUTE_KEY=... .build/release/T3Notch --route-replay-collect "$dir/cases.json" \
+  --route-replay-answers "$dir/typing-answers.json" --route-without folder \
+  --route-signals port,file,t3window,lastPick,corrected,linked
+# Then as often as you like, with no calls: the rules side by side.
+.build/release/T3Notch --route-replay "$dir/cases.json" --route-replay-answers "$dir/typing-answers.json" \
+  --route-only split:test [--route-replay-grid] [same flags]
+```
+
+`word` typing rests after each word (each of the first 12 words, then every 4th: the most reads),
+`pause` only after a comma or a sentence's end and at the end. `R→W`: the card went from the right
+chat to a wrong one; `changes`: all its changes after the anchor, the landing at ⏎ included. Rules:
+`raw` shows each answer (the phone), `hold` keeps the card unless an answer beats it by 0.15, `mac`
+reads the comment only at ⏎ (the Mac before), `stable` is the session's rule.
+
+138 of the 205 cases with a comment have all their answers (the key's monthly limit stopped the rest).
+Tuned on `split:tune` (66 cases), reported on `split:test` (72 cases):
+
+| test, 72 cases | final right | R→W (cases) | changes per case |
+|---|---|---|---|
+| word typing, raw (phone) | 54 | 26 (13) | 2.54 |
+| word typing, hold 0.15 | 54 | 26 (13) | 1.96 |
+| word typing, stable | 59 | 0 | 0.17 |
+| pause typing, raw (phone) | 54 | 7 (7) | 0.51 |
+| pause typing, hold 0.15 | 55 | 6 (6) | 0.49 |
+| pause typing, mac (⏎ only) | 54 | 2 (2) | 0.17 |
+| pause typing, stable | 57 | 0 | 0.14 |
+
+The anchor alone was right in 50. On tune the stable rule gave 51 (word) and 50 (pause) of 66, with
+2 and 1 changes from right to wrong, against 51 and 18 or 5 for raw.
+
+What the grid showed on tune:
+
+- The weak-anchor rule (anchor below 0.6, comment's answer at least 0.6) brings most of the gain;
+  with it on, the margin (0.25 to 0.5) and the streak (1 or 2) change nothing.
+- On the first words it is noise: the three changes to a wrong chat came at words 1, 3 and 5. From
+  four words on (`minWords`) they fell to two, with no right answer lost.
+- With no weak-anchor rule the margin alone gave 48 of 66, below the Mac's 50.
+
+On test the stable rule's three changes to a wrong chat were all the new-chat cue in long comments
+that told the agent to start a thread ("start a new thread on fable that…"). The cue now needs words
+about this selection: at the start of the comment, "in a new thread", or "… for this". The test numbers
+above are after that change, so they are not a clean held-out result for the cue. The rule was not
+tuned on them otherwise. Cues are read at a pause, on the whole text, and a cue stays while the comment
+only grows past it, so it does not come and go.
+
+`scripts/route-eval/stable-cases.json` holds made-up cases for `T3Notch --route-stable-check <file>`:
+the session with a fake model, no key and no call.

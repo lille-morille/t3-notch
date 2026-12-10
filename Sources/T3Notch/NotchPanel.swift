@@ -1921,6 +1921,7 @@ final class PanelController {
             self?.route?.choose(id, how: "tab")
             self?.store.focusedThreadId = id
         }
+        select.noteChanged = { [weak self] text in self?.route?.noteChanged(text) }
         select.routing = route != nil || SelectRouteCheck.kind != nil
         // `--select-route`: a forced answer for the card, with no key and no T3.
         if let forced = SelectRouteCheck.kind {

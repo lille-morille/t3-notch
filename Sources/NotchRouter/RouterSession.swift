@@ -33,9 +33,11 @@ public struct RouterCapture: @unchecked Sendable {
 public struct RouterSetup {
     /// The last opened chat: where the selection goes unless routing moves it.
     public var lastOpened: String
-    /// The chats (`Router.candidates`, last opened first) and then the new chats
-    /// (`NewChatOptions.make`).
+    /// The chats (`Router.candidates`, last opened first, with their `projectKey`) and then the
+    /// new chats (`NewChatOptions.make`).
     public var candidates: [RouteChat]
+    /// The projects a note can name (`RouterIntent`), for "in <project>" and "new chat".
+    public var projects: [RouterProject]
     public var model: any RouterModel
     /// The T3 servers, by environment id: for the messages and the searches.
     public var servers: [String: any RouterServer]
@@ -45,10 +47,11 @@ public struct RouterSetup {
     public var rules: String
     public var clock: any RouterClock
 
-    public init(lastOpened: String, candidates: [RouteChat], model: any RouterModel, servers: [String: any RouterServer] = [:],
-                messages: RouteMessages? = nil, rules: String = "", clock: any RouterClock = SystemClock()) {
-        self.lastOpened = lastOpened; self.candidates = candidates; self.model = model; self.servers = servers
-        self.messages = messages; self.rules = rules; self.clock = clock
+    public init(lastOpened: String, candidates: [RouteChat], projects: [RouterProject] = [], model: any RouterModel,
+                servers: [String: any RouterServer] = [:], messages: RouteMessages? = nil, rules: String = "",
+                clock: any RouterClock = SystemClock()) {
+        self.lastOpened = lastOpened; self.candidates = candidates; self.projects = projects; self.model = model
+        self.servers = servers; self.messages = messages; self.rules = rules; self.clock = clock
     }
 }
 
@@ -88,14 +91,44 @@ public struct RouterLanding: Sendable {
     public var model: NewChatModel?
 }
 
-/// Routing for one selection: the early call when the element is clicked (or the drag ends),
-/// and the verdict at ⏎. Made only when the caller routes (on, a key, a chat to stay on).
+/// The numbers of the rule that keeps the card still while the note is typed. Tuned on the
+/// typing replay's tune half (scripts/route-eval/README.md, "Typing").
+@_spi(Eval) public struct RouterTuning: Sendable {
+    /// How long the note must rest before the model reads it.
+    public var pause: Duration = .milliseconds(450)
+    /// Without a cue in the note, its answer must give its chat this much more than the anchor's
+    /// chat, on `streak` answers in a row, to move the selection.
+    public var margin = 0.35
+    public var streak = 2
+    /// An anchor below this (or none) is weak: one strong answer to the note may replace it.
+    public var weakAnchor = 0.6
+    /// The most changes with no cue in the note, after the anchor.
+    public var maxChanges = 1
+    /// A note of fewer words changes nothing without a cue: it says too little.
+    public var minWords = 4
+    public init() {}
+}
+
+/// Routing for one selection, from the click to ⏎.
+///
+/// The anchor: the route from the capture alone (app, window, page, picked element, picture, the
+/// candidates' messages), asked at the click, before the first key of the note. It stays while
+/// the note is typed. The note changes it only:
+/// - when it says so in words (`RouterIntent`: a new chat, a chat by its title, a project by its
+///   name, "this chat"), read at each pause, so a cue can change the route again;
+/// - with no such words and at least `minWords` words, when the anchor is weak and the note's answer is strong, or when the
+///   note's answer beats the anchor's chat by `margin` on `streak` answers in a row; at most
+///   `maxChanges` times.
+/// The model reads the note only after a pause, and an answer for a note that has changed since
+/// is dropped. A chat chosen by hand locks the route. ⏎ takes the route the card shows; it waits
+/// only for the anchor when that is not back yet (a click with no card), never for the note.
 @MainActor
 public final class RouterSession {
     typealias Outcome = Result<RouteAnswer, RouteFailure>
 
     public let lastOpened: String
     private let chats: [RouteChat]
+    private let projects: [RouterProject]
     private let model: any RouterModel
     private let servers: [String: any RouterServer]
     private let messages: RouteMessages?
@@ -114,21 +147,42 @@ public final class RouterSession {
     private var generation = 0
     /// The candidate chats' latest messages are in (`RouteMessages.refresh`).
     private var messagesReady: Task<Void, Never>?
-    /// The chats with this selection's evidence (`RouteSignals`), for the call with the note.
+    /// The chats with this selection's evidence (`RouteSignals`), for the calls with the note.
     private var sentChats: [RouteChat]?
     /// What was found and answered for the selection, for learning and the send log.
     public private(set) var trace: RouteTrace?
-    /// The note as it is now.
-    private var note = ""
     /// Eval: the case's signals in place of the searches, and no answer without a call.
     private var evalSignals: (signals: RouteCaseSignals, names: Set<String>)?
     /// Eval: each call's outcome, in order.
     @_spi(Eval) public private(set) var stages: [(stage: String, outcome: Result<RouteAnswer, RouteFailure>)] = []
+    @_spi(Eval) public var tuning = RouterTuning()
+
+    /// The answer the card shows now: the anchor, or what the note changed it to.
+    private var shown: RouteAnswer?
+    /// The guess the card showed at once, before the searches and the call.
+    private var shownGuess: RouteAnswer?
+    /// The note as it is now, and a count of its changes (an answer for an older one is dropped).
+    private var note = ""
+    private var noteVersion = 0
+    /// The pause before the model reads the note.
+    private var pending: Task<Void, Never>?
+    /// The note's last answers that would move the selection elsewhere: that place and how many in a row.
+    private var streak: (land: String, count: Int)?
+    /// Changes the note made with no cue.
+    private var changes = 0
+    /// The note's cue and the answer it shows; what the card showed before the cue.
+    private var intent: RouterIntent.Found?
+    private var beforeIntent: RouteAnswer??
+    /// The note when the cue was found: while the note only grows past it, the cue stays.
+    private var cueText = ""
+    /// ⏎ was pressed: nothing changes after.
+    private var sent = false
 
     public init?(_ setup: RouterSetup) {
         guard setup.candidates.count > 1 else { return nil }
         lastOpened = setup.lastOpened
         chats = setup.candidates
+        projects = setup.projects
         model = setup.model
         servers = setup.servers
         messages = setup.messages
@@ -142,7 +196,7 @@ public final class RouterSession {
         Router.log.note("""
             session lastOpened=\(Router.short(lastOpened)) \
             listed=\(real.first?.key == lastOpened) candidates=\(real.count) \
-            newChats=\(chats.count - real.count) \
+            newChats=\(chats.count - real.count) projects=\(projects.count) \
             withMessage=\(real.filter { !($0.lastMessage ?? "").isEmpty }.count) \
             settled=\(real.filter { $0.status == "settled" }.count) \
             openedLastHour=\(real.filter { lastHour($0.openedAt) }.count) \
@@ -163,14 +217,17 @@ public final class RouterSession {
         }
     }
 
-    /// Select mode ended without ⏎: the call is of no use.
+    /// Select mode ended without ⏎: the calls are of no use.
     public func cancel() {
         early?.cancel()
         early = nil
+        pending?.cancel()
+        pending = nil
     }
 
-    /// The chat was chosen by hand (the card's list, ⇥ or a cycle). The selection's picture and
-    /// signals are still kept, to learn from the choice; no new call is made.
+    /// The chat was chosen by hand (the card's list, ⇥ or a cycle). It locks the route: the note
+    /// changes nothing more. The selection's picture and signals are still kept, to learn from
+    /// the choice; no new call is made.
     public func choose(_ chat: String?, how: String) {
         if !manual || chat != chosenByHand {
             Router.log.note("""
@@ -181,14 +238,12 @@ public final class RouterSession {
         }
         manual = true
         chosenByHand = chat
+        pending?.cancel()
         state.locked = true
     }
     private var chosenByHand: String?
 
-    /// The note changed.
-    public func noteChanged(_ text: String) {
-        note = text
-    }
+    // MARK: - The capture
 
     /// For the log: the pick, whether it is the last opened chat, the last opened chat's score
     /// and rank, and what the card makes of it.
@@ -202,17 +257,22 @@ public final class RouterSession {
             + "lastOpenedP=\(String(format: "%.2f", lo)) lastOpenedRank=\(rank) options=\(a.probabilities.count) card=\(card)"
     }
 
-    /// The picture of a new selection: ask now, so the answer is there before the note is
-    /// done. A later selection replaces it.
+    /// The picture of a new selection: ask now, so the anchor is there before the note. A later
+    /// selection replaces it, and the note starts over.
     public func capture(_ c: RouterCapture) {
         generation += 1
         let mine = generation
         early?.cancel()
+        pending?.cancel()
         earlyOutcome = nil
         sentChats = nil
         trace = nil
         shownGuess = nil
-        held = nil
+        shown = nil
+        streak = nil
+        changes = 0
+        intent = nil
+        beforeIntent = nil
         stages = []
         // The latest messages read so far; the ones still loading may come before the call.
         let chats = messages?.fill(self.chats) ?? self.chats
@@ -229,10 +289,7 @@ public final class RouterSession {
             await MainActor.run { [weak self] in
                 guard let self, self.generation == mine, let guess else { return }
                 self.shownGuess = guess
-                if !self.manual {
-                    self.show(guess)
-                    Router.log.note("local guess shown at once, sure=\(guess.isSure)")
-                }
+                if self.showAnchor(guess) { Router.log.note("local guess shown at once, sure=\(guess.isSure)") }
             }
             var s = hint
             let shrinking = ContinuousClock.now
@@ -294,7 +351,9 @@ public final class RouterSession {
                 if case .success(let a) = outcome, found.hard == nil { self.trace?.answer = a }
                 if found.hard == nil, local == nil { self.stages.append(("early", outcome)) }
                 self.note(outcome, stage: "early", jpeg: jpeg, called: found.hard == nil && local == nil)
-                if case .success(let a) = outcome, !self.manual { self.show(a) }
+                if case .success(let a) = outcome { self.showAnchor(a) }
+                // A note typed before the anchor came is read now.
+                if !self.note.isEmpty { self.noteChanged(self.note, force: true) }
             }
             return outcome
         }
@@ -307,49 +366,173 @@ public final class RouterSession {
         capture(c)
     }
 
-    /// Eval: waits for the answer before the note.
+    /// Eval: waits for the anchor.
     @_spi(Eval) public func earlyAnswer() async {
         _ = await early?.value
     }
 
-    /// At ⏎: the chat the selection goes to, or nil to leave it on the last opened chat. Takes
-    /// at most `RouterRules.deadline` (on the session's clock). With a note, a call that was not
-    /// sure asks once more.
+    /// The anchor (the local guess, then the answer to the capture) goes to the card unless the
+    /// one there holds against it (`RouterRules.hold`), and only until the note changed the
+    /// route. True when the card took it.
+    @discardableResult
+    private func showAnchor(_ a: RouteAnswer) -> Bool {
+        guard !manual, !sent, changes == 0 else { return false }
+        // While a cue shows its chat, the anchor waits behind it, for when the cue goes.
+        let base = intent == nil ? shown : (beforeIntent ?? nil)
+        let next = RouterRules.hold(base, a, lastOpened: lastOpened)
+        guard next == a else {
+            Router.log.note("""
+                card held pick=\(Router.short(next.pick)) \
+                p=\(String(format: "%.2f", a.probabilities[next.pick] ?? 0)) \
+                over pick=\(Router.short(a.pick)) \
+                p=\(String(format: "%.2f", a.probabilities[a.pick] ?? 0))
+                """)
+            return false
+        }
+        if intent != nil { beforeIntent = .some(a); return false }
+        show(a)
+        return true
+    }
+
+    // MARK: - The note
+
+    /// The note changed. After a pause its cue ("new chat", "the … thread", "in <project>") counts,
+    /// and the model reads it. Read on the whole text at a pause, a cue does not come and go as
+    /// the words after it are typed.
+    public func noteChanged(_ text: String) { noteChanged(text, force: false) }
+
+    private func noteChanged(_ text: String, force: Bool) {
+        guard !manual, !sent, force || text != note else { return }
+        note = text
+        noteVersion += 1
+        pending?.cancel()
+        pending = nil
+        // Deleted: a cue goes at once. Else all waits for the pause.
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { readCue(text); return }
+        let version = noteVersion, clock = self.clock, pause = tuning.pause
+        pending = Task { [weak self] in
+            do { try await clock.sleep(for: pause) } catch { return }
+            await self?.paused(text, version: version)
+        }
+    }
+
+    /// Eval: waits for the read of the note after its pause.
+    @_spi(Eval) public func settle() async {
+        while let task = pending {
+            await task.value
+            if pending == task { pending = nil }
+        }
+    }
+
+    /// The note rested: its cue counts, and the model reads it when its answer may still change
+    /// the route.
+    private func paused(_ text: String, version: Int) async {
+        guard version == noteVersion, !manual, !sent else { return }
+        readCue(text)
+        // The note is weighed against the anchor: before it is back, only a cue counts. It is
+        // read again when the anchor comes.
+        guard intent == nil, earlyOutcome != nil, mayChange, let s = selection,
+              text.split(whereSeparator: \.isWhitespace).count >= tuning.minWords else { return }
+        var with = s
+        with.comment = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let (model, chats, last, now) = (self.model, sentChats ?? self.chats, lastOpened, clock.now())
+        let outcome = await Task.detached(priority: .userInitiated) {
+            await model.outcome(with, chats: chats, lastOpened: last, now: now)
+        }.value
+        stages.append(("note", outcome))
+        note(outcome, stage: "note")
+        // An answer for an older note, or after ⏎, is dropped: a newer one replaces it.
+        guard version == noteVersion, !manual, !sent, intent == nil, case .success(let a) = outcome else { return }
+        weigh(a)
+    }
+
+    /// Whether an answer to the note may still change the route with no cue.
+    private var mayChange: Bool {
+        guard changes < tuning.maxChanges else { return false }
+        // A sure anchor (a hard match, strong local evidence, or the model at 0.9 or more) stays.
+        if let a = anchor, a.isSure { return false }
+        return true
+    }
+
+    /// The answer that set the card before the note changed it: the anchor.
+    private var anchor: RouteAnswer? { changes == 0 ? (beforeIntent ?? shown) : anchorAnswer }
+    private var anchorAnswer: RouteAnswer?
+
+    /// Where an answer sends the selection.
+    private func land(_ a: RouteAnswer?) -> String { a?.destination(lastOpened: lastOpened) ?? lastOpened }
+
+    /// An answer to the note with no cue in it: it replaces the card's route only when the anchor
+    /// is weak and the answer strong, or when it beats the anchor's chat by `margin` on `streak`
+    /// answers in a row.
+    private func weigh(_ a: RouteAnswer) {
+        let now = land(shown), next = land(a)
+        guard next != now else { streak = nil; return }
+        let anchorP = anchor.map { $0.probabilities[$0.pick] ?? 0 } ?? 0
+        let weak = anchorP < tuning.weakAnchor && a.destination(lastOpened: lastOpened) != nil
+        let lead = (a.probabilities[next] ?? 0) - (a.probabilities[now] ?? 0)
+        streak = lead >= tuning.margin ? (next, streak?.land == next ? (streak?.count ?? 0) + 1 : 1) : nil
+        guard weak || (streak?.count ?? 0) >= tuning.streak else { return }
+        if changes == 0 { anchorAnswer = shown }
+        changes += 1
+        streak = nil
+        Router.log.note("note moved \(weak ? "weak-anchor" : "margin") to=\(Router.short(next)) \(Self.verdictFacts(a, lastOpened: lastOpened))")
+        show(a)
+    }
+
+    /// The cue in the note, if any: it shows its chat at once. When the cue goes again (the words
+    /// were deleted), the card goes back to what it showed before.
+    private func readCue(_ text: String) {
+        let current = land(beforeIntent ?? shown)
+        let found = RouterIntent.find(text, chats: sentChats ?? chats, projects: projects, current: current, lastOpened: lastOpened)
+        // "start a new thread" then "… for this": the words after a cue do not take it back; only
+        // deleting them does, or another cue.
+        if found == nil, intent != nil, text.hasPrefix(cueText) { return }
+        if found != nil { cueText = text.trimmingCharacters(in: .whitespacesAndNewlines) }
+        guard found != intent else { return }
+        if intent == nil { beforeIntent = .some(shown) }
+        intent = found
+        guard let found else {
+            let back = beforeIntent ?? nil
+            beforeIntent = nil
+            Router.log.note("note cue gone, back to=\(Router.short(land(back)))")
+            if let back { show(back) } else { show(nil) }
+            return
+        }
+        let key: String
+        switch found {
+        case .chat(let k): key = k
+        case .newChat(let p): key = ChatKey.newChat(project: p)
+        }
+        Router.log.note("note cue \(found.kind) to=\(Router.short(key)) lastOpened=\(key == lastOpened)")
+        show(RouteAnswer(pick: key, probabilities: [key: 1], seconds: 0))
+    }
+
+    // MARK: - ⏎
+
+    /// At ⏎: the chat the selection goes to, or nil to leave it on the last opened chat: the
+    /// route the card shows. It waits (at most `RouterRules.deadline`, on the session's clock)
+    /// only for the anchor when it is not back yet and the note set nothing; a note's answer
+    /// that comes after is dropped.
     public func send(note: String) -> Task<String?, Never> {
         let comment = note.trimmingCharacters(in: .whitespacesAndNewlines)
         let last = lastOpened
-        guard !manual, let early else { return Task { nil } }
+        guard !manual, let early else { sent = true; return Task { nil } }
+        sent = true
+        pending?.cancel()
+        pending = nil
         let started = ContinuousClock.now
         let clock = self.clock
-        let sure = earlyOutcome.flatMap { try? $0.get() }.map(\.isSure) ?? false
-        // Ask again with the note when the early call was not sure (or is not back yet).
-        var second: Task<Outcome, Never>?
-        if !comment.isEmpty, !sure, var s = selection {
-            s.comment = comment
-            let (model, chats) = (self.model, sentChats ?? self.chats)
-            second = Task.detached(priority: .userInitiated) { [weak self] in
-                let outcome = await model.outcome(s, chats: chats, lastOpened: last, now: clock.now())
-                await MainActor.run { [weak self] in
-                    self?.stages.append(("comment", outcome))
-                    self?.note(outcome, stage: "comment")
-                    if case .success(let a) = outcome { self?.trace?.answer = a; self?.trace?.selection.comment = comment }
-                    if case .success(let a) = outcome, self?.manual == false { self?.show(a) }
-                }
-                return outcome
-            }
-        }
+        let waits = earlyOutcome == nil && intent == nil && changes == 0
         return Task { @MainActor in
-            let deadline = ContinuousClock.now + RouterRules.deadline
-            let left = { deadline - ContinuousClock.now }
-            var answer: RouteAnswer?
-            if let second, case .success(let a)? = await valueOf(second, within: left(), clock: clock) { answer = a }
-            if answer == nil, case .success(let a)? = await valueOf(early, within: left(), clock: clock) { answer = a }
-            // No answer in time: the guess the card shows, so the selection lands where it says.
-            if answer == nil { answer = self.shownGuess }
-            // Each answer went through `show`: the selection lands where the card says.
-            answer = self.held ?? answer
-            second?.cancel()
-            early.cancel()
+            var answer = self.shown
+            if waits {
+                if case .success(let a)? = await valueOf(early, within: RouterRules.deadline, clock: clock) {
+                    answer = RouterRules.hold(self.shown, a, lastOpened: last)
+                } else {
+                    answer = self.shown ?? self.shownGuess
+                }
+                early.cancel()
+            }
             let to = answer?.destination(lastOpened: last)
             if let answer, self.trace?.hard == false { self.trace?.answer = answer }
             self.trace?.selection.comment = comment
@@ -357,8 +540,8 @@ public final class RouterSession {
             Router.log.note("""
                 verdict \(to == nil ? "stay" : "moved") \
                 after \(Int((ContinuousClock.now - started).seconds * 1000)) ms \
-                answered=\(answer != nil) to=\(Router.short(to ?? last)) \
-                comment=\(!comment.isEmpty) \(facts)
+                waited=\(waits) answered=\(answer != nil) to=\(Router.short(to ?? last)) \
+                comment=\(!comment.isEmpty) noteChanges=\(self.changes) cue=\(self.intent != nil) \(facts)
                 """)
             return to
         }
@@ -394,25 +577,12 @@ public final class RouterSession {
         answer.model.flatMap { key in chats.first { $0.key == key }?.model }
     }
 
-    /// The guess the card showed at once, before the searches and the call.
-    private var shownGuess: RouteAnswer?
-    /// The answer the card shows now (`RouterRules.hold`), and where the selection lands at ⏎.
-    private var held: RouteAnswer?
-
-    /// An answer came: it goes to the card unless the one there holds against it.
-    private func show(_ a: RouteAnswer) {
-        let next = RouterRules.hold(held, a, lastOpened: lastOpened)
-        guard next == a else {
-            Router.log.note("""
-                card held pick=\(Router.short(next.pick)) \
-                p=\(String(format: "%.2f", a.probabilities[next.pick] ?? 0)) \
-                over pick=\(Router.short(a.pick)) \
-                p=\(String(format: "%.2f", a.probabilities[a.pick] ?? 0))
-                """)
-            return
-        }
-        held = a
-        state = Self.state(of: a, lastOpened: lastOpened, model: model(for: a), locked: manual)
+    /// The card shows `a` (nil: nothing).
+    private func show(_ a: RouteAnswer?) {
+        shown = a
+        let next = a.map { Self.state(of: $0, lastOpened: lastOpened, model: model(for: $0), locked: manual) } ?? RouterState(locked: manual)
+        guard next != state else { return }
+        state = next
         onState?(state)
     }
 
@@ -430,6 +600,8 @@ public final class RouterSession {
     /// How the destination was chosen, for the send log.
     public var how: String {
         if manual { return "chosen" }
+        if intent != nil { return "cue" }
+        if changes > 0 { return "note" }
         if trace?.hard == true { return "hard" }
         if trace?.local == true { return "local" }
         return trace?.answer == nil ? "stayed" : "model"
@@ -452,13 +624,34 @@ public final class RouterSession {
             Router.log.note("\(stage) failed: \(f.description)")
         }
     }
+
+    // MARK: - Eval
+
+    /// Eval: the model's answer to the capture with this note, as a pause makes it, with no
+    /// change to the card. The typing replay collects them once per note prefix.
+    @_spi(Eval) public func answer(note text: String) async -> Result<RouteAnswer, RouteFailure>? {
+        guard var s = selection else { return nil }
+        s.comment = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let (model, chats, last, now) = (self.model, sentChats ?? self.chats, lastOpened, clock.now())
+        return await Task.detached { await model.outcome(s, chats: chats, lastOpened: last, now: now) }.value
+    }
 }
 
-/// Checks: the rule that keeps the card from changing for a weaker answer, as the card sees it.
+extension RouterIntent.Found {
+    var kind: String {
+        switch self {
+        case .chat: return "chat"
+        case .newChat: return "new-chat"
+        }
+    }
+}
+
+/// Checks: the rule that keeps the card from changing for a weaker anchor answer, as the card sees it.
 @_spi(Checks) public enum RouterCheckRules {
     public static func hold(_ shown: RouteAnswer?, _ new: RouteAnswer, lastOpened: String) -> RouteAnswer {
         RouterRules.hold(shown, new, lastOpened: lastOpened)
     }
+    public static var sureAt: Double { RouterRules.sureAt }
     public static func state(of a: RouteAnswer, lastOpened: String) -> RouterState {
         RouterSession.state(of: a, lastOpened: lastOpened, model: nil, locked: false)
     }
