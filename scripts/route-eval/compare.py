@@ -6,7 +6,12 @@
 
 A results file's variant is the part of its name after the time (`20261207T111455Z-v-app.json` is
 `v-app`). `--rule` puts a hard match before the model: when a listed signal names exactly one chat,
-the selection goes there at once (first listed signal wins). A case whose `expect` is
+the selection goes there at once (first listed signal wins). Rules: t3window, port, file, lastPick,
+host, served, hostOrServed, projectName, linked, worktree, pullRequest.
+
+Besides the outcomes it prints, per half: `obvious`, how many `class:obvious` cases landed right;
+`wrong`, how many cases had the card show a chat that is not the right one (moved there or
+suggested: worse than showing none); `tempt`, the same for the `class:tempting` cases. A case whose `expect` is
 `new:<project>` wants a new chat in that project; until the router can answer that, it is
 tagged `expect-fail` and kept out of the half tables (its outcome shows on the pinned line). `--suggest` prints, per variant, how
 often a suggestion between a limit and the move limit points at the right chat. It prints counts,
@@ -18,7 +23,11 @@ import json
 import os
 import re
 import statistics
+import sys
 from collections import Counter
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # `-I` leaves the script's folder out
+from score import hold, shows  # noqa: E402
 
 KINDS = ["right", "wrong", "left alone", "moved off", "failed"]
 
@@ -31,11 +40,12 @@ def answer(stage):
 
 
 def final(rec, has_comment, sure=0.9):
-    """The app's flow: the early answer when it was sure or there is no comment, else the comment call's."""
+    """The app's flow: the early answer when it was sure or there is no comment, else the comment
+    call's held against the early one (`score.hold`)."""
     by = {s["stage"]: s for s in rec["stages"]}
     early = answer(by.get("early"))
     if has_comment and (early is None or early[1] < sure) and answer(by.get("comment")):
-        return answer(by["comment"])
+        return hold(early, answer(by["comment"]), rec["lastOpened"])
     return early
 
 
@@ -59,6 +69,13 @@ def hard(case, names):
             chats = (sig.get("lastPick") or {}).get("chats") or []
         elif n in ("port", "file"):
             chats = (sig.get(n) or {}).get("message") or []
+        elif n in ("host", "served", "projectName", "linked", "worktree", "pullRequest"):
+            chats = sig.get(n) or []
+        elif n == "hostOrServed":
+            # One chat both named the page's address and ran a command with its port, or only one did either.
+            both = set(sig.get("host") or []) & set(sig.get("served") or [])
+            either = set(sig.get("host") or []) | set(sig.get("served") or [])
+            chats = sorted(both) if len(both) == 1 else sorted(either)
         else:
             chats = []
         if len(chats) == 1:
@@ -94,7 +111,7 @@ def main():
     rule = [x for x in args.rule.split(",") if x]
 
     print(f"move limit {args.threshold}" + (f", hard match first: {','.join(rule)}" if rule else ""))
-    head = f"  {'variant':<16}{'half':<6}{'n':>4}" + "".join(f"{k:>11}" for k in KINDS[:4]) + f"{'move ok':>9}{'stay ok':>9}"
+    head = f"  {'variant':<16}{'half':<6}{'n':>4}" + "".join(f"{k:>11}" for k in KINDS[:4]) + f"{'move ok':>9}{'stay ok':>9}{'obvious':>9}{'wrong':>9}{'tempt':>9}"
     print(head)
     summary = []
     for path in args.results:
@@ -111,7 +128,9 @@ def main():
                 fired["fired"] += 1
                 fired["right"] += h == c["expect"]
                 landed = h
-            rows[r["name"]] = (outcome(landed, c["expect"], c["lastOpened"]), ans)
+            # What the card shows: the hard match, else the answer's chat (moved there or suggested).
+            card = h if h is not None else shows(ans, c["lastOpened"])
+            rows[r["name"]] = (outcome(landed, c["expect"], c["lastOpened"]), ans, card)
         for half in ("tune", "test", "all"):
             sel = [n for n in rows if (half == "all" or f"split:{half}" in cases[n]["tags"])
                    and "expect-fail" not in cases[n]["tags"]]
@@ -119,8 +138,12 @@ def main():
             mv = [n for n in sel if "move" in cases[n]["tags"]]
             st = [n for n in sel if "stay" in cases[n]["tags"]]
             ok = lambda ns: f"{sum(rows[n][0] == 'right' for n in ns)}/{len(ns)}"
+            obvious = [n for n in sel if "class:obvious" in cases[n]["tags"]]
+            tempting = [n for n in sel if "class:tempting" in cases[n]["tags"]]
+            # A wrong suggestion: the card shows a chat that is not the right one.
+            wrong_shown = lambda ns: f"{sum(rows[n][2] is not None and rows[n][2] != cases[n]['expect'] for n in ns)}/{len(ns)}"
             print(f"  {label:<16}{half:<6}{len(sel):>4}" + "".join(f"{cnt[k]:>11}" for k in KINDS[:4])
-                  + f"{ok(mv):>9}{ok(st):>9}")
+                  + f"{ok(mv):>9}{ok(st):>9}{ok(obvious):>9}{wrong_shown(sel):>9}{wrong_shown(tempting):>9}")
         pins = [f"{n.split('-', 1)[1]}={rows[n][0]}" + (f" ({rows[n][1][1]:.2f})" if rows[n][1] else "")
                 for n in rows if "pinned" in cases[n]["tags"]]
         early = [s["ms"] for r in records for s in r["stages"] if s["stage"] == "early" and s.get("ms")]

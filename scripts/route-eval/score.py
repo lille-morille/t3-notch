@@ -5,8 +5,10 @@
 
 It prints counts, tags and keys only, never a chat title or a comment.
 
-Outcomes, for the answer after the app's flow (the early call, then the call with the comment when
-the early one was not sure) and for the early call alone:
+Outcomes, for the answer after the app's flow and for the early call alone. The app's flow is the
+`final` stage of a run since 2026-12-10 (the router session's own landing: the anchor, unless the
+comment's cue or its read changed it). For an older run it is the call with the comment when the
+early one was not sure, held against the early one as the card held it (`hold`):
 - right: the selection lands in the right chat (moved there, or stayed when the last opened was right);
 - wrong: it moved to a chat that is not the right one;
 - left alone: it stayed on the last opened chat, but another chat was right;
@@ -21,6 +23,7 @@ from collections import Counter, defaultdict
 THRESHOLD = 0.6     # Routing.threshold
 SUGGEST = 0.3       # a suggestion limit to judge
 SURE = 0.9          # Routing.sureAt
+HOLD = 0.15         # Routing.holdMargin
 
 
 def answer(stage):
@@ -45,10 +48,49 @@ def outcome(ans, expect, last, threshold=THRESHOLD):
     return "moved off" if expect == last else "wrong"
 
 
+def shows(ans, last):
+    """The chat the card shows for an answer (moved there or suggested), or None."""
+    if ans is None:
+        return None
+    pick, p, _ = ans
+    return pick if pick != last and p >= SUGGEST else None
+
+
+def hold(shown, new, last):
+    """`Routing.hold`: the answer the card goes on showing, and where the selection lands, when
+    `new` comes while `shown` shows. A shown chat stays until an answer beats it clearly."""
+    chat = shows(shown, last)
+    if new is None or chat is None:
+        return new or shown
+    nxt = shows(new, last)
+    if nxt == chat:
+        return new
+    pick, top, probs = new
+    p = probs.get(chat, 0.0)
+    if nxt is not None:
+        return new if top >= p + HOLD else shown
+    stays = pick == last and top >= p + HOLD
+    return new if stays or p < SUGGEST - HOLD else shown
+
+
+def final_answer(rec, has_comment=True):
+    """The answer the app lands on. A run since the typing rule (2026-12-10) records it as the
+    `final` stage (`RouterSession`); an older run made it from the comment call held against the
+    early one (`hold`)."""
+    by = {s["stage"]: s for s in rec["stages"]}
+    if "final" in by:
+        return answer(by["final"])
+    early = answer(by.get("early"))
+    comment = answer(by.get("comment")) if has_comment else None
+    return hold(early, comment, rec["lastOpened"]) if comment else early
+
+
 def final_stage(rec, has_comment=True):
     """The stage the app would act on: the comment call when it answered, else the early one.
     A comment call is ignored when the case has no comment now (made again since the run)."""
     by = {s["stage"]: s for s in rec["stages"]}
+    if "final" in by:
+        return by["final"]
     if has_comment and answer(by.get("comment")):
         return by["comment"]
     return by.get("early")
@@ -73,7 +115,7 @@ def score(records, cases):
         by = {s["stage"]: s for s in r["stages"]}
         out[r["name"]] = {
             "early": outcome(answer(by.get("early")), r["expect"], r["lastOpened"]),
-            "final": outcome(answer(final_stage(r, has_comment(cases, r))), r["expect"], r["lastOpened"]),
+            "final": outcome(final_answer(r, has_comment(cases, r)), r["expect"], r["lastOpened"]),
         }
     return out
 
@@ -113,8 +155,32 @@ def main():
         order += sorted(t for t in by_tag if t not in order)
         table([("all", overall)] + [(t, by_tag[t]) for t in order if t in by_tag], label)
 
+    # The two classes the eval guards, each on its own line, per split.
+    def answers(which, r):
+        by = {s["stage"]: s for s in r["stages"]}
+        return answer(by.get("early")) if which == "early" else final_answer(r, has_comment(cases, r))
+
+    def wrong_shown(which, rs):
+        """Cases whose card shows a chat that is not the right one (moved there or suggested)."""
+        bad = 0
+        for r in rs:
+            chat = shows(answers(which, r), r["lastOpened"])
+            bad += chat is not None and chat != r["expect"] and not (r["expect"].startswith("not:") and chat != r["expect"][4:])
+        return pct(bad, len(rs))
+
+    print("\nClasses (class:obvious: a right chat that is plain to see; class:tempting: a chat that looks right but is not)")
+    for half in ("tune", "test", None):
+        rs = [r for r in records if half is None or f"split:{half}" in r["tags"]]
+        obvious = [r for r in rs if "class:obvious" in r["tags"]]
+        tempting = [r for r in rs if "class:tempting" in r["tags"]]
+        for which in ("early", "final"):
+            landed = sum(scored[r["name"]][which] == "right" for r in obvious)
+            shown = sum(shows(answers(which, r), r["lastOpened"]) == r["expect"] for r in obvious)
+            print(f"  {half or 'all':<5}{which:<6} obvious landed right {pct(landed, len(obvious))}, shown right {pct(shown, len(obvious))}")
+            print(f"  {'':<11} wrong suggestion rate {wrong_shown(which, rs)}; tempting {wrong_shown(which, tempting)}")
+
     # How sure the model was, for the final answer.
-    finals = [(r, answer(final_stage(r, has_comment(cases, r)))) for r in records]
+    finals = [(r, final_answer(r, has_comment(cases, r))) for r in records]
     finals = [(r, a) for r, a in finals if a]
     print("\nTop probability of the final answer (count, by whether the top guess was the right chat)")
     bins = [0, 0.3, 0.45, 0.6, 0.75, 0.9, 1.01]
@@ -150,13 +216,15 @@ def main():
         print(f"  {th:<8}" + "".join(f"{c[k]:>12}" for k in KINDS[:4]))
 
     # Calls and time.
-    calls = [s for r in records for s in r["stages"] if s.get("ms") is not None]
+    # `final` is the answer the app landed on, not a call; `note` is a read of the comment (since 2026-12-10).
+    calls = [s for r in records for s in r["stages"] if s.get("ms") is not None and s["stage"] != "final"]
     failures = [s for r in records for s in r["stages"] if s.get("error")]
     ms_ = sorted(s["ms"] for s in calls)
     early_ms = sorted(s["ms"] for r in records for s in r["stages"] if s["stage"] == "early" and s.get("ms"))
-    comment_ms = sorted(s["ms"] for r in records for s in r["stages"] if s["stage"] == "comment" and s.get("ms"))
-    second = sum(1 for r in records if any(s["stage"] == "comment" for s in r["stages"]))
-    stale = sum(1 for r in records if not has_comment(cases, r) and any(s["stage"] == "comment" for s in r["stages"]))
+    second_call = ("comment", "note")
+    comment_ms = sorted(s["ms"] for r in records for s in r["stages"] if s["stage"] in second_call and s.get("ms"))
+    second = sum(1 for r in records if any(s["stage"] in second_call for s in r["stages"]))
+    stale = sum(1 for r in records if not has_comment(cases, r) and any(s["stage"] in second_call for s in r["stages"]))
 
     def q(v, f):
         return v[min(len(v) - 1, int(f * len(v)))] if v else 0

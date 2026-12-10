@@ -277,9 +277,25 @@ With **Route picks to their chat** on (Settings → Routing) and a key saved, se
 model which chat a selection belongs to. The default is OpenRouter's Decisions endpoint (`https://openrouter.ai/api/alpha/decisions`) with
 `google/gemini-decision-1`. You can set another endpoint of the same shape and another model.
 
-- The first call goes at the click or at the end of the drag. If its answer is not sure (below 0.9) and you
-  wrote a comment, a second call with the comment goes at ⏎. The selection waits at most 1.5 s after ⏎.
-  A pick sent to the chat now (⌘⏎) goes to the chat routing names, too.
+- The first call goes at the click or at the end of the drag, before you type: its answer is the anchor.
+  ⏎ sends to the chat the card shows at that moment. It waits only for the anchor when that is not back
+  yet (a click with no card), at most 1.5 s, and never for an answer to your comment. A pick sent to the
+  chat now (⌘⏎) goes to the chat routing names, too.
+- **While you type, the card stays.** Your comment changes the chat only when it says so, or when the model
+  is clearly surer with it:
+  - Words count at once after a pause (0.45 s): "new chat", "in a new thread" or "start a new chat for
+    this" (and "ny tråd"), a chat by its title near "chat" or "thread" ("the release notes thread"), a
+    project by its name ("in meld", "the notch app"), and "this chat". A project goes to its most recent
+    chat, or to a new chat there when it has none. Delete the words and the card goes back. "Start a new
+    thread on fable that…" in a longer comment is a task for the agent, not a route.
+  - With no such words, the model reads the comment after a pause, from four words on. Its answer changes
+    the chat once at most: when the anchor was weak (below 0.6) and the answer is sure enough to move
+    (0.6), or when the answer gives its chat 0.35 more than the anchor's chat on two reads in a row. An
+    anchor at 0.9 or more stays. An answer for a comment you have changed since is dropped.
+  - A chat you choose (⇥, the list, the chip, ⌘N) is final.
+  In the typing replay (scripts/route-eval/README.md, "Typing") the card went from the right chat to a
+  wrong one 26 times in 72 cases when each answer showed at once, and 0 times with this rule, with more
+  selections landing right (59 against 54).
 - The last opened chat wins, unless the model gives another chat at least 0.6. With the switch off, without a
   key, on an error or after the 1.5 s, the selection goes where it went before.
 - Before the first call, the app looks for evidence that ties a chat to the selection (at most 300 ms):
@@ -372,7 +388,7 @@ chat with the right model, at about 30 ms more per call than the same cases with
 **What goes to the provider**, for each call:
 
 - A JPEG of the selection, at most 768 px on its longest side.
-- Your comment (only in the second call), the app's name, the window's title and the page's host with its
+- Your comment (only in the calls after a pause in typing), the app's name, the window's title and the page's host with its
   port (for example `localhost:3000`).
 - The page's path, without its query or fragment (at most 80 characters, for example `/settings`).
 - The selected page element in short (at most 200 characters): its kind and its own words when they are
@@ -398,7 +414,7 @@ call (about 1,800 input tokens).
 
 **Time.** Nearly all of a call is the provider's own time. With a picture it has not seen, which is every
 first call in real use, a call takes 450 to 1,300 ms (median about 600 to 700 ms, on fry and on leela). With a
-picture it has seen, as in the second call with the comment, it takes about 270 ms. The rest is small: the
+picture it has seen, as in a call with the comment, it takes about 270 ms. The rest is small: the
 JPEG about 10 ms, the request body under 1 ms, sending it 0 to 50 ms, and DNS, TCP and TLS 20 to 50 ms on a
 new connection. Select mode opens the connection when it starts (a `HEAD` with no key and no data), so the
 first call does not wait for that. A smaller picture (512 px) or `detail: low` saved about 100 and 140 ms in single

@@ -1,0 +1,392 @@
+{
+  "image" : "screen.png",
+  "name" : "wrapped-link",
+  "note" : "Made by --select-synth: a link whose URL wraps, light and dark",
+  "points" : [
+    {
+      "axHit" : false,
+      "expect" : {
+        "h" : 34.5,
+        "w" : 363,
+        "x" : 31.5,
+        "y" : 56.5
+      },
+      "kind" : "link text",
+      "name" : "light-link-1",
+      "parts" : [
+        {
+          "h" : 16.5,
+          "w" : 131,
+          "x" : 263.5,
+          "y" : 56.5
+        },
+        {
+          "h" : 16.5,
+          "w" : 260.5,
+          "x" : 31.5,
+          "y" : 74.5
+        }
+      ],
+      "text" : "https:\/\/github.com\/example-org\/platform-config\/pull\/845",
+      "x" : 329,
+      "y" : 63
+    },
+    {
+      "axHit" : false,
+      "expect" : {
+        "h" : 34.5,
+        "w" : 363,
+        "x" : 31.5,
+        "y" : 56.5
+      },
+      "kind" : "link text",
+      "name" : "light-link-2",
+      "parts" : [
+        {
+          "h" : 16.5,
+          "w" : 131,
+          "x" : 263.5,
+          "y" : 56.5
+        },
+        {
+          "h" : 16.5,
+          "w" : 260.5,
+          "x" : 31.5,
+          "y" : 74.5
+        }
+      ],
+      "text" : "https:\/\/github.com\/example-org\/platform-config\/pull\/845",
+      "x" : 162,
+      "y" : 81
+    },
+    {
+      "axHit" : true,
+      "expect" : {
+        "h" : 34.5,
+        "w" : 363,
+        "x" : 31.5,
+        "y" : 56.5
+      },
+      "kind" : "link text",
+      "levels" : [
+        {
+          "frame" : {
+            "h" : 36,
+            "w" : 361.5087890625,
+            "x" : 32,
+            "y" : 54
+          },
+          "label" : "Link",
+          "role" : "AXLink"
+        },
+        {
+          "frame" : {
+            "h" : 72,
+            "w" : 361.5087890625,
+            "x" : 32,
+            "y" : 36
+          },
+          "label" : "Group",
+          "role" : "AXGroup"
+        },
+        {
+          "frame" : {
+            "h" : 180,
+            "w" : 760,
+            "x" : 0,
+            "y" : 0
+          },
+          "label" : "Window"
+        }
+      ],
+      "name" : "light-link-ax-1",
+      "parts" : [
+        {
+          "h" : 16.5,
+          "w" : 131,
+          "x" : 263.5,
+          "y" : 56.5
+        },
+        {
+          "h" : 16.5,
+          "w" : 260.5,
+          "x" : 31.5,
+          "y" : 74.5
+        }
+      ],
+      "preferred" : 0,
+      "text" : "https:\/\/github.com\/example-org\/platform-config\/pull\/845",
+      "x" : 329,
+      "y" : 63
+    },
+    {
+      "axHit" : true,
+      "expect" : {
+        "h" : 34.5,
+        "w" : 363,
+        "x" : 31.5,
+        "y" : 56.5
+      },
+      "kind" : "link text",
+      "levels" : [
+        {
+          "frame" : {
+            "h" : 36,
+            "w" : 361.5087890625,
+            "x" : 32,
+            "y" : 54
+          },
+          "label" : "Link",
+          "role" : "AXLink"
+        },
+        {
+          "frame" : {
+            "h" : 72,
+            "w" : 361.5087890625,
+            "x" : 32,
+            "y" : 36
+          },
+          "label" : "Group",
+          "role" : "AXGroup"
+        },
+        {
+          "frame" : {
+            "h" : 180,
+            "w" : 760,
+            "x" : 0,
+            "y" : 0
+          },
+          "label" : "Window"
+        }
+      ],
+      "name" : "light-link-ax-2",
+      "parts" : [
+        {
+          "h" : 16.5,
+          "w" : 131,
+          "x" : 263.5,
+          "y" : 56.5
+        },
+        {
+          "h" : 16.5,
+          "w" : 260.5,
+          "x" : 31.5,
+          "y" : 74.5
+        }
+      ],
+      "preferred" : 0,
+      "text" : "https:\/\/github.com\/example-org\/platform-config\/pull\/845",
+      "x" : 162,
+      "y" : 81
+    },
+    {
+      "axHit" : false,
+      "expect" : {
+        "h" : 70.5,
+        "w" : 363,
+        "x" : 31.5,
+        "y" : 38.5
+      },
+      "kind" : "paragraph",
+      "name" : "light-plain-word",
+      "x" : 127,
+      "y" : 45
+    },
+    {
+      "axHit" : false,
+      "expect" : {
+        "h" : 34.5,
+        "w" : 363,
+        "x" : 31.5,
+        "y" : 236.5
+      },
+      "kind" : "link text",
+      "name" : "dark-link-1",
+      "parts" : [
+        {
+          "h" : 16.5,
+          "w" : 131,
+          "x" : 263.5,
+          "y" : 236.5
+        },
+        {
+          "h" : 16.5,
+          "w" : 260.5,
+          "x" : 31.5,
+          "y" : 254.5
+        }
+      ],
+      "text" : "https:\/\/github.com\/example-org\/platform-config\/pull\/845",
+      "x" : 329,
+      "y" : 243
+    },
+    {
+      "axHit" : false,
+      "expect" : {
+        "h" : 34.5,
+        "w" : 363,
+        "x" : 31.5,
+        "y" : 236.5
+      },
+      "kind" : "link text",
+      "name" : "dark-link-2",
+      "parts" : [
+        {
+          "h" : 16.5,
+          "w" : 131,
+          "x" : 263.5,
+          "y" : 236.5
+        },
+        {
+          "h" : 16.5,
+          "w" : 260.5,
+          "x" : 31.5,
+          "y" : 254.5
+        }
+      ],
+      "text" : "https:\/\/github.com\/example-org\/platform-config\/pull\/845",
+      "x" : 162,
+      "y" : 261
+    },
+    {
+      "axHit" : true,
+      "expect" : {
+        "h" : 34.5,
+        "w" : 363,
+        "x" : 31.5,
+        "y" : 236.5
+      },
+      "kind" : "link text",
+      "levels" : [
+        {
+          "frame" : {
+            "h" : 36,
+            "w" : 361.5087890625,
+            "x" : 32,
+            "y" : 234
+          },
+          "label" : "Link",
+          "role" : "AXLink"
+        },
+        {
+          "frame" : {
+            "h" : 72,
+            "w" : 361.5087890625,
+            "x" : 32,
+            "y" : 216
+          },
+          "label" : "Group",
+          "role" : "AXGroup"
+        },
+        {
+          "frame" : {
+            "h" : 180,
+            "w" : 760,
+            "x" : 0,
+            "y" : 180
+          },
+          "label" : "Window"
+        }
+      ],
+      "name" : "dark-link-ax-1",
+      "parts" : [
+        {
+          "h" : 16.5,
+          "w" : 131,
+          "x" : 263.5,
+          "y" : 236.5
+        },
+        {
+          "h" : 16.5,
+          "w" : 260.5,
+          "x" : 31.5,
+          "y" : 254.5
+        }
+      ],
+      "preferred" : 0,
+      "text" : "https:\/\/github.com\/example-org\/platform-config\/pull\/845",
+      "x" : 329,
+      "y" : 243
+    },
+    {
+      "axHit" : true,
+      "expect" : {
+        "h" : 34.5,
+        "w" : 363,
+        "x" : 31.5,
+        "y" : 236.5
+      },
+      "kind" : "link text",
+      "levels" : [
+        {
+          "frame" : {
+            "h" : 36,
+            "w" : 361.5087890625,
+            "x" : 32,
+            "y" : 234
+          },
+          "label" : "Link",
+          "role" : "AXLink"
+        },
+        {
+          "frame" : {
+            "h" : 72,
+            "w" : 361.5087890625,
+            "x" : 32,
+            "y" : 216
+          },
+          "label" : "Group",
+          "role" : "AXGroup"
+        },
+        {
+          "frame" : {
+            "h" : 180,
+            "w" : 760,
+            "x" : 0,
+            "y" : 180
+          },
+          "label" : "Window"
+        }
+      ],
+      "name" : "dark-link-ax-2",
+      "parts" : [
+        {
+          "h" : 16.5,
+          "w" : 131,
+          "x" : 263.5,
+          "y" : 236.5
+        },
+        {
+          "h" : 16.5,
+          "w" : 260.5,
+          "x" : 31.5,
+          "y" : 254.5
+        }
+      ],
+      "preferred" : 0,
+      "text" : "https:\/\/github.com\/example-org\/platform-config\/pull\/845",
+      "x" : 162,
+      "y" : 261
+    },
+    {
+      "axHit" : false,
+      "expect" : {
+        "h" : 70.5,
+        "w" : 363,
+        "x" : 31.5,
+        "y" : 218.5
+      },
+      "kind" : "paragraph",
+      "name" : "dark-plain-word",
+      "x" : 127,
+      "y" : 225
+    }
+  ],
+  "screen" : {
+    "h" : 360,
+    "w" : 760,
+    "x" : 0,
+    "y" : 0
+  },
+  "source" : "synthetic"
+}

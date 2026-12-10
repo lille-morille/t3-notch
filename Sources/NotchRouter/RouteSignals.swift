@@ -22,9 +22,9 @@ enum RouteEvidence {
 /// file is not: a selection of a dev server page can be for another chat, such as one that
 /// works on T3 Notch itself.
 ///
-/// All of it runs off the main thread, on the candidate chats only (`RouteSession.chats`). The
-/// main thread gives only the T3 Code window's chat (`t3Chat`) and the servers to search.
-enum RouteSignals {
+/// All of it runs off the main thread, on the candidate chats only (`Router.candidates`). The
+/// caller gives the T3 Code window's chat (`RouterCapture.shownChat`) and the servers to search.
+public enum RouteSignals {
     static let messageWindow: TimeInterval = 48 * 3600
     /// How long the searches may take before the early call goes without them.
     static let budget: Duration = .milliseconds(300)
@@ -41,24 +41,6 @@ enum RouteSignals {
     /// How old a chat's latest message may be to count as linking the page.
     static let linkedWindow: TimeInterval = 3600
 
-    /// The chat the T3 Code window shows, when the selection is in one. On the main thread, from
-    /// the store's title index (`RouteIndex.chat(named:)`).
-    @MainActor static func t3Chat(of s: RouteSelection, store: Store?) -> String? {
-        guard let app = s.appName, app.hasPrefix("T3 Code"), let window = s.windowTitle else { return nil }
-        return store?.chat(named: window)
-    }
-
-    /// The servers of the chats' environments, for the searches.
-    @MainActor static func servers(of chats: [RouteChat], store: Store?) -> [String: RPCClient] {
-        var out: [String: RPCClient] = [:]
-        for c in chats where !c.isNew {
-            guard let i = c.key.firstIndex(of: "/") else { continue }
-            let env = String(c.key[..<i])
-            if out[env] == nil, let rpc = store?.rpc(for: env) { out[env] = rpc }
-        }
-        return out
-    }
-
     /// The signals that need no search: the T3 Code window (`t3Chat`), fresh links and the
     /// routing memory. They take no time, so the card can show their guess at once
     /// (`RouteCaseSignals.localGuess`).
@@ -68,6 +50,10 @@ enum RouteSignals {
         if let key = t3Chat, keys.contains(key) {
             found.signals.t3window = [key]
             found.hard = key
+        } else if case .matched(let win) = DevContextMatcher.match(context: s.devContext, sourceFile: s.sourceFile, chats: chats),
+                  keys.contains(win.key) {
+            // The app under development named its repo, worktree or branch, and one chat works on it.
+            found.hard = win.key
         }
         found.signals.linked = linked(s, chats: chats)
         found.signals.addMemory(of: s, keys: keys)
@@ -75,7 +61,7 @@ enum RouteSignals {
     }
 
     /// `quick`, then the searches on `servers` (at most `budget`).
-    static func find(_ s: RouteSelection, chats: [RouteChat], servers: [String: RPCClient], quick: Found) async -> Found {
+    static func find(_ s: RouteSelection, chats: [RouteChat], servers: [String: any RouterServer], quick: Found) async -> Found {
         let keys = Set(chats.map(\.key))
         var found = quick
 
@@ -95,7 +81,7 @@ enum RouteSignals {
             task.cancel()
         }
         let named = keys.filter { found.evidence(for: $0) != nil }.count
-        Routing.log.notice("signals evidence=\(named, privacy: .public) hard=\(found.hard != nil, privacy: .public)")
+        Router.log.note("signals evidence=\(named) hard=\(found.hard != nil)")
         return found
     }
 
@@ -107,7 +93,7 @@ enum RouteSignals {
     /// agent just showed the user a link to it (a local tool's card, a preview). The port for a
     /// `host:port` page, else the host and path. A host with no dot or port (T3's own `app`)
     /// does not count. T3's message search cannot do this: it drops link targets.
-    static func linked(_ s: RouteSelection, chats: [RouteChat], now: Date = Date()) -> [String] {
+    public static func linked(_ s: RouteSelection, chats: [RouteChat], now: Date = Date()) -> [String] {
         guard let host = s.host, host.contains(".") || host.contains(":") else { return [] }
         let needle = port(of: host).flatMap(portPattern) ?? (try? NSRegularExpression(
             pattern: NSRegularExpression.escapedPattern(for: host + (s.path ?? "")), options: .caseInsensitive))
@@ -120,10 +106,30 @@ enum RouteSignals {
         }).sorted()
     }
 
-    /// The chats (keys) whose user or agent messages of the last 2 days contain `query`, by
+    /// The chats whose messages of the last 2 days named the page's `host:port` address
+    /// (`RouteMessages.hosts`, by chat key): the same port, and the same host, a local host on either side,
+    /// or a short name for the page's dotted host (`fry` for `fry.example.ts.net`). As
+    /// `same_address` in generate.py.
+    public static func hosted(_ s: RouteSelection, hosts: [String: [String]]) -> [String] {
+        guard let page = s.host?.lowercased(), port(of: page) != nil else { return [] }
+        return hosts.filter { $0.value.contains { sameAddress(page, $0) } }.map(\.key).sorted()
+    }
+
+    public static func sameAddress(_ page: String, _ mention: String) -> Bool {
+        func split(_ a: String) -> (String, String) {
+            guard let i = a.lastIndex(of: ":") else { return ("", "") }
+            return (String(a[..<i]), String(a[a.index(after: i)...]))
+        }
+        let (ph, pp) = split(page.lowercased()), (mh, mp) = split(mention.lowercased())
+        guard !pp.isEmpty, pp == mp else { return false }
+        let local: Set<String> = ["localhost", "127.0.0.1", "0.0.0.0"]
+        let short = { (h: String) in String(h.split(separator: ".").first ?? "") }
+        return ph == mh || local.contains(ph) || local.contains(mh) || short(ph) == mh || short(mh) == ph
+    }
+
     /// `orchestration.searchThreads` on each environment the chats are on.
     private static func search(_ query: String, pattern: NSRegularExpression?, keys: Set<String>,
-                               servers: [String: RPCClient]) async -> [String] {
+                               servers: [String: any RouterServer]) async -> [String] {
         let iso = ISO8601DateFormatter()
         iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         var out: Set<String> = []
@@ -134,7 +140,7 @@ enum RouteSignals {
                 guard let id = m["threadId"].string, let snippet = m["snippet"].string,
                       let at = m["messageCreatedAt"].string.flatMap(iso.date(from:)),
                       Date().timeIntervalSince(at) <= messageWindow else { continue }
-                let key = Store.key(env, id)
+                let key = ChatKey.make(env, id)
                 guard keys.contains(key) else { continue }
                 if let pattern {
                     guard pattern.firstMatch(in: snippet, range: NSRange(snippet.startIndex..., in: snippet)) != nil else { continue }
@@ -148,21 +154,21 @@ enum RouteSignals {
     // MARK: - The selection
 
     /// The port of a `host:port` page address: a dev server.
-    static func port(of host: String?) -> String? {
+    public static func port(of host: String?) -> String? {
         guard let host, let i = host.lastIndex(of: ":") else { return nil }
         let port = host[host.index(after: i)...]
         return (2...5).contains(port.count) && port.allSatisfy(\.isNumber) ? String(port) : nil
     }
 
     /// The page's path without its query or fragment; nil for "/".
-    static func path(of url: URL?) -> String? {
+    public static func path(of url: URL?) -> String? {
         guard let url, ["http", "https"].contains(url.scheme ?? ""), url.path.count > 1 else { return nil }
         return String(url.path.prefix(pathChars))
     }
 
     /// The selected element in short: its label, the nearest three components and its source
     /// file without line numbers, at most `elementChars` long. No page text beyond the label.
-    static func excerpt(label: String?, components: [String], source: String?) -> String? {
+    public static func excerpt(label: String?, components: [String], source: String?) -> String? {
         var parts: [String] = []
         if let label = label?.split(whereSeparator: \.isWhitespace).joined(separator: " "), !label.isEmpty {
             parts.append(String(label.prefix(60)))
@@ -179,7 +185,7 @@ enum RouteSignals {
 
     /// A page element's label as the element record has it (`PickContext`): its nearest
     /// component or tag, with its own words when they are at most 40 characters.
-    static func pageLabel(_ d: [String: Any]?) -> String? {
+    public static func pageLabel(_ d: [String: Any]?) -> String? {
         guard let d else { return nil }
         let squeeze = { (s: String?) in (s ?? "").split(whereSeparator: \.isWhitespace).joined(separator: " ") }
         let name = squeeze(d["name"] as? String)
@@ -191,7 +197,7 @@ enum RouteSignals {
     }
 
     /// The last two parts of the element's source file, as a search for chats that named it.
-    static func fileKey(of element: String?) -> String? {
+    public static func fileKey(of element: String?) -> String? {
         guard let element, let r = element.range(of: "; file ") ?? (element.hasPrefix("file ") ? element.range(of: "file ") : nil)
         else { return nil }
         let parts = element[r.upperBound...].split(separator: "/").map(String.init)
@@ -205,29 +211,29 @@ enum RouteSignals {
 
     /// What makes two selections the same place: the page (host with port, and path), else the
     /// app and window title.
-    static func place(of s: RouteSelection) -> String? {
+    public static func place(of s: RouteSelection) -> String? {
         if let host = s.host, !host.isEmpty { return "page:" + host + (s.path ?? "") }
         if let app = s.appName, !app.isEmpty { return "window:" + app + "|" + (s.windowTitle ?? "") }
         return nil
     }
 
-    static func lastPicks() -> [String: String] { memory.sync { pairs(picksKey) } }
+    public static func lastPicks() -> [String: String] { memory.sync { pairs(picksKey) } }
     /// Place → the chat the user moved a selection from there to by hand, against the router.
-    static func corrections() -> [String: String] { memory.sync { pairs(correctionsKey) } }
+    public static func corrections() -> [String: String] { memory.sync { pairs(correctionsKey) } }
 
     /// The routing memory's reads and writes, in order and off the main thread: a send writes
     /// two lists of up to `maxPicks` pairs.
     private static let memory = DispatchQueue(label: "t3notch.route-memory", qos: .utility)
     /// Waits for the writes so far.
-    static func waitForMemory() { memory.sync {} }
+    public static func waitForMemory() { memory.sync {} }
 
     /// The selection landed in `chat`. `corrected`: the user moved it there against the
     /// router's choice. A later selection from the same place that lands elsewhere without a
     /// correction makes the old correction stale. Kept on this Mac only. Written off the main
     /// thread; `wait` waits for the write (a command that exits after it).
-    static func remember(_ s: RouteSelection, _ chat: String, corrected: Bool = false, wait: Bool = false) {
+    public static func remember(_ s: RouteSelection, _ chat: String, corrected: Bool = false, wait: Bool = false) {
         guard let place = place(of: s) else { return }
-        let write = {
+        let write: @Sendable () -> Void = {
             setPair(picksKey, place, chat)
             if corrected { setPair(correctionsKey, place, chat) }
             else if let c = pairs(correctionsKey)[place], c != chat { setPair(correctionsKey, place, nil) }

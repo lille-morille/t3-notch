@@ -120,6 +120,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             questionCheck?.run()
         } else if SelectRouteCheck.kind != nil || SelectRouteCheck.notice != nil {
             SelectRouteCheck.setUp(store)
+        } else if SelectLookCheck.dir != nil {
+            SelectRouteCheck.setUp(store) // fake chats: nothing real shows in the shots
+            _ = SelectLookCheck.startIfAsked(panel)
+        } else if DragSwitchCheck.dir != nil {
+            SelectRouteCheck.setUp(store)
+            _ = DragSwitchCheck.startIfAsked(panel)
         } else if Store.demo {
             demo = DemoController(panel: panel, store: store)
             demo?.run()
@@ -300,6 +306,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 }
 
 
+// The router module's log lines go to the app's `route` log.
+Router.log = RouteLog()
+
 // `t3notch …` (the script `--install-cli` writes) or `T3Notch settings …`: the command line for
 // settings, which quits when done (see SettingsCLI.swift).
 MainActor.assumeIsolated { SettingsCLI.runIfAsked() }
@@ -321,6 +330,12 @@ MainActor.assumeIsolated { SelectRouteCheck.renderIfAsked() }
 
 // `--pick-check x,y ...` prints what the picker finds at each point and quits (see PickCheck.swift).
 MainActor.assumeIsolated { PickCheck.runIfAsked() }
+// `--select-case <dir>` saves the screen as a select eval case, `--select-viz <dir>` draws what each
+// source finds on a case, and quit (see Picking/SelectCase.swift, SelectViz.swift).
+MainActor.assumeIsolated { SelectCaseCapture.runIfAsked() }
+MainActor.assumeIsolated { SelectViz.runIfAsked() }
+MainActor.assumeIsolated { SelectEval.runIfAsked() }
+MainActor.assumeIsolated { SelectSynth.runIfAsked() }
 
 // `--new-chat-payload` and `--picker-check` print what a new chat would get and quit (see NewChatCheck.swift).
 MainActor.assumeIsolated { NewChatCheck.runIfAsked() }
@@ -328,7 +343,10 @@ MainActor.assumeIsolated { RouteCorrectCheck.runIfAsked() }
 
 // `--route-check <cases.json>` runs routing against fake chats and quits (see RouteCheck.swift).
 RouteCheck.runIfAsked()
-DevContextCheck.runIfAsked()
+// `--dev-context-check` checks the T3DevContext parse and chat match, and quits (see DevContextCheck.swift).
+MainActor.assumeIsolated { DevContextCheck.runIfAsked() }
+RouteReplay.runIfAsked()
+RouteStableCheck.runIfAsked()
 MainActor.assumeIsolated { RouteIdleCheck.runIfAsked() }
 
 // `--composer-live at [query]` runs the `@` list against the real servers, read-only, and quits (see ComposerLive.swift).
@@ -339,7 +357,7 @@ MainActor.assumeIsolated { RouteMessagesLive.runIfAsked() }
 MainActor.assumeIsolated { HeaderLive.runIfAsked() }
 
 if CommandLine.arguments.contains("--demo") || CommandLine.arguments.contains("--idle-check") || EarCheck.dir != nil
-    || MainActor.assumeIsolated({ AXThreadCheck.dir != nil }) { Store.demo = true }
+    || MainActor.assumeIsolated({ AXThreadCheck.dir != nil || SelectLookCheck.dir != nil || DragSwitchCheck.dir != nil }) { Store.demo = true }
 // `--question [kind]` shows a fake question card and sends nothing (see QuestionCheck.swift).
 QuestionCheck.parseArguments()
 // `--select-route routed|suggested` forces routing's answer on the comment card.

@@ -7,8 +7,8 @@ import AppKit
 /// that is removed at the end. The routing settings come from the argument domain; what routing
 /// writes to the app's settings (`written`) is put back at the end, so nothing is saved.
 ///
-/// Each round is one select: its start (`RouteSession`), one pick (`capture`) and one send
-/// (`verdict`, `landed`, the send log). Between rounds other chats change, as busy agents make
+/// Each round is one select: its start (`RouterSession`), one pick (`capture`) and one send
+/// (`send`, `landed`, the send log). Between rounds other chats change, as busy agents make
 /// them. It prints the main thread's CPU time per start, pick and send (median, 90th percentile
 /// and worst), with the time it was awake (wall time, which a busy Mac stretches). It fails
 /// (status 1) when the 90th percentile of the CPU time of any of them is `limit` ms or more (not
@@ -93,7 +93,7 @@ enum RouteIdleCheck {
             store.demoApply(["kind": "snapshot", "snapshot": ["snapshotSequence": .number(1), "threads": .array(rows),
                                                              "projects": .array(projects)]], environmentId: env)
         }
-        store.focusedThreadId = Store.key("demo", "t0")
+        store.focusedThreadId = ChatKey.make("demo", "t0")
         let effort: JSON = ["id": "effort", "label": "Reasoning", "type": "select", "role": "reasoning",
                             "options": [["id": "low", "label": "Low"], ["id": "high", "label": "High"]]]
         let providers: [JSON] = [["instanceId": "claudeAgent", "enabled": true, "status": "ready", "models": [
@@ -119,19 +119,20 @@ enum RouteIdleCheck {
             try? await Task.sleep(for: .milliseconds(100))
 
             busy.reset()
-            guard let route = RouteSession(store: store) else { print("route-idle-check: no routing session"); return 1 }
-            route.onAnswer = { _ in }
+            guard let route = store.routerSession() else { print("route-idle-check: no routing session"); return 1 }
+            route.onState = { _ in }
             try? await Task.sleep(for: .milliseconds(150))
             starts.append(busy.sample)
 
             busy.reset()
-            route.capture(image, app: "Arc", window: "Board - fry", host: "fry:4600", path: "/board",
-                          element: "Card Title; components Card < Board; file src/board/view3.tsx", pickedBy: "element")
+            route.capture(RouterCapture(image: image, app: "Arc", window: "Board - fry", host: "fry:4600", path: "/board",
+                                        element: "Card Title; components Card < Board; file src/board/view3.tsx", pickedBy: "element",
+                                        shownChat: store.routeShownChat(app: "Arc", window: "Board - fry")))
             try? await Task.sleep(for: .milliseconds(600))
             picks.append(busy.sample)
             // The fresh-link signal, found off the main thread: the candidates whose latest
             // message, at most an hour old, names the page's port.
-            let expected = RouteSession.chats(store, lastOpened: route.lastOpened).filter {
+            let expected = store.routeCandidates(lastOpened: route.lastOpened).filter {
                 ($0.lastMessage ?? "").contains("fry:4600") && $0.lastMessageAt.map { -$0.timeIntervalSinceNow <= 3600 } == true
             }.map(\.key).sorted()
             if expected.isEmpty || route.trace?.signals.linked != expected {
@@ -139,7 +140,8 @@ enum RouteIdleCheck {
             }
 
             busy.reset()
-            let to = await route.verdict(comment: round % 2 == 0 ? "" : "the title is cut off").value
+            let to = await route.send(note: round % 2 == 0 ? "" : "the title is cut off").value
+            store.routeLanded(route.landed(at: to ?? route.lastOpened), at: to ?? route.lastOpened)
             if let t = route.trace {
                 let dest = to ?? route.lastOpened
                 let titles = Dictionary(t.chats.map { ($0.key, $0.title) }, uniquingKeysWith: { a, _ in a })
@@ -169,14 +171,14 @@ enum RouteIdleCheck {
     private static func sameAsFullPass(_ store: Store) -> [String] {
         var out: [String] = []
         let rows = store.threads
-        for last in [Store.key("demo", "t0"), Store.key("linked", "t1001"), Store.key("linked", "t2999")] {
+        for last in [ChatKey.make("demo", "t0"), ChatKey.make("linked", "t1001"), ChatKey.make("linked", "t2999")] {
             func recent(_ t: JSON) -> Double { max(t["opens"]["openedAt"].double ?? 0, Store.activityMs(t) ?? 0) }
             let all = store.sidebarThreads
             var keys = all.filter { $0["key"].string == last }.compactMap { $0["key"].string }
-            for t in all.sorted(by: { recent($0) > recent($1) }) where keys.count < Routing.maxChats {
+            for t in all.sorted(by: { recent($0) > recent($1) }) where keys.count < Router.maxChats {
                 if let k = t["key"].string, k != last { keys.append(k) }
             }
-            if RouteSession.chats(store, lastOpened: last).map(\.key) != keys { out.append("the candidate list differs for \(last)") }
+            if store.routeCandidates(lastOpened: last).map(\.key) != keys { out.append("the candidate list differs for \(last)") }
         }
         var latest: [String: Double] = [:]
         for t in rows.values { latest[Store.projectKey(for: t), default: 0] = max(latest[Store.projectKey(for: t)] ?? 0, Store.activityMs(t) ?? 0) }

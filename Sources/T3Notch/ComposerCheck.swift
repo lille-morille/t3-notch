@@ -99,7 +99,7 @@ final class ComposerCheck {
                           "repositoryIdentity": ["owner": "acme", "name": "t3-notch", "displayName": "acme/t3-notch"]],
                          ["id": "p-stories", "title": "storybook", "workspaceRoot": "/tmp/storybook"]],
         ]])
-        store.focusedThreadId = Store.key("demo", threadId)
+        store.focusedThreadId = ChatKey.make("demo", threadId)
     }
 
     static let providers: [JSON] = [
@@ -149,7 +149,7 @@ final class ComposerCheck {
                                             capabilities: ["sideChats": true, "freshContext": true])
         panel.composerCandidates.demoPullRequests = ["p-check": Self.pullRequests]
         Store.onDemoCommand = { Self.log("would dispatch: " + String(decoding: $0.encoded(), as: UTF8.self)) }
-        if kind == .newchat { store.focusedThreadId = Store.newChatKey(project: Store.key("demo", "p-check")) }
+        if kind == .newchat { store.focusedThreadId = ChatKey.newChat(project: ChatKey.make("demo", "p-check")) }
         if kind == .projects {
             store.demoApply(["kind": "snapshot", "snapshot": [
                 "snapshotSequence": .number(1), "threads": [],
@@ -301,7 +301,7 @@ final class ComposerCheck {
         }
         // Each case starts from the chat in view, with the list closed.
         func fresh(_ window: (String, String) = ("Finder", ""), rules: String = "", draft: String = "",
-                   answer: (Double, [String: Double])? = nil, focus: String? = Store.key("demo", Self.threadId)) {
+                   answer: (Double, [String: Double])? = nil, focus: String? = ChatKey.make("demo", Self.threadId)) {
             panel.setPicker(false)
             store.focusedThreadId = focus
             ui.draft = draft
@@ -362,7 +362,7 @@ final class ComposerCheck {
             ("equal, ⌘N", { fresh(); post(45, "n", .command) }, nil),
             ("equal, no chat in view, ⌘N", { fresh(focus: nil); post(45, "n", .command) }, nil),
             // A draft, so the model is asked; its answer (storybook) comes 1.5 s later, after ⌃N.
-            ("draft, ⌘N", { fresh(draft: "Fix the flaky snapshot test", answer: (1.5, [Store.key("demo", "check/odd id"): 0.95]))
+            ("draft, ⌘N", { fresh(draft: "Fix the flaky snapshot test", answer: (1.5, [ChatKey.make("demo", "check/odd id"): 0.95]))
                 post(45, "n", .command) }, nil),
             ("⌃N before the late result", { post(45, "n", .control) }, "6-late-result"),
             ("type o", type("o"), nil),

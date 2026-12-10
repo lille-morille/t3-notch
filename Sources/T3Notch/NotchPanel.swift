@@ -1873,24 +1873,23 @@ final class PanelController {
         // Routing asks a decision model for the chat, unless the draft that would get the
         // selection already holds one: the next selection goes with it.
         route?.cancel()
-        route = inTour || !ui.clips.isEmpty || landingRoute != nil ? nil : RouteSession(store: store)
+        route = inTour || !ui.clips.isEmpty || landingRoute != nil ? nil : store.routerSession()
         if route == nil {
             let why = inTour ? "tour" : !ui.clips.isEmpty ? "a selection waits in the draft"
-                : landingRoute != nil ? "the last selection still lands" : RouteSession.unavailable(store) ?? "one chat"
+                : landingRoute != nil ? "the last selection still lands" : store.routeUnavailable() ?? "one chat"
             Routing.log.notice("no routing for this select: \(why, privacy: .public)")
         }
         route?.warmUp()
         if let route, let last = store.targetThreadId {
-            // Each answer shows on the comment card: where the selection goes, and the other chat.
+            // The router's state shows on the comment card: where the selection goes, and the other chat.
             let stay = CardRoute.Chat(key: last, title: store.targetTitle ?? "Untitled")
-            route.onAnswer = { [weak self, weak route] answer in
+            route.onState = { [weak self] state in
                 guard let self else { return }
                 let titles = { (key: String) in self.store.title(of: key) ?? "Untitled" }
-                let card = CardRoute.from(answer, lastOpened: stay, title: titles, detail: route?.model(for: answer)?.short)
-                if card != nil { route?.shownPick = card?.model.key }
+                let card = CardRoute.from(state, lastOpened: stay, title: titles)
                 Routing.log.notice("""
                     card \(card.map { $0.toModel ? "moved" : "suggested" } ?? "nothing", privacy: .public) \
-                    chat=\(Routing.short(card?.model.key), privacy: .public) \
+                    chat=\(Router.short(card?.model.key), privacy: .public) \
                     open=\(self.clipper != nil, privacy: .public)
                     """)
                 self.clipper?.showRoute(card)
@@ -1902,25 +1901,29 @@ final class PanelController {
             target: { [weak self] in self?.store.destination },
             cycle: { [weak self] step in
                 self?.store.cycleTarget(step)
-                self?.route?.chooseManually("cycle", chat: self?.store.destination) // a chat chosen by hand is not routed
+                self?.route?.choose(self?.store.destination, how: "cycle") // a chat chosen by hand is not routed
             },
             store: store,
             choose: { [weak self] id in
-                self?.route?.chooseManually("list", chat: id)
+                self?.route?.choose(id, how: "list")
                 self?.store.focusedThreadId = id
             },
             onEnd: { [weak self] end in self?.selectEnded(end, islandHadKeys: islandHadKeys, inTour: inTour) })
         if inTour { select.onScroll = { [weak self] in self?.onboardingSelectScrolled() } }
         select.onPick = { [weak self] image, rect, comment, now in self?.picked(image, rect, comment, now: now) }
         select.onCapture = { [weak self] image, app, window, host, path, element, pickedBy, devContext, sourceFile in
-            self?.route?.capture(image, app: app, window: window, host: host, path: path, element: element, pickedBy: pickedBy,
-                                 devContext: devContext, sourceFile: sourceFile)
+            guard let self else { return }
+            self.route?.capture(RouterCapture(image: image, app: app, window: window, host: host, path: path, element: element,
+                                              pickedBy: pickedBy, shownChat: self.store.routeShownChat(app: app, window: window),
+                                              devContext: devContext, sourceFile: sourceFile))
         }
         // A swap on the card's chip is the user's choice: as a chat picked by hand.
         select.chooseRoute = { [weak self] id in
-            self?.route?.chooseManually("tab", chat: id)
+            self?.route?.choose(id, how: "tab")
             self?.store.focusedThreadId = id
         }
+        select.noteChanged = { [weak self] text in self?.route?.noteChanged(text) }
+        select.routing = route != nil || SelectRouteCheck.kind != nil
         // `--select-route`: a forced answer for the card, with no key and no T3.
         if let forced = SelectRouteCheck.kind {
             SelectRouteCheck.arm(forced, select: &select, panel: self) { [weak self] r in self?.clipper?.showRoute(r) }
@@ -1938,7 +1941,7 @@ final class PanelController {
     }
 
     /// The selection's routing, from the hold until ⏎.
-    private var route: RouteSession?
+    private var route: RouterSession?
     /// What routing found for the selection being sent, for the send log.
     private var sendTrace: (trace: RouteTrace, how: String)?
     /// The last selection sent at once, for the wrong-route shortcut.
@@ -1967,23 +1970,24 @@ final class PanelController {
     private var sendsQuietly = false
 
     /// A pick: ⏎ or ⌘⏎ in the comment card, or the click when there is no card. With routing,
-    /// the selection waits for the verdict (at most `Routing.deadline`), and the island goes to
+    /// the selection waits for the router's verdict (at most 1.5 s), and the island goes to
     /// the chat it names before the picture flies.
     private func picked(_ image: NSImage, _ rect: CGRect, _ comment: String, now: Bool) {
         guard let route, !route.manual else {
             // Chosen by hand: routing learns from the choice.
-            if let route, let dest = store.destination { route.landed(at: dest, comment: comment) }
+            if let route, let dest = store.destination { store.routeLanded(route.landed(at: dest, note: comment), at: dest) }
             sendTrace = route?.trace.map { ($0, route?.how ?? "chosen") }
             self.route = nil
             land(image, from: rect, now: now)
             return
         }
         self.route = nil
-        let verdict = route.verdict(comment: comment)
+        let verdict = route.send(note: comment)
         let from = route.lastOpened
         landingRoute = Task { [weak self] in
             let to = await verdict.value
             guard let self else { return }
+            self.store.routeLanded(route.landed(at: to ?? from), at: to ?? from)
             self.sendTrace = route.trace.map { ($0, route.how) }
             if let to, self.store.targetThreadId == from, self.store.isDestination(to) {
                 self.routedFrom = from
@@ -1999,7 +2003,7 @@ final class PanelController {
     func showSent(_ image: NSImage, to key: String, routed: Bool, wrongRoute: Bool? = nil) {
         guard ui.mode == .hidden else { return } // opened meanwhile: the island shows the chat
         let notice = SentNotice(thumbnail: image, title: store.title(of: key) ?? "Chat", routed: routed,
-                                newChat: Store.isNewChat(key), wrongRoute: wrongRoute ?? (lastSend?.routed == true),
+                                newChat: ChatKey.isNewChat(key), wrongRoute: wrongRoute ?? (lastSend?.routed == true),
                                 wrongKeys: Settings.wrongRouteKey?.label)
         // The closed island has no canvas on screen: show it, without taking clicks. The
         // notice comes after a layout pass, so it grows out of the notch.
@@ -2050,7 +2054,7 @@ final class PanelController {
     private func noteSend(_ draft: ChatDraft, to dest: String) {
         defer { sendTrace = nil }
         guard let (trace, how) = sendTrace, !selectSendsNothing else { return }
-        let isNew = Store.isNewChat(dest)
+        let isNew = ChatKey.isNewChat(dest)
         let chat = isNew ? store.awaitingThreadId ?? dest : dest
         let titles = Dictionary(trace.chats.map { ($0.key, $0.title) }, uniquingKeysWith: { a, _ in a })
         lastSend = RouteLearning.logSend(trace, to: chat, title: store.title(of: chat) ?? titles[dest] ?? "Chat",
@@ -2077,11 +2081,11 @@ final class PanelController {
     /// or `new:<project title>`. Returns what was done.
     func correctRoute(_ send: RouteLearning.Send, to target: String) async -> String {
         var dest = target
-        if Store.isNewChat(target), store.newChatProject(target) == nil {
-            let title = String(target.dropFirst(Store.newChatPrefix.count))
+        if ChatKey.isNewChat(target), store.newChatProject(target) == nil {
+            let title = String(target.dropFirst(ChatKey.newChatPrefix.count))
             guard let key = store.projects.first(where: { $0.value["title"].string?.caseInsensitiveCompare(title) == .orderedSame })?.key
             else { return "no project named \(title): the note was not sent again" }
-            dest = Store.newChatKey(project: key)
+            dest = ChatKey.newChat(project: key)
         } else if store.threads[dest] == nil, let key = store.threads.keys.first(where: { $0.hasSuffix("/" + target) }) {
             dest = key
         }
@@ -2096,12 +2100,12 @@ final class PanelController {
         let send = pending.send
         guard dest != send.chat else { return }
         let out = await RouteCorrection.correct(send, to: dest, store: store)
-        let expect = Store.isNewChat(dest) ? "new:" + (store.title(of: dest) ?? "") : dest
+        let expect = ChatKey.isNewChat(dest) ? "new:" + (store.title(of: dest) ?? "") : dest
         if let f = pending.failure { RouteLearning.setShould(f, expect) }
         RouteLearning.relabel(sentAt: send.at, to: expect)
         if lastSend?.id == send.id { lastSend = nil }
         if out.resent {
-            withAnimation(Motion.content) { store.focusedThreadId = Store.isNewChat(dest) ? store.awaitingThreadId ?? dest : dest }
+            withAnimation(Motion.content) { store.focusedThreadId = ChatKey.isNewChat(dest) ? store.awaitingThreadId ?? dest : dest }
         }
     }
 

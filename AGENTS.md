@@ -112,8 +112,8 @@ speed (`Motion.pace`) from an ear with the dot, with the count and with a title,
   fails if the window or the list moves, saves pictures to `<dir>` and quits; `--settings-hold S`
   keeps the window open S seconds after, for an Accessibility check from another process.
   The Routing tab holds routing's switch, key, endpoint, model and rules, and a line on what the model
-  reads (`RoutingPage`). Routing has no switch for what only makes it better: each chat's last message
-  always goes (`--route-without message` leaves it out in an eval).
+  reads (`RoutingPage`). Routing has no switch for what only makes it better: each chat's last three
+  messages always go (`--route-without message,messages` leaves them out in an eval).
 - `Sources/T3Notch/Permissions.swift` and `PermissionGuide.swift`: Screen Recording and Accessibility. A
   request resets the app's own TCC entry first (a grant made under another signature shows on but never
   matches), then asks again; the guide card sits by System Settings until both are on. Check the card with
@@ -126,14 +126,17 @@ speed (`Motion.pace`) from an ear with the dot, with the count and with a title,
   and the comment go to the island. It draws the keys from `SelectTrigger.keycaps` and is left out while
   the hold is off.
 - `Sources/T3Notch/ClipMode.swift`: clip mode (⌘P) and select mode (hold ⌃⌥), and the overlay that draws
-  both. What is under the pointer comes from `ScreenPicker` (see "The picker").
+  both. What is under the pointer comes from `ScreenPicker` (see "The picker"). `TextSelection.swift`
+  draws words dragged over as a text selection, and `SelectLookCheck.swift` is its `--select-look` check.
 - `Sources/T3Notch/Picking/`: the picker (`ScreenPicker.swift`), its sources (`AXSource.swift`,
   `PageSource.swift`, `ImageSource.swift`), the chain they share (`ElementChain.swift`), screen space and pictures
-  (`ScreenFrames.swift`), and `--pick-check` (`PickCheck.swift`).
+  (`ScreenFrames.swift`), text in pictures (`ScreenText.swift`), drags over text (`TextDrag.swift`, `DragSwitch.swift`,
+`TextContainer.swift`), `--pick-check` (`PickCheck.swift`) and select mode's eval (`SelectCase.swift`,
+  `SelectViz.swift`, `SelectEval.swift`).
 - `Sources/T3Notch/OwnAccessibility.swift`: an Accessibility call to T3 Notch's own process runs in this process,
   on the thread that makes it, and the app's views and SwiftUI's hosting views stop the app off the main thread
   (EXC_BREAKPOINT in `_dispatch_assert_queue_fail`). So every Accessibility call from a background queue that can
-  reach the app's own windows goes through `OwnAccessibility.run`: select mode's sources, the pick reader, the
+  reach the app's own windows goes through `OwnAccessibility.run`: select mode's sources, the text drag, the pick reader, the
   selection read and the new-chat front window read. An accessibility override in a view of the app is
   `nonisolated` and touches the view's state only on the main thread (`EarHitView`, `NotchApplication`).
   `--ax-thread-check <dir>` calls the app's accessibility API from a background thread at every view of every
@@ -158,25 +161,54 @@ speed (`Motion.pace`) from an ear with the dot, with the count and with a title,
   prints what `orchestration.launchThread` would get from the running T3 and sends nothing;
   `--picker-check "<search>"` prints the list's rows on fake data. `--render-card` also draws the new-chat
   card states, notices and list rows.
-- `Sources/T3Notch/Routing.swift`: routing. Settings, the Keychain key (`RouteKey`), the Decisions client
-  (`DecisionClient`) and `RouteSession`, which runs one selection's calls from the click to ⏎.
-  `PanelController.picked` waits for its verdict before the picture flies. The thresholds are constants in
-  `enum Routing`.
-- `Sources/T3Notch/RouteSignals.swift`: the evidence routing finds before the call (`RouteSignals.find`:
+- `Sources/NotchRouter/`: the router, one module for the Mac app and the phone app (library product
+  `NotchRouter`; Foundation, CoreGraphics and ImageIO only, no AppKit, UIKit or SwiftUI). A caller opens a
+  `RouterSession` with `RouterSetup` (the last opened chat, the candidates, the transports), calls
+  `capture(RouterCapture)`, `noteChanged`, `choose(_:how:)` and `send(note:)`, and reads one `RouterState`
+  (the chat the card shows, move or suggest, a band, locked). `landed(at:)` gives what to learn. The
+  thresholds (`RouterRules`), the prompt and the call (`DecisionClient`), the signals, the messages and the
+  log lines stay inside: no caller decides on a score. The T3 server (`RouterServer`), the model
+  (`RouterModel`), the clock (`RouterClock`) and the log (`RouterLog`, `Router.log`) come in as protocols,
+  so the eval and the checks run the same code with fakes. `@_spi(Eval)` gives the eval its capture with
+  case signals; `@_spi(Checks)` gives the card checks the card's rule. Build it for the phone with
+  `xcodebuild -scheme NotchRouter -destination 'generic/platform=iOS' build`. `JSON`, `ChatKey` (chat and
+  new-chat keys) and `NewChatOptions` (new chats and models from the rules) live here too.
+  The card stays while the note is typed (`RouterSession`, README "Routing"): the answer at the click is
+  the anchor; the note changes it only by a cue (`RouterIntent.swift`: a new chat, a chat by its title,
+  a project by its name, "this chat", read at a pause) or, from `minWords` words on, by the model's read
+  after a pause: a weak anchor and a strong answer, or a margin on two reads in a row; once at most. A
+  choice by hand locks it, an answer for an older note is dropped, and ⏎ takes the route shown. The
+  numbers (`RouterTuning`, `@_spi(Eval)`) come from the typing replay (scripts/route-eval/README.md,
+  "Typing"). Pass the projects (`RouterSetup.projects`) and each chat's `projectKey`, so a note can name
+  a project.
+- `Sources/T3Notch/Routing.swift`: this Mac's side of routing: the settings, the Keychain key (`RouteKey`),
+  the log (`RouteLog`), and what the router gets from the store (`Store.routerSession`, `routeCandidates`,
+  `routeServers`, `routeShownChat`, `routeLanded`, `routeProjects`). `PanelController.picked` waits for
+  the session's `send` before the picture flies. The card's note goes to `RouterSession.noteChanged` on
+  each change (`ClipState.comment`, `ClipController.Select.noteChanged`).
+- `Sources/NotchRouter/DevContext.swift`: `T3DevContext v1`, what a dev-instrumented app or page says about
+  itself (repo, worktree, branch, screen), and `DevContextMatcher`. `RouteSignals.quick` makes a match to one
+  chat a hard match, so the capture routes there with no model call. `--dev-context-check`
+  (`Sources/T3Notch/DevContextCheck.swift`) checks the parse and the match.
+- `Sources/NotchRouter/RouteSignals.swift`: the evidence routing finds before the call (`RouteSignals.find`:
   port and source file through `orchestration.searchThreads`, the T3 Code window's chat, a chat whose
   latest message links to the page, a correction and the last selection from the same place) and the
   selection's page path and element excerpt. `RouteCaseSignals.inApp` lists the signals the app sends;
   each one is there because the eval kept it. `RouteSignals.quick` is the part with no search: its
   guess (`RouteCaseSignals.localGuess`) shows on the card at once, and a sure guess skips the call.
   `--route-local-guess <cases.json>` prints that guess for each eval case, with no call.
-- `Sources/T3Notch/RouteMessages.swift`: each candidate chat's latest message (`RouteChat.lastMessage`).
+- `Sources/NotchRouter/RouteMessages.swift`: each candidate chat's last three messages (`RouteChat.lastMessage`,
+  `earlierMessages`) and the `host:port` addresses its messages named (`hosts`, for the `host` signal:
+  one chat naming the page's address is a sure local guess; the list itself is not sent).
   T3's shell rows carry `latestVisibleMessage: null` (the thread detail owns message bodies), so routing
   reads it with `orchestration.getThreadProjection` and `fields: ["messages"]`, once per change of the
   chat's last activity, at the select start; a pick waits at most `RouteMessages.wait` for loads still
-  going. It skips T3's notifications and context chips, as `generate.py` does. Never read it from the
+  going. T3 sends the messages of the last 10 user turns or fewer. It skips T3's notifications and
+  context chips, as `generate.py` does. Never read it from the
   shell row alone: without it routing lost 24 of 146 eval cases and the `linked` signal never fired.
-  `--route-messages-live <seconds>` reads them from the real servers, read-only, and prints counts
-  and times (`--route-messages-out <file>` writes ids and texts, mode 600, to compare with the eval).
+  `--route-messages-live <seconds>` (`Sources/T3Notch/RouteMessagesLive.swift`) reads them from the real servers, read-only, and prints counts
+  and times (`--route-messages-out <file>` writes ids, texts and addresses, mode 600, to compare with
+  the eval).
 - `Sources/T3Notch/RouteLearning.swift`: what routing keeps on this Mac (`RouteLearning`: learned cases,
   the send log, failures) and `RouteCorrection`, which moves a note sent to the wrong chat: `queued-run.cancel`
   while its run is queued, else `run.interrupt` and one fixed notice, then the note again to the right chat.
@@ -190,8 +222,19 @@ speed (`Motion.pace`) from an ear with the dot, with the count and with a title,
   messages: use throwaway chats in a scratch project and archive them after. `--busy` sends a long task
   first, so the note queues and the correction takes it back.
 - `Sources/T3Notch/RouteCheck.swift`: `--route-check`, `--store-route-key` and `--has-route-key`.
-  `RouteEval.swift` holds its eval options (`--route-out`, `--route-without`, `--route-instructions`,
-  `--route-only`, `--route-signals`). `--route-instructions` replaces the built-in instruction
+  The eval runs each case through the router's `RouterSession`, with the case's picture and signals
+  (`@_spi(Eval)`) and a fixed clock whose waits pass at once, so it lands as the app lands; the note goes in
+  as one paste with a pause before ⏎, and the session's landing is the record's `final` stage. The app's
+  hard and local answers with no call stay off, so it measures the model.
+- `Sources/T3Notch/RouteReplay.swift`: the typing replay. `--route-replay-collect <cases> --route-replay-answers
+  <file>` asks once for each note prefix (paid; the file holds note text, keep it private);
+  `--route-replay <cases> --route-replay-answers <file> [--route-replay-grid]` types each note again with no
+  calls and prints the raw, hold, Mac and stable rules side by side. Run it after a change to the rule.
+- `Sources/T3Notch/RouteStableCheck.swift`: `--route-stable-check scripts/route-eval/stable-cases.json`:
+  made-up notes typed into the session with a fake model (no key, no call); exits 1 on a fail. Run it after
+  a change to `RouterSession` or `RouterIntent`.
+  `RouteEval.swift` holds its eval options (`--route-out`, `--route-without`, `--route-with`,
+  `--route-instructions`, `--route-only`, `--route-signals`). `--route-instructions` replaces the built-in instruction
   (`DecisionClient.builtIn`); the rules still go after it.
 - `Sources/T3Notch/RouteIdleCheck.swift`: `--route-idle-check <chats>` (3000 is a Mac with a linked
   server) runs 20 selects on that many fake chats, with no T3, window, Keychain key or call that leaves the
@@ -200,7 +243,7 @@ speed (`Motion.pace`) from an ear with the dot, with the count and with a title,
   than a pass through every chat, or when the fresh-link signal is wrong. Run it after a change to routing
   or the store. Its rules: routing reads the per-chat index (`RouteIndex`, kept in `setRow` and `setRows`),
   never sorts or searches `store.threads` or `sidebarThreads`; the candidate list stays until a chat
-  changes (`RouteSession.chats`); the signals, the searches, the local guess, the call, the routing memory
+  changes (`Store.routeCandidates`); the signals, the searches, the local guess, the call, the routing memory
   and the files run off the main thread, on the candidate chats only. The main thread gives only the
   T3 Code window's chat (from the title index) and the servers to search.
 - `Sources/T3Notch/CardCheck.swift`: the comment card's routing states (`CardRoute` in `SelectMode.swift`)
@@ -209,7 +252,14 @@ speed (`Motion.pace`) from an ear with the dot, with the count and with a title,
   [--select-route-delay s]` runs select mode on fake chats with a forced answer after the click.
   `--select-route-tab` added to `--select --select-dry --select-route suggested` opens the card with no
   click, writes a note, takes the suggestion with ⇥ and ⏎ through the event queue, and exits 0 on a pass.
-  It works on a locked screen. `--select-new-chat [--select-shot <folder>]` added to the same flags feeds
+  It works on a locked screen. `--select-route-typing` added to the same flags types a 60-character note
+  one key at a time into a real `RouterSession` with a fake model (the anchor, then reads of the note that
+  answer another chat); the card must change once (the anchor), the chat list must keep its order, then ⇥
+  takes the other chat and a sure answer must change nothing. `--select-shot <folder>` saves the card at
+  each step. On each display frame it reads the card's parts as laid out
+  (`measuredForCheck`): nothing but the typed text may move (the row has fixed slots for the name, the
+  chip and the hint while routing runs), weaker answers must leave the card as it is, and ⇥ is final.
+  Run it after a change to the card or to how answers reach it. `--select-new-chat [--select-shot <folder>]` added to the same flags feeds
   ⌘N to the card's key tap from the note field and from the chat list, runs the projects' keys, picks a
   project with ⏎, and checks that the card stays open with the note, the selection and a "New chat in"
   route; with `--select-shot` it saves the picker and the card as PNG files. A chat chosen in select mode is reported to T3 only when the mode ends
@@ -336,7 +386,7 @@ the scopes it asked for and got. A token that asked for fewer scopes than `Linke
 pairs again once, while the local token holds them. The local token's scopes and session are in
 `token-info.json` beside it (`Auth`); a token without a matching record counts as lacking scopes and is
 replaced at connect, and a replaced session is revoked when its id is recorded. Threads
-and projects are keyed `<environmentId>/<id>` (`Store.key`), and each command goes to the socket of
+and projects are keyed `<environmentId>/<id>` (`ChatKey.make`), and each command goes to the socket of
 the chat's own environment.
 
 ### Which thread is the target
@@ -379,6 +429,26 @@ making T3 Notch the active app. ⏎ sends nothing: the picture flies to its slot
 (`PanelController.land`), and the `Clip` carries its comment. `Store.send` turns each clip into one image
 and one T3 composer `element` record (`PickContext.elementRecord`).
 
+After the click, while the card is up, a scroll over the pick still moves it one level up or down, as on
+hover, with the keys up too (`ClipController.scrollAfterPick`); with the keys held or in the mode that
+stays, anywhere. Dragged words go up to the smallest level that holds them. A scroll over the card or its
+chat list is theirs (`ClipState.cardArea`). The card stays where it was (`ClipState.cardAnchor`) until a
+click moves the pick, so the note and its focus stay. The crop and the context come from the pick when it
+is sent. `T3Notch --select-scroll <dir>` checks it on the `--select-look` window and saves the card before
+and after one scroll.
+
+Hover and a click outline what they pick, text too: one box with radius 6, and a unit that wraps
+over lines (a link, a mention) one outline per line (`ScreenPicker.lines`, the wrapped parts). Only
+words dragged over look like a macOS text selection (`TextSelection.swift`, `ClipState.textLines`):
+during the drag and for the pick it gives. `TextSelection.fragments` gives each line one row, joins
+rows next to each other halfway between them, and adds a little room at the outer edges. The rows
+are filled with `NSColor.selectedTextBackgroundColor` and the frozen picture is drawn again over the
+color: darken on a light page, lighten on a dark page, chosen by the picture's brightness under the
+rows. The shape has no animation, so a drag grows word by word at once.
+`T3Notch --select-look <dir>` opens a test window with a light and a dark page (text it draws itself, so
+the text comes from OCR), hovers a paragraph, a word, a line, a link and a code span, drags and clicks
+on it, saves a shot of each step, prints the look of each (text selection, outline per line or
+outline box) and quits.
 To test it, run `T3Notch --select --select-dry`. `--select` shows select mode 1.5 s after launch, as if the keys
 were held. `--select-dry` makes ⏎ put the selection and the comment in the island and send nothing, and saves the
 picture to `$TMPDIR/t3notch-select-check/last.png`, so a check can look at it. The island is in the picture
@@ -394,6 +464,13 @@ started with `open` has its own permissions; one started from a shell uses the s
   screen content asked for ahead, the text selected in the app in front).
 - `point(at:accept:changed:)`, `pickNow(at:accept:then:)` and `select(region:)` pick. The result is
   `current: Pick?` (frame, label, `source`) and `levels: [Pick]`, smallest first.
+- `drag(from:to:)` and `endDrag()` follow a drag. A drag that starts on text selects whole words, from the
+  one under the press to the one under the pointer in reading order, as a text selection does (`dragsText`;
+  the overlay tints each line). It uses Accessibility text ranges where the element's ranges answer for the
+  point (Cocoa text such as TextEdit), and the words read from the picture everywhere else (Safari, whose
+  text markers have no reliable word ends, Chromium and Electron, whose ranges answer 0, and pictures).
+  The words are the pick (`source` `text`), and the record carries their text (`PickContext.pickedText`,
+  `text` in the record, as for an `ocr` pick). A drag that starts elsewhere stays a rectangle.
 - `scroll(_:)`, `move(_:)`, `sibling(_:)` and `step(_:)` grow, shrink and step to a sibling.
 - `capture(around:newWindows:)`, `clip(of:)`, `context(of:)` and `facts(quick:)` give the picture, the
   `Clip` and the element record for the send.
@@ -404,14 +481,35 @@ returns a better one. Their order, timeouts, the tree switches and the merge liv
 - Any window can be picked: other apps', the menu bar, menu bar items, the Dock and T3 Notch's own windows
   (the status dot, the settings window). Only the overlays are never picked and never in a picture
   (`hide(_:)`, `forget(_:)`, `OwnOverlays`). Above the normal window layer the window server's hit test
-  says whose element is under the point, because such windows can be larger than what they show.
+  says whose element is under the point, because such windows can be larger than what they show. T3 Notch's
+  own windows there are never asked about through Accessibility: the picker notes on the main thread which
+  of them take the pointer (`OwnPointerWindows`), picks the front one, and passes the ones that let clicks
+  through (the status dot's drawing). A window over the whole screen whose element at the point is only the
+  window itself (Notification Centre while banners show) is passed too, and the window under it is picked.
 - Electron apps build their page tree after `AXManualAccessibility`. Chromium browsers and apps on the
   Chromium Embedded Framework (Spotify) reject that and take `AXEnhancedUserInterface`. The picker turns
   that on at the first probe in such an app, asks again while the tree builds (up to about 1 s), and turns
   it off at `end()` if it was off before.
-- Where the tree stops at something coarse (no element, one of 150x100 pt or more, an image), `ImageSource`
-  adds parts of the picture taken at the start: the edges near the point joined at six distances, and the
-  flat area of one color. They are `vision` picks. The sent record says `picked_by` (`ax`, `dom`, `vision` or `region`), and
+- Text that Accessibility knows wins as the whole element at any size. A long paragraph is one unit.
+- Where the tree stops at something coarse (no element, a container of 150x100 pt or more, an image),
+  `ImageSource` reads the text in the picture with Vision (`ScreenText.swift`). Text under the pointer gives
+  the word, the line and the paragraph or pill around it. These are `ocr` picks, and they carry the text.
+- A link is one text unit, and so is another inline unit (a code span, a mention, a label in its own
+  color). With the pointer anywhere on it, it wins whole, also when it wraps: a wrapped unit is its line
+  fragments (`ElementChain.parts`; `ScreenPicker.lines` gives the overlay one box per line, not one box
+  that covers other text), and its text is the whole unit (the full URL). With Accessibility, the unit is the `AXLink`; Chromium gives it one frame
+  over both lines, so the fragments come from the picture's words inside that frame. From the picture
+  (`TextLayout.inlineUnit`): a word that starts a URL (`http://`, `https://`, `www.`, or holds `://`) runs to
+  the next space and on over a wrap when it ends its row and the row below starts with more URL characters
+  in the same ink color. Else a run of words in one color unlike the line's text is the unit, over wraps too.
+  Lines join into a paragraph when they have an ink color in common (a line that is mostly a link still
+  holds some body text). Where the ink has no space, words the fast pass split (a long URL) join again.
+  Only where there is no text does it add parts of the picture: the edges near the point joined at six
+  distances, and the flat area of one color. A part whose edge cuts a word is dropped. These are `vision` picks.
+  The accurate pass over the whole screen runs off the main thread when select mode starts (120 to 210 ms on
+  fry). Until it ends, a fast pass reads a 300 pt band of the screen's width around the pointer (11 to 15 ms),
+  and the picker asks again when the full text is in. The sent record says `picked_by` (`ax`, `dom`, `ocr`,
+  `vision` or `region`), and
   routing keeps it as `pickedBy` in its eval cases (`PickFacts` → `RouteSelection`). Scored on 322
   Accessibility boxes in seven apps: 51% at the first level picked, 72% within the levels, 1.3 ms a pick.
   Vision's subject, saliency and rectangle requests found 0 to 12%. SAM 2.1 tiny (Core ML, Apache-2.0)
@@ -423,9 +521,48 @@ no extension calls and no coordinate conversions. A new way of picking is a new 
 `T3Notch --pick-check x,y [x,y ...]` (from `.build/release/`) prints the pick, every level and the windows
 at each point (global points, top-left origin), and quits. It takes no event. Like select mode it puts a
 click-through overlay over the screens (faintly red, so a picture with red in it has the overlay).
-`--pick-dot x,y` adds a small T3 Notch window there, `--pick-shot <file>` saves the frozen picture, and
+`--pick-dot x,y` adds a small T3 Notch window there under a wider click-through one, as the status dot is, `--pick-shot <file>` saves the frozen picture, and
 `--pick-settle` holds the pointer still for 0.8 s at each point. `--pick-context` prints the record a comment
-on the last pick would send and the eval case routing would keep.
+on the last pick would send and the eval case routing would keep. `--pick-drag x,y x,y` drags from one point to
+the other and prints the words, one box per line, and their text.
+
+A drag in select mode selects words or a box (`Picking/DragSwitch.swift`, the one place that
+decides, with every number in it). A press that moves less than 5 pt is a click. A drag that starts on
+text selects words in the text flow: the text block under the press and the blocks joined to it
+(`ImageSource.textFlow`: spans overlap, a gap of at most three line heights, no edge in the picture
+between them, all in one window; a control or a pill is a flow of its own), and all the text of the
+Accessibility container around the press that holds only text (`TextContainer`: the largest
+ancestor of paragraphs, headings, list items, links, code spans and list markers in one column,
+with no control, image or field; a chat message, an article body, a list). List markers are not
+part of the words. A Cocoa text element whose ranges answer the point is the flow when no
+container holds more than it. The words stay in the flow, and a pointer outside it counts as its
+nearest edge. Prose (a flow of more than one line) becomes a box more than 72 pt above or below or
+120 pt beside the flow, and text again back within 36 and 60 pt. A small flow (a control, a
+one-line title) keeps tight margins: 28 and 44 pt out, 12 and 20 pt back, so a drag over the next
+buttons or down over a card is a box soon. The box starts just outside the start word. The box
+key forces a box: Option, or ⌘ while a ⌃⌥ hold keeps Option down. Pressed at the press, the box
+starts at the press.
+`T3Notch --drag-switch <dir>` checks the rule's numbers, then drags over two test windows as the event
+tap gets the events: a page drawn as a picture (two paragraphs, a card with a divider, three
+buttons) and a chat message with an Accessibility tree (a paragraph, a one-line paragraph, a list of
+three items, a Copy button beside it). It prints PASS or FAIL per case, with the distance where the
+card title and the button drags became a box, saves `switch-text.png` (60 pt past the text, still
+text), `switch-box.png` and `flow-message.png`, and quits.
+Select mode's eval (`Picking/SelectCase.swift`, `SelectViz.swift`, `SelectEval.swift`) replays the picker on
+frozen screens. Cases hold real screen content, so they live in `~/.local/share/t3-notch/select-eval/`
+(mode 700/600), never in the repo. Synthetic cases hold made-up text only, so they live in the repo, in
+`scripts/select-eval/`: `--select-synth scripts/select-eval` draws them again (`SelectSynth.swift`), and
+`--select-eval scripts/select-eval/*` runs them. `--select-case <dir> [name=x,y[:kind] ...]` saves the main
+screen, the Accessibility chain at each point and every element on screen, and `--select-add <dir>
+name=x,y[:kind] from=point` adds a point with the chain of another. `--select-expect <dir> name=spec ...` sets
+the box each point should pick (`ax:N`, `line`, `word`, `line+N` or `x,y,w,h`, alternatives joined by `|`, an
+optional `@iou`), the fragments of a wrapped unit (`parts:B+B`, each `B` a box or `word@x,y`) and its text
+(`text:T`, or `text:words@x,y+x,y` for the words read there). `--select-eval [dir ...] [--logic fast]`
+prints one table: the source that won, the box, its overlap with the expected box (over the fragments, when
+there are some) and the result (pass, cut, small, big, miss, or text when the box passes and the text does
+not). A box whose edge runs through a word's ink always fails. `--logic fast` scores the first answer, from
+the fast text pass. `--select-inspect <dir> name|x,y ...` prints the text and the pick at points, and
+`--select-viz <dir>` draws what each source finds.
 
 ## Moving a draft
 
@@ -439,7 +576,7 @@ of it.
 
 ## New chats
 
-A new chat in a project has a key like a chat's: `new:<env>/<projectId>` (`Store.newChatKey`). It can be
+A new chat in a project has a key like a chat's: `new:<env>/<projectId>` (`ChatKey.newChat`). It can be
 `focusedThreadId`, a draft's owner and a move's end, so drafts, ⌘Z and a reload need nothing new. Use
 `store.destination` (the focused chat, or a new chat whose project T3 has) where a message goes, and
 `targetThreadId` where a real chat is needed (replies, requests, opening in T3). `isDestination`,
@@ -451,7 +588,7 @@ project whose name the search has; with no search there are none. ⌘N (`showNew
 `Store.newChatPickerRows`, drawn by `ThreadRow` as T3's "New thread in..." rows), alone or from the chat
 list. The rows are ranked by how likely the new chat belongs to each project (`NewChatRanking.swift`), and
 the top one is highlighted. `NewChatRouting` starts with each ⌘N: routing's local guess
-(`RouteSignals.quick`, `localGuess`, scored as `RouteSession.answer`) on the composer's latest selection,
+(`RouteSignals.quick`, `localGuess`, scored as the session shows it, `NewChatRouter.guess`) on the composer's latest selection,
 else on the window in front (`previousApp`, its title read off the main thread), with the chat scores added
 up per project (`fold`, per machine). The rest of the mass goes by hints: the window or the draft names the
 project (weight 4 each), the routing rules name it (1.5), and 0.5 spread over all. With no signal all are
@@ -459,7 +596,7 @@ equal, and the order is the chat in view's project ("Current"), then the latest 
 Only with a draft or a selection does a call to the decision model run, in the background. Every result goes
 to `PickerState.offer`: it moves the rows only before the user's first key or pointer move; after that a
 result waits until the search changes. The top row has a quiet mark only when routing alone gives it
-`Routing.sureAt`. A pick is not a routing correction: the corrections store maps a selection's place to a
+the router's sure limit. A pick is not a routing correction: the corrections store maps a selection's place to a
 chat, and a ⌘N pick has no selection. ⏎ makes its new-chat key the
 focused place. ⎋ goes back to the chats when it came from them, ⌫ in an empty search always (as T3).
 Unlike T3, the list opens also with one project or none: with none it says why in one line
@@ -494,7 +631,7 @@ starts chats in a worktree; then from the checked-out branch (`vcs.refreshStatus
 an outside start (a fallback model when the default's usage is used up, a disabled provider) are not
 copied. After T3 accepts, the island waits up to 3 s for T3 to list the chat and then focuses it.
 
-Routing offers new chats only when the user's rules name a project (`Store.routeNewChats`: the project's
+Routing offers new chats only when the user's rules name a project (`Store.routeNewChats`, `NewChatOptions.make`: the project's
 name as a whole word, at most 8). They go after the chats as `new%02d` options with the line `NEW CHAT in
 project: <name>`, and the built-in instruction gets `Routing.newChatsNote`, which lets the model pick one
 only when the rules ask. With no rules, or rules that name no project, the request is the same as without
@@ -502,7 +639,7 @@ this feature; keep it so. A new-chat answer is a destination key like any other,
 nothing new. Rules decide work against personal: the model cannot tell them apart without them, and a
 fixed "new chat when unsure" fallback sent ambiguous chat cases and every work case to one project.
 
-Rules can name a model and effort for new chats (`Store.ruleModels`): a model counts when its name, short
+Rules can name a model and effort for new chats (`NewChatOptions.ruleModels`): a model counts when its name, short
 name, slug or one of T3's aliases is a whole word in the rules, and an effort when the same sentence says
 `<effort> effort` or `effort <effort>`. Only models from `server.getConfig` (`Store.providers(of:)`,
 cached 5 minutes, loaded when each environment connects; `loadRouteModels` matches the rules off the main
@@ -511,7 +648,7 @@ named project then also gets one option per model, keyed `new:<env>/<projectId>~
 <label>` on its line, and the base option says `| the project's default model`; the instruction gets
 `Routing.modelsNote`. `RouteAnswer.foldingModels` adds the scores of one project's options into one place
 and keeps the best option in `answer.model`, so nothing after the call sees a `~` key. When the selection
-lands there unchanged, `RouteSession.landed` puts the model in `store.newChatModels`; `launchChat` checks
+lands there unchanged, `RouterSession.landed` gives the model and `Store.routeLanded` puts it in `store.newChatModels`; `launchChat` checks
 it against `server.getConfig` again (`Store.offered`) and else uses the project's default. With no model
 in the rules, the request is the same as without this feature; keep it so.
 
@@ -557,8 +694,10 @@ The `route` log also says, per select, what routing decided and what came of it,
 only (no title, note or screen content): `session` (candidates, how many have a message, settled,
 opened and active in the last hour) or `no routing for this select: <why>`; `messages N of M`; for each
 call `pick=lastOpened|<id> p lastOpenedP lastOpenedRank options card=move|suggest|stay|below-suggest`;
-`card moved|suggested|nothing`; `chosen by hand: cycle|list|tab`; `select ended with no send`; the
-`verdict` with its destination; and `landed accepted|chosen|corrected`.
+`card moved|suggested|nothing`; `card held pick= over pick=` when a later answer did not beat the
+shown one by `RouterRules.holdMargin` (`RouterRules.hold`: the card keeps it, and the selection lands there);
+`chosen by hand: cycle|list|tab`; `select ended with no send`; the `verdict` with its destination; and
+`landed accepted|chosen|corrected`.
 
 To score routing on your own past selections, run `python3 -I scripts/route-eval/generate.py`, then
 `scripts/route-eval/run.sh`; it prints the difference to the previous run. The cases are private and live

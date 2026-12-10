@@ -1,4 +1,5 @@
 import AppKit
+@_spi(Eval) import NotchRouter
 
 /// `T3Notch --route-check <cases.json> [--route-repeat N] [--route-detail low|high] [--route-model id]
 /// [--route-rules <file>]`:
@@ -32,8 +33,9 @@ import AppKit
 /// the rules may name (`Store.ruleModels`); a case's `"expectModel"` is the model a new chat should
 /// get: `"<slug>/<effort>"`, `"<slug>"` or `"default"`.
 ///
-/// Image paths are relative to the file. The case's last opened chat counts as opened a minute ago. Each case runs as the app runs it: one call without the
-/// comment, and a second with it when the first was not sure and there is a comment.
+/// Image paths are relative to the file. The case's last opened chat counts as opened a minute ago. Each case runs as the app runs it, through the router
+/// module's session: one call without the comment (the anchor), then the comment pasted at once with a
+/// pause before ⏎ (one read of it, `RouterSession`). `--route-replay` types it word by word.
 enum RouteCheck {
     static func runIfAsked() {
         let args = CommandLine.arguments
@@ -60,6 +62,7 @@ enum RouteCheck {
                     let after = s.localGuess()
                     s.port = nil
                     s.file = nil
+                    s.host = nil
                     let first = s.localGuess()
                     o["first"] = first?.key
                     o["guess"] = after?.key
@@ -89,14 +92,14 @@ enum RouteCheck {
         options.ab = args.contains("--route-ab")
         options.abWarmFirst = value("--route-ab-start") == "warm"
         options.gap = value("--route-gap").flatMap(Double.init) ?? 0
-        options.side = value("--route-side").flatMap(Double.init).map { CGFloat($0) } ?? Routing.imageSide
-        options.quality = value("--route-quality").flatMap(Double.init) ?? Routing.jpegQuality
+        options.side = value("--route-side").flatMap(Double.init).map { CGFloat($0) } ?? Router.imageSide
+        options.quality = value("--route-quality").flatMap(Double.init) ?? Router.jpegQuality
         options.pad = value("--route-pad").flatMap(Int.init) ?? 0
         options.only = value("--route-cases").map { Set($0.split(separator: "|").map(String.init)) }
         options.out = value("--route-out").map(URL.init(fileURLWithPath:))
         options.variant = RouteVariant(args: args, value: value)
         let run = options
-        Task.detached {
+        Task { @MainActor in
             let code = await Self.run(file: file, run)
             exit(code)
         }
@@ -107,12 +110,14 @@ enum RouteCheck {
         var key: String, title: String
         var project: String?, branch: String?, status: String?, lastMessage: String?, folder: String?
         var openedMinutesAgo: Double?, activeMinutesAgo: Double?
+        var messages: [String]?, hosts: [String]?, served: [String]?
     }
 
     struct Case: Decodable {
         var name: String
         var image: String?
         var comment: String?
+        var ocr: String?
         var app: String?, window: String?, host: String?, path: String?, element: String?
         var lastOpened: String
         var expect: String
@@ -131,8 +136,8 @@ enum RouteCheck {
         var detail: String?, model: String?
         var cold = false, warm = false, ab = false, abWarmFirst = false
         var gap: Double = 0
-        var side = Routing.imageSide
-        var quality = Routing.jpegQuality
+        var side = Router.imageSide
+        var quality = Router.jpegQuality
         var pad = 0
         var only: Set<String>?
         /// `--route-out`: one record per case (`RouteRecord`), for `scripts/route-eval`.
@@ -146,7 +151,7 @@ enum RouteCheck {
         URLSession(configuration: DecisionClient.session.configuration)
     }
 
-    static func run(file: URL, _ o: Options) async -> Int32 {
+    @MainActor static func run(file: URL, _ o: Options) async -> Int32 {
         let (repeats, detail, model, variant) = (o.repeats, o.detail, o.model, o.variant)
         guard let data = try? Data(contentsOf: file), let spec = try? JSONDecoder().decode(File.self, from: data) else {
             print("route-check: cannot read \(file.path)")
@@ -173,33 +178,10 @@ enum RouteCheck {
         }
         if let text = variant.instructions { client.builtIn = text }
         let now = Date()
-        func routeChats(_ list: [Chat]) -> [RouteChat] {
-            list.map { c in
-                RouteChat(key: c.key, title: c.title, project: c.project, branch: c.branch,
-                          folder: variant.without.contains("folder") ? nil : c.folder,
-                          openedAt: c.openedMinutesAgo.map { now.addingTimeInterval(-$0 * 60) },
-                          activityAt: c.activeMinutesAgo.map { now.addingTimeInterval(-$0 * 60) },
-                          status: c.status,
-                          lastMessage: variant.without.contains("message")
-                              || (variant.without.contains("settledMessage") && c.status == "settled") ? nil : c.lastMessage)
-            }
-        }
-        var specChats = spec.chats ?? []
-        for n in specChats.count..<max(o.pad, specChats.count) {
-            specChats.append(Chat(key: "pad\(n)", title: "Older chat \(n): tidy up module \(n)",
-                                  project: "misc-\(n % 4)", branch: "chore/tidy-\(n)",
-                                  openedMinutesAgo: Double(2000 + n * 90), activeMinutesAgo: Double(1900 + n * 90)))
-        }
-        let chats = routeChats(specChats)
+        let world = World(spec: spec, file: file, variant: variant, rules: client.rules, now: now, pad: o.pad)
+        let chats = world.chats
         var records: [RouteRecord] = []
-        // New chats, as the app offers them: the projects of the chats and the file's that the rules name.
-        func newChats(_ list: [Chat]) -> [RouteChat] {
-            var titles: [String] = []
-            for t in list.compactMap(\.project) + (spec.projects ?? []) where !titles.contains(t) { titles.append(t) }
-            let models = Store.ruleModels(spec.providers ?? [], rules: client.rules)
-            return Store.routeNewChats(titles.map { ("new:" + $0, $0) }, rules: client.rules, models: { _ in models })
-        }
-        print("model \(client.model) at \(client.endpoint), \(chats.count) chats, threshold \(Routing.threshold)"
+        print("model \(client.model) at \(client.endpoint), \(chats.count) chats, through the router module"
               + (detail.map { ", detail \($0)" } ?? "")
               + ", picture \(Int(o.side)) px q\(o.quality)" + (o.cold ? ", cold" : "") + (o.warm ? ", warm-up" : "")
               + (o.gap > 0 ? ", gap \(o.gap) s" : "") + (client.rules.isEmpty ? "" : ", with the user's rules"))
@@ -221,66 +203,56 @@ enum RouteCheck {
                     await client.warmUp()
                     warmUps.append((ContinuousClock.now - t).seconds)
                 }
-                // `--route-without port` sends the host as the app did before it kept the port.
-                let host = variant.without.contains("port")
-                    ? c.host?.replacingOccurrences(of: #":\d+$"#, with: "", options: .regularExpression) : c.host
-                var selection = RouteSelection(appName: c.app, windowTitle: c.window, host: host,
-                                               path: variant.without.contains("path") ? nil : c.path,
-                                               element: variant.without.contains("element") ? nil : c.element)
-                if let image = c.image {
-                    let url = URL(fileURLWithPath: image, relativeTo: file.deletingLastPathComponent())
-                    guard let src = CGImageSourceCreateWithURL(url as CFURL, nil),
-                          let cg = CGImageSourceCreateImageAtIndex(src, 0, nil) else {
-                        print("\(c.name): cannot read \(url.path)"); failed += 1; continue
-                    }
-                    let t = ContinuousClock.now
-                    selection.jpeg = DecisionClient.jpeg(cg, side: o.side, quality: o.quality)
-                    jpegs.append((ContinuousClock.now - t).seconds)
+                let selection: RouteSelection, chats: [RouteChat]
+                switch world.prepare(c, side: o.side, quality: o.quality) {
+                case .failure(let why): print("\(c.name): \(why.text)"); failed += 1; continue
+                case .success(let p):
+                    (selection, chats) = (p.selection, p.chats)
+                    if let t = p.jpegSeconds { jpegs.append(t) }
                 }
-                // The last opened chat was opened last: a minute ago, unless it says less.
-                let chats = (c.chats.map(routeChats) ?? chats).map { chat -> RouteChat in
-                    var chat = chat
-                    chat.evidence = c.signals?.evidence(for: chat.key, using: variant.signals)
-                    guard chat.key == c.lastOpened else { return chat }
-                    chat.openedAt = max(chat.openedAt ?? .distantPast, now.addingTimeInterval(-60))
-                    return chat
-                } + newChats(c.chats ?? specChats)
                 let started = ContinuousClock.now
                 var rec = RouteRecord(name: c.name, tags: c.tags ?? [], expect: c.expect, lastOpened: c.lastOpened,
                                       chats: chats.count)
+                // As the app routes: the router module's session, with the case's picture and
+                // signals, and the case's time as the clock's. The answer before the note first.
+                guard let session = RouterSession(RouterSetup(lastOpened: c.lastOpened, candidates: chats, projects: world.projects(c),
+                                                              model: client,
+                                                              rules: client.rules, clock: EvalClock(date: now))) else {
+                    print("\(c.name): one chat, nothing to route"); failed += 1; continue
+                }
+                session.capture(RouterCapture(jpeg: selection.jpeg, app: selection.appName, window: selection.windowTitle,
+                                              host: selection.host, path: selection.path, element: selection.element,
+                                              screenText: selection.screenText),
+                                signals: c.signals ?? RouteCaseSignals(), evidence: variant.signals)
+                await session.earlyAnswer()
+                // The note as one paste with a pause before ⏎: one read of it (`RouterSession`).
+                // The typing replay (`--route-replay`) types it word by word.
+                let comment = c.comment?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                session.noteChanged(comment)
+                await session.settle()
+                let to = await session.send(note: comment).value
                 var stages: [String] = []
                 var final: RouteAnswer?
-                switch await client.outcome(selection, chats: chats, lastOpened: c.lastOpened, now: now) {
-                case .success(let a):
-                    final = a
-                    stages.append(describe(a, "early"))
-                    record(a, &times, &costs, &tokens)
-                    firsts.append(a.timing)
-                    firstTotals.append(a.seconds)
-                    abTotals[warmThis, default: []].append(a.seconds)
-                    rec.add(a, "early")
-                case .failure(let f):
-                    stages.append("early failed: \(f)")
-                    rec.add(f, "early")
-                }
-                let comment = c.comment?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                if !comment.isEmpty, final?.isSure != true {
-                    var s = selection
-                    s.comment = comment
-                    switch await client.outcome(s, chats: chats, lastOpened: c.lastOpened, now: now) {
+                for (stage, outcome) in session.stages {
+                    switch outcome {
                     case .success(let a):
-                        final = a
-                        stages.append(describe(a, "comment"))
+                        final = session.trace?.answer ?? a
+                        stages.append(describe(a, stage))
                         record(a, &times, &costs, &tokens)
-                        seconds.append(a.timing)
-                        rec.add(a, "comment")
+                        if stage == "early" {
+                            firsts.append(a.timing)
+                            firstTotals.append(a.seconds)
+                            abTotals[warmThis, default: []].append(a.seconds)
+                        } else { seconds.append(a.timing) }
+                        rec.add(a, stage)
                     case .failure(let f):
-                        stages.append("comment failed: \(f)")
-                        rec.add(f, "comment")
+                        stages.append("\(stage) failed: \(f)")
+                        rec.add(f, stage)
                     }
                 }
+                // The answer the session landed on (the anchor, the note's, or a cue's), for `score.py`.
+                if let a = session.trace?.answer { rec.add(a, "final") }
                 let total = (ContinuousClock.now - started).seconds
-                let to = final?.destination(lastOpened: c.lastOpened)
                 let landed = to ?? c.lastOpened
                 let verdict: String
                 if final == nil { failed += 1; verdict = "FAILED (stays)" }
@@ -290,7 +262,7 @@ enum RouteCheck {
                 else { wrong += 1; verdict = "WRONG (moved to \(landed), expected \(c.expect))" }
                 // The new chat's model: the option the answer kept, or the project's default.
                 var modelNote = ""
-                if Store.isNewChat(landed), final != nil, spec.providers != nil {
+                if ChatKey.isNewChat(landed), final != nil, spec.providers != nil {
                     let m = final?.model.flatMap { k in chats.first { $0.key == k }?.model }
                     let got = m.map { [$0.slug, $0.effort].compactMap { $0 }.joined(separator: "/") } ?? "default"
                     modelNote = "  model \(got)"
@@ -351,5 +323,101 @@ enum RouteCheck {
     private static func describe(_ a: RouteAnswer, _ stage: String) -> String {
         let top = a.ranked.prefix(3).map { String(format: "%@ %.2f", $0.key, $0.p) }.joined(separator: ", ")
         return String(format: "%@ %.0f ms [%@] (%@)", stage, a.seconds * 1000, top, a.timing.summary)
+    }
+}
+
+/// The eval's clock: the case's time for the chat lines, and waits that pass at once (the note's
+/// pause). The eval waits for the anchor before ⏎, so ⏎ never waits on it.
+struct EvalClock: RouterClock {
+    let date: Date
+    func now() -> Date { date }
+    func sleep(for duration: Duration) async throws {
+        await Task.yield()
+        try Task.checkCancellation()
+    }
+}
+
+extension RouteCheck {
+    struct Why: Error { let text: String }
+    struct Prepared { var selection: RouteSelection; var chats: [RouteChat]; var jpegSeconds: Double? }
+
+    /// A case file's chats and cases as the app routes them, with the eval's variant.
+    struct World {
+        let spec: File, file: URL, variant: RouteVariant, rules: String, now: Date
+        let specChats: [Chat]
+        let chats: [RouteChat]
+
+        init(spec: File, file: URL, variant: RouteVariant, rules: String, now: Date, pad: Int = 0) {
+            self.spec = spec; self.file = file; self.variant = variant; self.rules = rules; self.now = now
+            var list = spec.chats ?? []
+            for n in list.count..<max(pad, list.count) {
+                list.append(Chat(key: "pad\(n)", title: "Older chat \(n): tidy up module \(n)",
+                                 project: "misc-\(n % 4)", branch: "chore/tidy-\(n)",
+                                 openedMinutesAgo: Double(2000 + n * 90), activeMinutesAgo: Double(1900 + n * 90)))
+            }
+            specChats = list
+            chats = Self.routeChats(list, variant: variant, now: now)
+        }
+
+        static func routeChats(_ list: [Chat], variant: RouteVariant, now: Date) -> [RouteChat] {
+            list.map { c in
+                RouteChat(key: c.key, title: c.title, project: c.project, projectKey: c.project, branch: c.branch,
+                          folder: variant.without.contains("folder") ? nil : c.folder,
+                          openedAt: c.openedMinutesAgo.map { now.addingTimeInterval(-$0 * 60) },
+                          activityAt: c.activeMinutesAgo.map { now.addingTimeInterval(-$0 * 60) },
+                          status: c.status,
+                          lastMessage: variant.without.contains("message")
+                              || (variant.without.contains("settledMessage") && c.status == "settled") ? nil : c.lastMessage,
+                          earlierMessages: variant.without.contains("messages") ? nil : c.messages.map { Array($0.dropFirst()) },
+                          hosts: variant.with.contains("hosts") ? c.hosts : nil,
+                          served: variant.with.contains("served") ? c.served : nil)
+            }
+        }
+
+        /// The projects of a case: its chats' and the file's, keyed by title (`new:<title>`).
+        func projectTitles(_ list: [Chat]) -> [String] {
+            var titles: [String] = []
+            for t in list.compactMap(\.project) + (spec.projects ?? []) where !titles.contains(t) { titles.append(t) }
+            return titles
+        }
+
+        /// New chats, as the app offers them: the projects of the chats and the file's that the rules name.
+        func newChats(_ list: [Chat]) -> [RouteChat] {
+            let models = NewChatOptions.ruleModels(spec.providers ?? [], rules: rules)
+            return NewChatOptions.make(projectTitles(list).map { ("new:" + $0, $0) }, rules: rules, models: { _ in models })
+        }
+
+        /// The projects a note can name, for `RouterIntent`.
+        func projects(_ c: Case) -> [RouterProject] {
+            projectTitles(c.chats ?? specChats).map { RouterProject(key: $0, title: $0) }
+        }
+
+        /// The case's selection and chats.
+        func prepare(_ c: Case, side: CGFloat = Router.imageSide, quality: Double = Router.jpegQuality) -> Result<Prepared, Why> {
+            // `--route-without port` sends the host as the app did before it kept the port.
+            let host = variant.without.contains("port")
+                ? c.host?.replacingOccurrences(of: #":\d+$"#, with: "", options: .regularExpression) : c.host
+            var selection = RouteSelection(appName: c.app, windowTitle: c.window, host: host,
+                                           path: variant.without.contains("path") ? nil : c.path,
+                                           element: variant.without.contains("element") ? nil : c.element,
+                                           screenText: variant.with.contains("ocr") ? c.ocr : nil)
+            var jpegSeconds: Double?
+            if let image = c.image {
+                let url = URL(fileURLWithPath: image, relativeTo: file.deletingLastPathComponent())
+                guard let src = CGImageSourceCreateWithURL(url as CFURL, nil),
+                      let cg = CGImageSourceCreateImageAtIndex(src, 0, nil) else { return .failure(Why(text: "cannot read \(url.path)")) }
+                let t = ContinuousClock.now
+                selection.jpeg = DecisionClient.jpeg(cg, side: side, quality: quality)
+                jpegSeconds = (ContinuousClock.now - t).seconds
+            }
+            // The last opened chat was opened last: a minute ago, unless it says less.
+            let chats = (c.chats.map { Self.routeChats($0, variant: variant, now: now) } ?? chats).map { chat -> RouteChat in
+                var chat = chat
+                guard chat.key == c.lastOpened else { return chat }
+                chat.openedAt = max(chat.openedAt ?? .distantPast, now.addingTimeInterval(-60))
+                return chat
+            } + newChats(c.chats ?? specChats)
+            return .success(Prepared(selection: selection, chats: chats, jpegSeconds: jpegSeconds))
+        }
     }
 }

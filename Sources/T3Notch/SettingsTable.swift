@@ -35,7 +35,7 @@ struct SettingSpec {
         case .bool: return "true, false"
         case .text: return "any text"
         case .url: return "an http or https address"
-        case .multiline: return "any text, up to \(Routing.maxRules) characters; - reads stdin, --file <path> a file"
+        case .multiline: return "any text, up to \(Router.maxRules) characters; - reads stdin, --file <path> a file"
         case .shortcut:
             return "modifiers and a key joined by +, such as cmd+k or opt+shift+space"
                 + (optional ? "; none unbinds it" : "")
@@ -176,8 +176,8 @@ enum SettingsTable {
                     meaning: "Your own rules for the decision model, added after the built-in instruction.", defaultValue: "",
                     get: { Routing.rules },
                     set: { v throws(SettingError) in
-                        guard v.count <= Routing.maxRules else {
-                            throw SettingError(message: "the rules have \(v.count) characters; the most is \(Routing.maxRules)")
+                        guard v.count <= Router.maxRules else {
+                            throw SettingError(message: "the rules have \(v.count) characters; the most is \(Router.maxRules)")
                         }
                         Routing.rules = v
                     }),

@@ -3,25 +3,34 @@ import Foundation
 /// `T3DevContext v1` emitted by a dev-instrumented web page (`window.__T3_DEV_CONTEXT__` or
 /// `<meta name="t3-dev-context">`) or native app. Data-only: never contains credentials or
 /// prompt instructions.
-struct DevContext: Sendable, Codable, Equatable {
-    var v: Int = 1
-    var repo: String?
-    var worktree: String?
-    var branch: String?
-    var commit: String?
-    var platform: String?
-    var app: String?
-    var bundleId: String?
-    var devServerURL: String?
-    var port: Int?
-    var screen: String?
-    var route: String?
-    var userRole: String?
-    var flags: [String: String]?
-    var lastErrors: [String]?
-    var redactedCount: Int?
+public struct DevContext: Sendable, Codable, Equatable {
+    public init(v: Int = 1, repo: String? = nil, worktree: String? = nil, branch: String? = nil, commit: String? = nil,
+                platform: String? = nil, app: String? = nil, bundleId: String? = nil, devServerURL: String? = nil,
+                port: Int? = nil, screen: String? = nil, route: String? = nil, userRole: String? = nil,
+                flags: [String: String]? = nil, lastErrors: [String]? = nil, redactedCount: Int? = nil) {
+        self.v = v; self.repo = repo; self.worktree = worktree; self.branch = branch; self.commit = commit
+        self.platform = platform; self.app = app; self.bundleId = bundleId; self.devServerURL = devServerURL
+        self.port = port; self.screen = screen; self.route = route; self.userRole = userRole
+        self.flags = flags; self.lastErrors = lastErrors; self.redactedCount = redactedCount
+    }
+    public var v: Int = 1
+    public var repo: String?
+    public var worktree: String?
+    public var branch: String?
+    public var commit: String?
+    public var platform: String?
+    public var app: String?
+    public var bundleId: String?
+    public var devServerURL: String?
+    public var port: Int?
+    public var screen: String?
+    public var route: String?
+    public var userRole: String?
+    public var flags: [String: String]?
+    public var lastErrors: [String]?
+    public var redactedCount: Int?
 
-    var normalizedRepoSlug: String? {
+    public var normalizedRepoSlug: String? {
         guard let raw = repo?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
         let stripped = raw
             .replacingOccurrences(of: ".git", with: "")
@@ -31,22 +40,22 @@ struct DevContext: Sendable, Codable, Equatable {
         return lowered.isEmpty ? nil : lowered
     }
 
-    var normalizedBranch: String? {
+    public var normalizedBranch: String? {
         guard let raw = branch?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
         return raw.replacingOccurrences(of: "refs/heads/", with: "")
     }
 
-    var normalizedWorktree: String? {
+    public var normalizedWorktree: String? {
         guard let raw = worktree?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
         return Self.normalizePath(raw)
     }
 
-    var shortCommit: String? {
+    public var shortCommit: String? {
         guard let commit, !commit.isEmpty else { return nil }
         return String(commit.prefix(7))
     }
 
-    static func normalizePath(_ path: String) -> String {
+    public static func normalizePath(_ path: String) -> String {
         var p = path.trimmingCharacters(in: .whitespacesAndNewlines)
         while p.count > 1 && p.hasSuffix("/") { p.removeLast() }
         return p
@@ -54,7 +63,7 @@ struct DevContext: Sendable, Codable, Equatable {
 
     /// Parses untrusted dictionary data from the browser extension (`sourceOf`) into a scrubbed,
     /// bounded `DevContext`.
-    static func parse(_ raw: Any?) -> DevContext? {
+    public static func parse(_ raw: Any?) -> DevContext? {
         guard let d = raw as? [String: Any] else { return nil }
         let v = (d["v"] as? NSNumber)?.intValue ?? 1
         guard v == 1 else { return nil }
@@ -123,7 +132,7 @@ struct DevContext: Sendable, Codable, Equatable {
         return ctx
     }
 
-    func compactJSON() -> JSON {
+    public func compactJSON() -> JSON {
         var o: [String: JSON] = ["v": .number(Double(v))]
         if let platform { o["platform"] = .string(platform) }
         if let repo { o["repo"] = .string(repo) }
@@ -152,7 +161,7 @@ struct DevContext: Sendable, Codable, Equatable {
     ]
     private static let sensitiveWords: Set<String> = ["auth", "key", "pin", "pwd", "jwt"]
 
-    static func isSensitiveIdentifier(_ raw: String?) -> Bool {
+    public static func isSensitiveIdentifier(_ raw: String?) -> Bool {
         guard let raw else { return false }
         let lowered = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !lowered.isEmpty else { return false }
@@ -163,7 +172,7 @@ struct DevContext: Sendable, Codable, Equatable {
         return false
     }
 
-    static func redactSecretPatterns(_ input: String) -> String {
+    public static func redactSecretPatterns(_ input: String) -> String {
         var out = input
         let patterns: [(String, String)] = [
             (#"(?i)\bBearer\s+[A-Za-z0-9._\-~+/]+=*"#, "Bearer [REDACTED]"),
@@ -181,38 +190,38 @@ struct DevContext: Sendable, Codable, Equatable {
 
 // MARK: - 4-Tier Deterministic Thread Matcher
 
-enum DevContextMatchTier: Int, Comparable, Sendable {
+public enum DevContextMatchTier: Int, Comparable, Sendable {
     case exactWorktree = 1
     case repoAndBranch = 2
     case repoAndFile = 3
     case sameRepo = 4
 
-    static func < (lhs: DevContextMatchTier, rhs: DevContextMatchTier) -> Bool {
+    public static func < (lhs: DevContextMatchTier, rhs: DevContextMatchTier) -> Bool {
         lhs.rawValue < rhs.rawValue
     }
 }
 
-struct DevContextMatchCandidate: Sendable, Equatable {
-    var key: String
-    var title: String
-    var tier: DevContextMatchTier
-    var reason: String
-    var isRunning: Bool
-    var matchedSourceFile: Bool
-    var activityAt: Date?
-    var openedAt: Date?
+public struct DevContextMatchCandidate: Sendable, Equatable {
+    public var key: String
+    public var title: String
+    public var tier: DevContextMatchTier
+    public var reason: String
+    public var isRunning: Bool
+    public var matchedSourceFile: Bool
+    public var activityAt: Date?
+    public var openedAt: Date?
 }
 
-enum DevContextMatchResult: Sendable, Equatable {
+public enum DevContextMatchResult: Sendable, Equatable {
     case matched(DevContextMatchCandidate)
     case ambiguous(tier: DevContextMatchTier, candidates: [DevContextMatchCandidate], recommended: DevContextMatchCandidate)
     case unmatched
 }
 
-enum DevContextMatcher {
-    static let staleTieWindow: TimeInterval = 7 * 24 * 3600
+public enum DevContextMatcher {
+    public static let staleTieWindow: TimeInterval = 7 * 24 * 3600
 
-    static func match(
+    public static func match(
         context: DevContext?,
         sourceFile: String? = nil,
         chats: [RouteChat]
@@ -328,7 +337,7 @@ enum DevContextMatcher {
         return aParts.suffix(2) == bParts.suffix(2)
     }
 
-    static func deriveRepoSlug(workspaceRoot: String?, worktreePath: String?, project: String?, folder: String?) -> String? {
+    public static func deriveRepoSlug(workspaceRoot: String?, worktreePath: String?, project: String?, folder: String?) -> String? {
         if let root = workspaceRoot, !root.isEmpty {
             let parts = DevContext.normalizePath(root).split(separator: "/").map(String.init)
             if let last = parts.last, !last.isEmpty { return last.lowercased() }
@@ -374,113 +383,3 @@ enum DevContextMatcher {
     }
 }
 
-// MARK: - Built-in Verification Check (`--dev-context-check`)
-
-enum DevContextCheck {
-    static func runIfAsked() {
-        guard CommandLine.arguments.contains("--dev-context-check") else { return }
-        var failures: [String] = []
-        func check(_ cond: Bool, _ msg: String) {
-            if !cond { failures.append(msg) }
-        }
-
-        // 1. Parse + redaction
-        let parsed = DevContext.parse([
-            "v": 1,
-            "repo": "henrikkvamme/meld.git",
-            "worktree": "/Users/henrikkvamme/.local/share/git-worktrees/meld/dev-context/",
-            "branch": "refs/heads/feat/dev-context",
-            "commit": "92b8ab01234",
-            "platform": "web",
-            "flags": ["darkMode": "true", "api_key": "should-be-dropped"],
-            "lastErrors": ["401 Bearer secret.tok.123"],
-        ])
-        check(parsed?.normalizedRepoSlug == "meld", "repo slug normalization failed")
-        check(parsed?.normalizedBranch == "feat/dev-context", "branch normalization failed")
-        check(parsed?.flags?["api_key"] == nil && parsed?.flags?["darkMode"] == "true", "flag redaction failed")
-        check(parsed?.lastErrors?.first?.contains("Bearer [REDACTED]") == true, "error token redaction failed")
-
-        // 2. Tier 1 exact worktree beats Tier 2 repo+branch
-        let now = Date()
-        let chats = [
-            RouteChat(key: "a", title: "Meld main", project: "meld", branch: "feat/dev-context",
-                      worktreePath: "/Users/henrikkvamme/development/meld",
-                      workspaceRoot: "/Users/henrikkvamme/development/meld", activityAt: now),
-            RouteChat(key: "b", title: "Meld worktree", project: "meld", branch: "feat/dev-context",
-                      worktreePath: "/Users/henrikkvamme/.local/share/git-worktrees/meld/dev-context",
-                      workspaceRoot: "/Users/henrikkvamme/development/meld", activityAt: now.addingTimeInterval(-300)),
-        ]
-        if case .matched(let win) = DevContextMatcher.match(context: parsed, chats: chats) {
-            check(win.key == "b" && win.tier == .exactWorktree, "tier 1 should pick exact worktree b")
-        } else {
-            check(false, "expected tier 1 match")
-        }
-
-        // 3. Tier 2 repo+branch vs other repo with same branch
-        let repoBranchChats = [
-            RouteChat(key: "other", title: "Notch", project: "t3-notch", branch: "feat/signin",
-                      workspaceRoot: "/Users/henrikkvamme/development/t3-notch"),
-            RouteChat(key: "meld-signin", title: "Sign-in", project: "meld", branch: "feat/signin",
-                      workspaceRoot: "/Users/henrikkvamme/development/meld"),
-        ]
-        let ctx2 = DevContext(repo: "meld", branch: "feat/signin", platform: "web")
-        if case .matched(let win) = DevContextMatcher.match(context: ctx2, chats: repoBranchChats) {
-            check(win.key == "meld-signin" && win.tier == .repoAndBranch, "tier 2 should pick meld-signin")
-        } else {
-            check(false, "expected tier 2 match")
-        }
-
-        // 4. Tier 3 repo + source file
-        let fileChats = [
-            RouteChat(key: "c1", title: "Inbox", project: "meld", branch: "main",
-                      workspaceRoot: "/Users/henrikkvamme/development/meld", activityAt: now,
-                      lastMessage: "Updated InboxScreen.ts"),
-            RouteChat(key: "c2", title: "SignIn", project: "meld", branch: "main",
-                      workspaceRoot: "/Users/henrikkvamme/development/meld", activityAt: now.addingTimeInterval(-60),
-                      lastMessage: "Fixed screens/SignInScreen.ts button"),
-        ]
-        let ctx3 = DevContext(repo: "meld", branch: "unmatched", platform: "web")
-        if case .matched(let win) = DevContextMatcher.match(context: ctx3, sourceFile: "apps/mobile/src/screens/SignInScreen.ts:241", chats: fileChats) {
-            check(win.key == "c2" && win.tier == .repoAndFile, "tier 3 should pick c2 by source file")
-        } else {
-            check(false, "expected tier 3 match")
-        }
-
-        // 5. True ambiguity returns candidates in recency order
-        let ambChats = [
-            RouteChat(key: "m1", title: "Meld nav", project: "meld", branch: "main",
-                      workspaceRoot: "/Users/henrikkvamme/development/meld", activityAt: now),
-            RouteChat(key: "m2", title: "Meld auth", project: "meld", branch: "main",
-                      workspaceRoot: "/Users/henrikkvamme/development/meld", activityAt: now.addingTimeInterval(-900)),
-        ]
-        let ctx4 = DevContext(repo: "meld", branch: "main", platform: "web")
-        if case .ambiguous(let tier, let cands, let rec) = DevContextMatcher.match(context: ctx4, chats: ambChats) {
-            check(tier == .repoAndBranch && cands.map(\.key) == ["m1", "m2"] && rec.key == "m1", "ambiguity result mismatch")
-        } else {
-            check(false, "expected ambiguous result")
-        }
-
-        // 6. PickContext.applyPage + elementRecord embeds dev_context
-        var pick = PickContext(appName: "Chrome", bundleID: "com.google.Chrome", appIconPNG: nil,
-                               windowTitle: "Meld", windowFrame: CGRect(x: 0, y: 0, width: 1200, height: 800),
-                               clipFrame: CGRect(x: 100, y: 100, width: 120, height: 40))
-        pick.applyPage([
-            "selector": "button#signin",
-            "tag": "button",
-            "name": "Continue",
-            "source": "src/SignIn.tsx:42",
-            "devContext": ["v": 1, "repo": "meld", "branch": "feat/dev-context", "commit": "92b8ab0"],
-        ])
-        let rec = pick.elementRecord(id: "el_1", index: 1, image: "pick.png")
-        let styles = rec["styles"].string ?? ""
-        check(styles.contains("\"dev_context\"") && styles.contains("\"repo\":\"meld\""), "elementRecord missing dev_context")
-
-        if failures.isEmpty {
-            print("dev-context-check: 6/6 passed")
-            exit(0)
-        } else {
-            for f in failures { print("FAIL: \(f)") }
-            exit(1)
-        }
-    }
-}
