@@ -232,7 +232,9 @@ struct SearchEvalRun {
                 for e in top where e.count == 2 {
                     if let k = e[0] as? String, let v = (e[1] as? String).flatMap(Double.init) ?? (e[1] as? Double) { p[k] = v }
                 }
-                priors[name] = p
+                // As the island has it: the router's prior (`RouterPrior.scores`), then the chat
+                // list's part of it (`SearchPrior.chatScores`).
+                priors[name] = SearchPrior.chatScores(RouterPrior.scores(p))
             }
         }
         SearchEval.say("route-eval: \(cases.count) cases, router scores for \(priors.count) (\(file ?? "no results file"))")

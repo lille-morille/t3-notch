@@ -21,7 +21,9 @@ public struct RouterCapture: @unchecked Sendable {
     /// matched against the chats' footprints (`RouteFootprints.match`).
     public var bundleID: String?
     public var scheme: String?
-    /// The chat the window in front shows: a hard match.
+    /// The T3 chat the capture shows, when the caller can tell: a T3 Code window on the Mac, or a
+    /// T3 chat on another client's screen. Any client sets it here (or in `init`). A hard match:
+    /// the route goes to that chat with no call, when it is a candidate.
     public var shownChat: String?
     /// What a dev-instrumented app says about itself: a hard match when it names one chat.
     public var devContext: DevContext?
@@ -167,13 +169,17 @@ public final class RouterSession {
     private let footprints: RouteFootprintIndex?
     /// A chat was chosen by hand: no routing.
     public private(set) var manual = false
+    /// The scores of the latest anchor and of the latest read of the note, for the prior.
+    private var anchorScores: [String: Double] = [:]
+    private var noteScores: [String: Double] = [:]
     /// The state as it changes, for the card. Not after a chat was chosen by hand.
     public var onState: ((RouterState) -> Void)?
     /// Each model call's result (nil: it answered), for the key's state in the settings.
     public var onModelResult: ((RouteFailure?) -> Void)?
     public private(set) var state = RouterState()
-    /// What the router knows of each chat for this selection, for the ⌘K list's order. Empty
-    /// until the selection is captured; the scores come with the anchor.
+    /// What the router knows of each place for this selection, for the ⌘K list's order. Empty
+    /// until the selection is captured; the scores come with the anchor and with each read of the
+    /// note (`RouterPrior.merged`). It never changes the route the card shows.
     public private(set) var prior = RouterPrior()
     /// The prior as it changes.
     public var onPrior: ((RouterPrior) -> Void)?
@@ -341,6 +347,8 @@ public final class RouterSession {
         // The candidates' message tokens and runs read so far, for content origin; read again
         // after the loads still going.
         let originNow = messages?.origin(chats)
+        anchorScores = [:]
+        noteScores = [:]
         setPrior(RouterPrior())
         early = Task.detached(priority: .userInitiated) {
             // The routing memory is read here, off the main thread.
@@ -460,7 +468,8 @@ public final class RouterSession {
     private func showAnchor(_ a: RouteAnswer) -> Bool {
         guard !manual, !sent, changes == 0 else { return false }
         // The list's prior is the anchor's chances, also when the card holds an earlier pick.
-        setPrior(RouterPrior(scores: RouterPrior.scores(of: a), chosen: prior.chosen))
+        anchorScores = RouterPrior.scores(of: a)
+        setPrior(RouterPrior(scores: RouterPrior.merged(anchorScores, noteScores), chosen: prior.chosen))
         // While a cue shows its chat, the anchor waits behind it, for when the cue goes.
         let base = intent == nil ? shown : (beforeIntent ?? nil)
         let next = RouterRules.hold(base, a, lastOpened: lastOpened)
@@ -532,6 +541,10 @@ public final class RouterSession {
         note(outcome, stage: "note")
         // An answer for an older note, or after ⏎, is dropped: a newer one replaces it.
         guard version == noteVersion, !manual, !sent, intent == nil, case .success(let a) = outcome else { return }
+        // The list's prior takes the note's chances too, also when they do not clear the bar: with
+        // no capture they are all the list has. The card's route is `weigh`'s alone.
+        noteScores = RouterPrior.scores(of: a)
+        setPrior(RouterPrior(scores: RouterPrior.merged(anchorScores, noteScores), chosen: prior.chosen))
         weigh(a)
     }
 
@@ -760,9 +773,12 @@ extension RouterIntent.Found {
     }
 }
 
-/// The router's view of the candidate chats for one selection, for the ⌘K list: the anchor's
-/// chances per chat (new chats left out), and the chats chosen by hand before for the same place.
+/// The router's view of the candidates for one selection, for a list to choose from: the chances
+/// per place (a chat, or a new chat in a project, its models folded into one), and the chats
+/// chosen by hand before for the same place.
 public struct RouterPrior: Equatable, Sendable {
+    /// Per place, the higher of the anchor's chance and the latest note read's (`RouterSession`).
+    /// No capture: the note's alone.
     public var scores: [String: Double] = [:]
     public var chosen: Set<String> = []
 
@@ -771,14 +787,21 @@ public struct RouterPrior: Equatable, Sendable {
         self.chosen = chosen
     }
 
-    /// An answer's chances per existing chat, with a new chat's model folded away.
+    /// An answer's chances per place, with a new chat's models folded into one.
     static func scores(of a: RouteAnswer) -> [String: Double] { scores(a.probabilities) }
 
-    /// Chances per chat key, new chats left out.
+    /// Chances per place: chats and new chats (`new:<project>`), a new chat's models
+    /// (`new:<project>~<n>`) added into one.
     public static func scores(_ probabilities: [String: Double]) -> [String: Double] {
         var out: [String: Double] = [:]
-        for (k, p) in probabilities where !ChatKey.isNewChat(k) { out[ChatKey.withoutModel(k), default: 0] += p }
+        for (k, p) in probabilities { out[ChatKey.withoutModel(k), default: 0] += p }
         return out
+    }
+
+    /// The anchor's and the note's chances, the higher one per place: a place either read gave
+    /// a good chance stays near the top of the list while the note is typed.
+    static func merged(_ anchor: [String: Double], _ note: [String: Double]) -> [String: Double] {
+        anchor.merging(note) { max($0, $1) }
     }
 
     /// The chat the user moved a selection to by hand from this place, and the chat the last

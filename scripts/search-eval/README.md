@@ -31,7 +31,8 @@ Private cases stay outside the repo, in `~/.local/share/t3-notch/search-eval/` (
 
 The context cases also come from the route eval's private cases (`~/.local/share/t3-notch/route-eval/`,
 read-only; `--search-routes`, `--search-route-results`): each case's chats, the router's top scores from
-its latest results file as the prior, the last pick as the chosen chat, and the last opened chat as the
+its latest results file as the prior (as the island has them: `RouterPrior.scores`, then
+`SearchPrior.chatScores`), the last pick as the chosen chat, and the last opened chat as the
 chat in view. Each runs with no text, then 1, 2 and 3 letters of the right chat's rarest word, without and
 with the prior. The harm case points the prior (0.9) and the memory at a wrong chat that the typed letters
 also match, but less well; the right chat must be row 1 within 3 letters. `distinct` counts the cases

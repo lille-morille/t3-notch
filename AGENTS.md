@@ -654,9 +654,11 @@ typed. With no search the list keeps T3's sidebar order, or with a prior the con
 chats come only for a search, after the rest. The weights are `ChatSearch.Weights`, tuned with
 `--search-tune` on the tuning split; change them only with the eval.
 
-The router's prior (`RouterPrior`): in select mode the session's anchor scores over the candidate chats
-(`RouterSession.prior`, `onPrior`) and the chat chosen by hand or last picked for the same place
-(`RouteSignals`); on the island's ⌘K the local guess for the window in front (`Store.offerFrontPrior`,
+The router's prior (`RouterPrior`): in select mode the session's scores per place (`RouterSession.prior`,
+`onPrior`): the higher of the anchor's chance and the latest note read's, new chats included with their
+models added into one, and the note's alone with no capture. It never changes the card's route. Then the
+chat chosen by hand or last picked for the same place (`RouteSignals`). The chat list's rows are chats, so
+`SearchPrior.make` leaves the new chats' scores out (`SearchPrior.chatScores`). On the island's ⌘K the local guess for the window in front (`Store.offerFrontPrior`,
 read off the main thread). Nothing waits for it. A prior that comes while a search is typed waits for the
 next key (`PickerState.offerPrior`), so no row moves under the user; with no search it applies at once and
 the highlight stays on its chat. Rows carry `hlTitle` and `hlProject` (character ranges), and `ThreadRow`
