@@ -153,6 +153,8 @@ final class ClipController {
         var routing = false
         /// The comment changed: routing reads it (`RouterSession.noteChanged`).
         var noteChanged: (String) -> Void = { _ in }
+        /// The router's prior for this selection (`RouterSession.prior`): the chat list's order.
+        var prior: () -> RouterPrior? = { nil }
     }
 
     enum SelectEnd {
@@ -912,7 +914,7 @@ final class ClipController {
     }
 
     private func backToChats() {
-        withAnimation(Motion.content) { state.picker.reset(to: select?.store.targetRow ?? 0) }
+        withAnimation(Motion.content) { if let store = select?.store { state.picker.reset(on: store) } }
     }
 
     /// Opens or closes the chat list beside the comment card. It opens on the chat the
@@ -922,9 +924,20 @@ final class ClipController {
         if open, sendWhenFrozen != nil { return }
         withAnimation(Motion.content) {
             state.chatsOpen = open
-            state.picker.reset(to: select?.store.targetRow ?? 0)
+            if let store = select?.store {
+                state.picker.clearPrior()
+                if open, let p = select?.prior(), !p.scores.isEmpty || !p.chosen.isEmpty { state.picker.prior = .make(p) }
+                state.picker.reset(on: store)
+            }
         }
         focusCardField(search: open)
+    }
+
+    /// The router's prior changed (`RouterSession.onPrior`): the open chat list takes it, with
+    /// no row moving under a search (`PickerState.offerPrior`).
+    func offerPrior(_ p: RouterPrior) {
+        guard state.chatsOpen, let store = select?.store else { return }
+        state.picker.offerPrior(.make(p), store: store)
     }
 
     /// The card names the chat the selection goes to: a chat, or a new chat in a project.
@@ -940,6 +953,7 @@ final class ClipController {
         guard let select, sendWhenFrozen == nil else { return }
         let rows = select.store.pickerRows(state.picker)
         guard rows.indices.contains(i), let id = rows[i]["key"].string else { return }
+        select.store.notePick(id)
         select.choose(id)
         byHand = true
         showDestination()

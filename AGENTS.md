@@ -152,6 +152,9 @@ speed (`Motion.pace`) from an ear with the dot, with the count and with a title,
   field's chat name (or the chat list's shortcut) opens the island's own `ChatPicker` under it, with its
   own `PickerState`; a pick sets the target chat, as ⇥ does.
 - `Sources/T3Notch/ChatPicker.swift`: the chat list and `PickerState` (search, highlight, pointer).
+- `Sources/T3Notch/ChatSearch.swift`: the ⌘K search's ranker, pure and local (see "The ⌘K search").
+  `ChatSearchStore.swift` feeds it the store's chats and the router's prior; `SearchEval.swift` and
+  `SearchEvalRun.swift` are its eval (`scripts/search-eval/README.md`).
 - `Sources/T3Notch/NewChat.swift`: a new chat in a project as a place to send to (see "New chats").
 - `Sources/T3Notch/ChatCommands.swift`: T3's `/` commands that act on a chat, with T3's own commands:
   `/model` (`thread.model-selection.set`), `/clear` (the next `message.dispatch` has `freshContext`),
@@ -573,6 +576,33 @@ over and what the destination held; ⌘Z or the arrow in the title wing (`ui.mov
 the destination's draft is as the move left it. Any edit, a send or another chat forgets it, and ⌘Z is
 text undo again. A draft with an attachment from T3's own field does not move: the island has no picture
 of it.
+
+## The ⌘K search
+
+`Store.pickerRows(query:prior:)` ranks the chats with `ChatSearch.rank`, on an index (`ChatSearch.Index`)
+built once per change of the chat list (`shellVersion`), never on a key. Titles, project names and
+machine names fold once: case, diacritics, and ø→o, æ→ae, ß→ss, so "bjornstad" finds "Bjørnstad". A
+search word matches a title as a whole word, a word's start (worth more the more of the word it covers:
+"app" names "App" before "Approve"), initials ("dct"), inside a word (from 3 letters), with one typo (from
+4 letters; two from 8), or as letters with gaps (from 4). Words may come in any order; a project name
+counts 0.75 of a title, a machine name 0.5. The context adds recency (half at 9 hours, with a long tail),
+the active list's state (needs you, working, idle; a settled chat's state does not count), pinned, the chat
+in view, the chats picked from the list before (`searchPicks`, keys and counts only), and the router's
+prior. The blend: `text = letters / (letters + 3)`, so with one letter the context leads and from about
+four letters the match does. The prior and the hand-chosen chat fade faster (`priorAt`: half at one
+letter), so from three letters they only break ties and a wrong guess never hides a chat whose name is
+typed. With no search the list keeps T3's sidebar order, or with a prior the context's order. Archived
+chats come only for a search, after the rest. The weights are `ChatSearch.Weights`, tuned with
+`--search-tune` on the tuning split; change them only with the eval.
+
+The router's prior (`RouterPrior`): in select mode the session's anchor scores over the candidate chats
+(`RouterSession.prior`, `onPrior`) and the chat chosen by hand or last picked for the same place
+(`RouteSignals`); on the island's ⌘K the local guess for the window in front (`Store.offerFrontPrior`,
+read off the main thread). Nothing waits for it. A prior that comes while a search is typed waits for the
+next key (`PickerState.offerPrior`), so no row moves under the user; with no search it applies at once and
+the highlight stays on its chat. Rows carry `hlTitle` and `hlProject` (character ranges), and `ThreadRow`
+draws those letters bold (and bright in the project name). A search slower than 5 ms writes a line to the
+`keys` log with the time and the chat count only.
 
 ## New chats
 
