@@ -547,7 +547,9 @@ tap gets the events: a page drawn as a picture (two paragraphs, a card with a di
 buttons) and a chat message with an Accessibility tree (a paragraph, a one-line paragraph, a list of
 three items, a Copy button beside it). It prints PASS or FAIL per case, with the distance where the
 card title and the button drags became a box, saves `switch-text.png` (60 pt past the text, still
-text), `switch-box.png` and `flow-message.png`, and quits.
+text), `switch-box.png` and `flow-message.png`, and quits. Each test window first goes to a corner where
+nothing covers it (`CheckWindows.swift` compares the screen with the window's own picture, so it sees
+notification banners too); with no free corner, the check fails at once and names what covers it.
 Select mode's eval (`Picking/SelectCase.swift`, `SelectViz.swift`, `SelectEval.swift`) replays the picker on
 frozen screens. Cases hold real screen content, so they live in `~/.local/share/t3-notch/select-eval/`
 (mode 700/600), never in the repo. Synthetic cases hold made-up text only, so they live in the repo, in
