@@ -1,4 +1,5 @@
 import AppKit
+@_spi(Checks) import NotchRouter
 import Carbon.HIToolbox
 import SwiftUI
 
@@ -57,7 +58,7 @@ enum SelectRouteCheck {
                     ? [["id": "p-docs", "title": "docs-site", "workspaceRoot": "/tmp/docs-site",
                         "projectIcon": ["kind": "lucide", "name": "book-open", "color": "sky"]]] : [])),
         ]])
-        store.focusedThreadId = Store.key("demo", stayId)
+        store.focusedThreadId = ChatKey.make("demo", stayId)
         print("select-route-check: \(kind?.rawValue ?? (notice != nil ? "sent notice" : "?")) on fake chats")
         fflush(stdout)
     }
@@ -69,8 +70,8 @@ enum SelectRouteCheck {
         let delay = args.firstIndex(of: "--select-route-delay").flatMap {
             args.indices.contains($0 + 1) ? Double(args[$0 + 1]) : nil
         } ?? 0.8
-        let stay = CardRoute.Chat(key: Store.key("demo", stayId), title: "Fix checkout total rounding")
-        let model = CardRoute.Chat(key: Store.key("demo", modelId), title: "Dark mode for settings")
+        let stay = CardRoute.Chat(key: ChatKey.make("demo", stayId), title: "Fix checkout total rounding")
+        let model = CardRoute.Chat(key: ChatKey.make("demo", modelId), title: "Dark mode for settings")
         let route = CardRoute(stay: stay, model: model, toModel: kind == .routed)
         shown = nil
         let capture = select.onCapture
@@ -119,7 +120,7 @@ enum SelectRouteCheck {
         }
         let args = CommandLine.arguments
         let shots = args.firstIndex(of: "--select-shot").flatMap { args.indices.contains($0 + 1) ? args[$0 + 1] : nil }
-        let docs = Store.newChatKey(project: Store.key("demo", "p-docs"))
+        let docs = ChatKey.newChat(project: ChatKey.make("demo", "p-docs"))
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { @MainActor [weak panel] in
             guard let panel, let clipper = panel.clipperForCheck else { return done(false, "select mode did not start") }
             var reports: [String] = []
@@ -367,7 +368,7 @@ enum SelectRouteCheck {
     /// `--select-route-typing` (with `--select --select-dry --select-route suggested`): a click
     /// on a made-up selection opens the card, and a 60-character note is typed one key at a time,
     /// about 9 keys a second. Meanwhile six routing answers come, each through the rule the app
-    /// uses (`Routing.hold`): a weaker answer for another chat must leave the card as it is, so
+    /// uses (`RouterCheckRules.hold`): a weaker answer for another chat must leave the card as it is, so
     /// it changes three times. After the note, ⇥ takes the other chat and a sure answer comes:
     /// the card must not change. On each frame of the display it reads where the card's parts
     /// are laid out (`measuredForCheck`) and the card window's frame. Nothing but the typed text
@@ -381,7 +382,7 @@ enum SelectRouteCheck {
             log((ok ? "PASS" : "FAIL") + " " + why)
             exit(ok ? 0 : 1)
         }
-        let model = Store.key("demo", modelId), other = Store.key("demo", "card-other")
+        let model = ChatKey.make("demo", modelId), other = ChatKey.make("demo", "card-other")
         let titles = [stay.key: stay.title, model: "Dark mode for settings", other: "Flaky login test in CI"]
         func answer(_ p: [String: Double]) -> RouteAnswer {
             RouteAnswer(pick: p.max { $0.value < $1.value }!.key, probabilities: p, seconds: 0)
@@ -426,12 +427,12 @@ enum SelectRouteCheck {
                 for (at, a) in answers {
                     DispatchQueue.main.asyncAfter(deadline: .now() + at) {
                         let before = held
-                        held = Routing.hold(held, a, lastOpened: stay.key)
-                        let route = held.flatMap { CardRoute.from($0, lastOpened: stay, title: { titles[$0] }) }
+                        held = RouterCheckRules.hold(held, a, lastOpened: stay.key)
+                        let route = held.flatMap { CardRoute.from(RouterCheckRules.state(of: $0, lastOpened: stay.key), lastOpened: stay, title: { titles[$0] }) }
                         if route != state.route { changes += 1 }
                         log(String(format: "%.1f s: answer %@ p %.2f -> card %@%@", (ContinuousClock.now - opened).seconds,
-                                   Routing.short(a.pick), a.probabilities[a.pick] ?? 0,
-                                   route.map { ($0.toModel ? "moved to " : "suggests ") + Routing.short($0.model.key) } ?? "nothing",
+                                   Router.short(a.pick), a.probabilities[a.pick] ?? 0,
+                                   route.map { ($0.toModel ? "moved to " : "suggests ") + Router.short($0.model.key) } ?? "nothing",
                                    before != nil && held?.pick == before?.pick && held?.probabilities == before?.probabilities ? " (held)" : ""))
                         show(route)
                     }
@@ -453,7 +454,7 @@ enum SelectRouteCheck {
                 var afterTab: CardRoute?
                 DispatchQueue.main.asyncAfter(deadline: .now() + 7.6) {
                     afterTab = state.route
-                    show(CardRoute.from(answer([model: 0.97, stay.key: 0.02, other: 0.01]), lastOpened: stay, title: { titles[$0] }))
+                    show(CardRoute.from(RouterCheckRules.state(of: answer([model: 0.97, stay.key: 0.02, other: 0.01]), lastOpened: stay.key), lastOpened: stay, title: { titles[$0] }))
                 }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 8.4) {
                     probe.stop()
@@ -493,7 +494,7 @@ enum SelectRouteCheck {
             log(String(format: "%d frames, %.0f a second; field %.0f -> %.0f pt high", full.count, fps,
                        first.f["field"]!.height, full.last!.f["field"]!.height))
             for (part, d) in worst.sorted(by: { $0.key < $1.key }) { log(String(format: "  %-26@ largest move %5.1f pt", part as NSString, d)) }
-            log("card changed \(changes) times (expected \(expected)); after ⇥ \(afterTab.map { Routing.short($0.destination.key) } ?? "none"), now \(state.route.map { Routing.short($0.destination.key) } ?? "none")")
+            log("card changed \(changes) times (expected \(expected)); after ⇥ \(afterTab.map { Router.short($0.destination.key) } ?? "none"), now \(state.route.map { Router.short($0.destination.key) } ?? "none")")
             let bad = worst.filter { $0.value > 0.5 }.map(\.key).sorted()
             guard state.comment == note else { return done(false, "the note is \"\(state.comment)\"") }
             guard bad.isEmpty else { return done(false, "moved while typing: " + bad.joined(separator: ", ")) }
@@ -572,7 +573,7 @@ enum SelectRouteCheck {
                                      toModel: true), false, ""),
         ]
         // A new chat in a project: picked by hand (no route), or routing's answer.
-        let home = CardRoute.Chat(key: Store.newChatKey(project: "demo/p-home"), title: "Home")
+        let home = CardRoute.Chat(key: ChatKey.newChat(project: "demo/p-home"), title: "Home")
         var modelHome = home
         modelHome.detail = "Opus 5.5 · High"
         let newStates: [(String, CardRoute?, Bool, String)] = [

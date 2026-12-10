@@ -927,7 +927,7 @@ final class ClipController {
     /// The card names the chat the selection goes to: a chat, or a new chat in a project.
     private func showDestination() {
         state.destination = select?.title() ?? ""
-        state.destinationIsNew = Store.isNewChat(select?.target())
+        state.destinationIsNew = ChatKey.isNewChat(select?.target())
         state.destinationProject = state.destinationIsNew ? select?.store.newChatProject(select?.target()) : nil
     }
 

@@ -1,4 +1,5 @@
 import AppKit
+@_spi(Eval) import NotchRouter
 
 /// `T3Notch --route-check <cases.json> [--route-repeat N] [--route-detail low|high] [--route-model id]
 /// [--route-rules <file>]`:
@@ -90,14 +91,14 @@ enum RouteCheck {
         options.ab = args.contains("--route-ab")
         options.abWarmFirst = value("--route-ab-start") == "warm"
         options.gap = value("--route-gap").flatMap(Double.init) ?? 0
-        options.side = value("--route-side").flatMap(Double.init).map { CGFloat($0) } ?? Routing.imageSide
-        options.quality = value("--route-quality").flatMap(Double.init) ?? Routing.jpegQuality
+        options.side = value("--route-side").flatMap(Double.init).map { CGFloat($0) } ?? Router.imageSide
+        options.quality = value("--route-quality").flatMap(Double.init) ?? Router.jpegQuality
         options.pad = value("--route-pad").flatMap(Int.init) ?? 0
         options.only = value("--route-cases").map { Set($0.split(separator: "|").map(String.init)) }
         options.out = value("--route-out").map(URL.init(fileURLWithPath:))
         options.variant = RouteVariant(args: args, value: value)
         let run = options
-        Task.detached {
+        Task { @MainActor in
             let code = await Self.run(file: file, run)
             exit(code)
         }
@@ -134,8 +135,8 @@ enum RouteCheck {
         var detail: String?, model: String?
         var cold = false, warm = false, ab = false, abWarmFirst = false
         var gap: Double = 0
-        var side = Routing.imageSide
-        var quality = Routing.jpegQuality
+        var side = Router.imageSide
+        var quality = Router.jpegQuality
         var pad = 0
         var only: Set<String>?
         /// `--route-out`: one record per case (`RouteRecord`), for `scripts/route-eval`.
@@ -149,7 +150,7 @@ enum RouteCheck {
         URLSession(configuration: DecisionClient.session.configuration)
     }
 
-    static func run(file: URL, _ o: Options) async -> Int32 {
+    @MainActor static func run(file: URL, _ o: Options) async -> Int32 {
         let (repeats, detail, model, variant) = (o.repeats, o.detail, o.model, o.variant)
         guard let data = try? Data(contentsOf: file), let spec = try? JSONDecoder().decode(File.self, from: data) else {
             print("route-check: cannot read \(file.path)")
@@ -202,10 +203,10 @@ enum RouteCheck {
         func newChats(_ list: [Chat]) -> [RouteChat] {
             var titles: [String] = []
             for t in list.compactMap(\.project) + (spec.projects ?? []) where !titles.contains(t) { titles.append(t) }
-            let models = Store.ruleModels(spec.providers ?? [], rules: client.rules)
-            return Store.routeNewChats(titles.map { ("new:" + $0, $0) }, rules: client.rules, models: { _ in models })
+            let models = NewChatOptions.ruleModels(spec.providers ?? [], rules: client.rules)
+            return NewChatOptions.make(titles.map { ("new:" + $0, $0) }, rules: client.rules, models: { _ in models })
         }
-        print("model \(client.model) at \(client.endpoint), \(chats.count) chats, threshold \(Routing.threshold)"
+        print("model \(client.model) at \(client.endpoint), \(chats.count) chats, through the router module"
               + (detail.map { ", detail \($0)" } ?? "")
               + ", picture \(Int(o.side)) px q\(o.quality)" + (o.cold ? ", cold" : "") + (o.warm ? ", warm-up" : "")
               + (o.gap > 0 ? ", gap \(o.gap) s" : "") + (client.rules.isEmpty ? "" : ", with the user's rules"))
@@ -247,7 +248,6 @@ enum RouteCheck {
                 // The last opened chat was opened last: a minute ago, unless it says less.
                 let chats = (c.chats.map(routeChats) ?? chats).map { chat -> RouteChat in
                     var chat = chat
-                    chat.evidence = c.signals?.evidence(for: chat.key, using: variant.signals)
                     guard chat.key == c.lastOpened else { return chat }
                     chat.openedAt = max(chat.openedAt ?? .distantPast, now.addingTimeInterval(-60))
                     return chat
@@ -255,39 +255,40 @@ enum RouteCheck {
                 let started = ContinuousClock.now
                 var rec = RouteRecord(name: c.name, tags: c.tags ?? [], expect: c.expect, lastOpened: c.lastOpened,
                                       chats: chats.count)
+                // As the app routes: the router module's session, with the case's picture and
+                // signals, and the case's time as the clock's. The answer before the note first.
+                guard let session = RouterSession(RouterSetup(lastOpened: c.lastOpened, candidates: chats, model: client,
+                                                              rules: client.rules, clock: EvalClock(date: now))) else {
+                    print("\(c.name): one chat, nothing to route"); failed += 1; continue
+                }
+                session.capture(RouterCapture(jpeg: selection.jpeg, app: selection.appName, window: selection.windowTitle,
+                                              host: selection.host, path: selection.path, element: selection.element,
+                                              screenText: selection.screenText),
+                                signals: c.signals ?? RouteCaseSignals(), evidence: variant.signals)
+                await session.earlyAnswer()
+                let comment = c.comment?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                session.noteChanged(comment)
+                let to = await session.send(note: comment).value
                 var stages: [String] = []
                 var final: RouteAnswer?
-                switch await client.outcome(selection, chats: chats, lastOpened: c.lastOpened, now: now) {
-                case .success(let a):
-                    final = a
-                    stages.append(describe(a, "early"))
-                    record(a, &times, &costs, &tokens)
-                    firsts.append(a.timing)
-                    firstTotals.append(a.seconds)
-                    abTotals[warmThis, default: []].append(a.seconds)
-                    rec.add(a, "early")
-                case .failure(let f):
-                    stages.append("early failed: \(f)")
-                    rec.add(f, "early")
-                }
-                let comment = c.comment?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                if !comment.isEmpty, final?.isSure != true {
-                    var s = selection
-                    s.comment = comment
-                    switch await client.outcome(s, chats: chats, lastOpened: c.lastOpened, now: now) {
+                for (stage, outcome) in session.stages {
+                    switch outcome {
                     case .success(let a):
-                        final = a
-                        stages.append(describe(a, "comment"))
+                        final = session.trace?.answer ?? a
+                        stages.append(describe(a, stage))
                         record(a, &times, &costs, &tokens)
-                        seconds.append(a.timing)
-                        rec.add(a, "comment")
+                        if stage == "early" {
+                            firsts.append(a.timing)
+                            firstTotals.append(a.seconds)
+                            abTotals[warmThis, default: []].append(a.seconds)
+                        } else { seconds.append(a.timing) }
+                        rec.add(a, stage)
                     case .failure(let f):
-                        stages.append("comment failed: \(f)")
-                        rec.add(f, "comment")
+                        stages.append("\(stage) failed: \(f)")
+                        rec.add(f, stage)
                     }
                 }
                 let total = (ContinuousClock.now - started).seconds
-                let to = final?.destination(lastOpened: c.lastOpened)
                 let landed = to ?? c.lastOpened
                 let verdict: String
                 if final == nil { failed += 1; verdict = "FAILED (stays)" }
@@ -297,7 +298,7 @@ enum RouteCheck {
                 else { wrong += 1; verdict = "WRONG (moved to \(landed), expected \(c.expect))" }
                 // The new chat's model: the option the answer kept, or the project's default.
                 var modelNote = ""
-                if Store.isNewChat(landed), final != nil, spec.providers != nil {
+                if ChatKey.isNewChat(landed), final != nil, spec.providers != nil {
                     let m = final?.model.flatMap { k in chats.first { $0.key == k }?.model }
                     let got = m.map { [$0.slug, $0.effort].compactMap { $0 }.joined(separator: "/") } ?? "default"
                     modelNote = "  model \(got)"
@@ -359,4 +360,12 @@ enum RouteCheck {
         let top = a.ranked.prefix(3).map { String(format: "%@ %.2f", $0.key, $0.p) }.joined(separator: ", ")
         return String(format: "%@ %.0f ms [%@] (%@)", stage, a.seconds * 1000, top, a.timing.summary)
     }
+}
+
+/// The eval's clock: the case's time for the chat lines, and no deadline, so the eval waits for
+/// each answer as it always did.
+struct EvalClock: RouterClock {
+    let date: Date
+    func now() -> Date { date }
+    func sleep(for duration: Duration) async throws { try await Task.sleep(for: .seconds(120)) }
 }

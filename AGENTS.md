@@ -161,18 +161,30 @@ speed (`Motion.pace`) from an ear with the dot, with the count and with a title,
   prints what `orchestration.launchThread` would get from the running T3 and sends nothing;
   `--picker-check "<search>"` prints the list's rows on fake data. `--render-card` also draws the new-chat
   card states, notices and list rows.
-- `Sources/T3Notch/Routing.swift`: routing. Settings, the Keychain key (`RouteKey`), the Decisions client
-  (`DecisionClient`) and `RouteSession`, which runs one selection's calls from the click to ⏎.
-  `PanelController.picked` waits for its verdict before the picture flies. The thresholds are constants in
-  `enum Routing`.
-- `Sources/T3Notch/RouteSignals.swift`: the evidence routing finds before the call (`RouteSignals.find`:
+- `Sources/NotchRouter/`: the router, one module for the Mac app and the phone app (library product
+  `NotchRouter`; Foundation, CoreGraphics and ImageIO only, no AppKit, UIKit or SwiftUI). A caller opens a
+  `RouterSession` with `RouterSetup` (the last opened chat, the candidates, the transports), calls
+  `capture(RouterCapture)`, `noteChanged`, `choose(_:how:)` and `send(note:)`, and reads one `RouterState`
+  (the chat the card shows, move or suggest, a band, locked). `landed(at:)` gives what to learn. The
+  thresholds (`RouterRules`), the prompt and the call (`DecisionClient`), the signals, the messages and the
+  log lines stay inside: no caller decides on a score. The T3 server (`RouterServer`), the model
+  (`RouterModel`), the clock (`RouterClock`) and the log (`RouterLog`, `Router.log`) come in as protocols,
+  so the eval and the checks run the same code with fakes. `@_spi(Eval)` gives the eval its capture with
+  case signals; `@_spi(Checks)` gives the card checks the card's rule. Build it for the phone with
+  `xcodebuild -scheme NotchRouter -destination 'generic/platform=iOS' build`. `JSON`, `ChatKey` (chat and
+  new-chat keys) and `NewChatOptions` (new chats and models from the rules) live here too.
+- `Sources/T3Notch/Routing.swift`: this Mac's side of routing: the settings, the Keychain key (`RouteKey`),
+  the log (`RouteLog`), and what the router gets from the store (`Store.routerSession`, `routeCandidates`,
+  `routeServers`, `routeShownChat`, `routeLanded`). `PanelController.picked` waits for the session's
+  `send` before the picture flies.
+- `Sources/NotchRouter/RouteSignals.swift`: the evidence routing finds before the call (`RouteSignals.find`:
   port and source file through `orchestration.searchThreads`, the T3 Code window's chat, a chat whose
   latest message links to the page, a correction and the last selection from the same place) and the
   selection's page path and element excerpt. `RouteCaseSignals.inApp` lists the signals the app sends;
   each one is there because the eval kept it. `RouteSignals.quick` is the part with no search: its
   guess (`RouteCaseSignals.localGuess`) shows on the card at once, and a sure guess skips the call.
   `--route-local-guess <cases.json>` prints that guess for each eval case, with no call.
-- `Sources/T3Notch/RouteMessages.swift`: each candidate chat's last three messages (`RouteChat.lastMessage`,
+- `Sources/NotchRouter/RouteMessages.swift`: each candidate chat's last three messages (`RouteChat.lastMessage`,
   `earlierMessages`) and the `host:port` addresses its messages named (`hosts`, for the `host` signal:
   one chat naming the page's address is a sure local guess; the list itself is not sent).
   T3's shell rows carry `latestVisibleMessage: null` (the thread detail owns message bodies), so routing
@@ -181,7 +193,7 @@ speed (`Motion.pace`) from an ear with the dot, with the count and with a title,
   going. T3 sends the messages of the last 10 user turns or fewer. It skips T3's notifications and
   context chips, as `generate.py` does. Never read it from the
   shell row alone: without it routing lost 24 of 146 eval cases and the `linked` signal never fired.
-  `--route-messages-live <seconds>` reads them from the real servers, read-only, and prints counts
+  `--route-messages-live <seconds>` (`Sources/T3Notch/RouteMessagesLive.swift`) reads them from the real servers, read-only, and prints counts
   and times (`--route-messages-out <file>` writes ids, texts and addresses, mode 600, to compare with
   the eval).
 - `Sources/T3Notch/RouteLearning.swift`: what routing keeps on this Mac (`RouteLearning`: learned cases,
@@ -197,6 +209,9 @@ speed (`Motion.pace`) from an ear with the dot, with the count and with a title,
   messages: use throwaway chats in a scratch project and archive them after. `--busy` sends a long task
   first, so the note queues and the correction takes it back.
 - `Sources/T3Notch/RouteCheck.swift`: `--route-check`, `--store-route-key` and `--has-route-key`.
+  The eval runs each case through the router's `RouterSession`, with the case's picture and signals
+  (`@_spi(Eval)`) and a fixed clock with no deadline, so it lands as the app lands (the card's hold rule
+  included); the app's hard and local answers with no call stay off, so it measures the model.
   `RouteEval.swift` holds its eval options (`--route-out`, `--route-without`, `--route-with`,
   `--route-instructions`, `--route-only`, `--route-signals`). `--route-instructions` replaces the built-in instruction
   (`DecisionClient.builtIn`); the rules still go after it.
@@ -207,7 +222,7 @@ speed (`Motion.pace`) from an ear with the dot, with the count and with a title,
   than a pass through every chat, or when the fresh-link signal is wrong. Run it after a change to routing
   or the store. Its rules: routing reads the per-chat index (`RouteIndex`, kept in `setRow` and `setRows`),
   never sorts or searches `store.threads` or `sidebarThreads`; the candidate list stays until a chat
-  changes (`RouteSession.chats`); the signals, the searches, the local guess, the call, the routing memory
+  changes (`Store.routeCandidates`); the signals, the searches, the local guess, the call, the routing memory
   and the files run off the main thread, on the candidate chats only. The main thread gives only the
   T3 Code window's chat (from the title index) and the servers to search.
 - `Sources/T3Notch/CardCheck.swift`: the comment card's routing states (`CardRoute` in `SelectMode.swift`)
@@ -217,7 +232,7 @@ speed (`Motion.pace`) from an ear with the dot, with the count and with a title,
   `--select-route-tab` added to `--select --select-dry --select-route suggested` opens the card with no
   click, writes a note, takes the suggestion with ⇥ and ⏎ through the event queue, and exits 0 on a pass.
   It works on a locked screen. `--select-route-typing` added to the same flags types a 60-character note
-  one key at a time while six routing answers come through `Routing.hold`, then takes the other chat with
+  one key at a time while six routing answers come through the card's rule (`RouterCheckRules.hold`), then takes the other chat with
   ⇥ and sends a sure answer. On each display frame it reads the card's parts as laid out
   (`measuredForCheck`): nothing but the typed text may move (the row has fixed slots for the name, the
   chip and the hint while routing runs), weaker answers must leave the card as it is, and ⇥ is final.
@@ -348,7 +363,7 @@ the scopes it asked for and got. A token that asked for fewer scopes than `Linke
 pairs again once, while the local token holds them. The local token's scopes and session are in
 `token-info.json` beside it (`Auth`); a token without a matching record counts as lacking scopes and is
 replaced at connect, and a replaced session is revoked when its id is recorded. Threads
-and projects are keyed `<environmentId>/<id>` (`Store.key`), and each command goes to the socket of
+and projects are keyed `<environmentId>/<id>` (`ChatKey.make`), and each command goes to the socket of
 the chat's own environment.
 
 ### Which thread is the target
@@ -538,7 +553,7 @@ of it.
 
 ## New chats
 
-A new chat in a project has a key like a chat's: `new:<env>/<projectId>` (`Store.newChatKey`). It can be
+A new chat in a project has a key like a chat's: `new:<env>/<projectId>` (`ChatKey.newChat`). It can be
 `focusedThreadId`, a draft's owner and a move's end, so drafts, ⌘Z and a reload need nothing new. Use
 `store.destination` (the focused chat, or a new chat whose project T3 has) where a message goes, and
 `targetThreadId` where a real chat is needed (replies, requests, opening in T3). `isDestination`,
@@ -550,7 +565,7 @@ project whose name the search has; with no search there are none. ⌘N (`showNew
 `Store.newChatPickerRows`, drawn by `ThreadRow` as T3's "New thread in..." rows), alone or from the chat
 list. The rows are ranked by how likely the new chat belongs to each project (`NewChatRanking.swift`), and
 the top one is highlighted. `NewChatRouting` starts with each ⌘N: routing's local guess
-(`RouteSignals.quick`, `localGuess`, scored as `RouteSession.answer`) on the composer's latest selection,
+(`RouteSignals.quick`, `localGuess`, scored as the session shows it, `NewChatRouter.guess`) on the composer's latest selection,
 else on the window in front (`previousApp`, its title read off the main thread), with the chat scores added
 up per project (`fold`, per machine). The rest of the mass goes by hints: the window or the draft names the
 project (weight 4 each), the routing rules name it (1.5), and 0.5 spread over all. With no signal all are
@@ -558,7 +573,7 @@ equal, and the order is the chat in view's project ("Current"), then the latest 
 Only with a draft or a selection does a call to the decision model run, in the background. Every result goes
 to `PickerState.offer`: it moves the rows only before the user's first key or pointer move; after that a
 result waits until the search changes. The top row has a quiet mark only when routing alone gives it
-`Routing.sureAt`. A pick is not a routing correction: the corrections store maps a selection's place to a
+the router's sure limit. A pick is not a routing correction: the corrections store maps a selection's place to a
 chat, and a ⌘N pick has no selection. ⏎ makes its new-chat key the
 focused place. ⎋ goes back to the chats when it came from them, ⌫ in an empty search always (as T3).
 Unlike T3, the list opens also with one project or none: with none it says why in one line
@@ -593,7 +608,7 @@ starts chats in a worktree; then from the checked-out branch (`vcs.refreshStatus
 an outside start (a fallback model when the default's usage is used up, a disabled provider) are not
 copied. After T3 accepts, the island waits up to 3 s for T3 to list the chat and then focuses it.
 
-Routing offers new chats only when the user's rules name a project (`Store.routeNewChats`: the project's
+Routing offers new chats only when the user's rules name a project (`Store.routeNewChats`, `NewChatOptions.make`: the project's
 name as a whole word, at most 8). They go after the chats as `new%02d` options with the line `NEW CHAT in
 project: <name>`, and the built-in instruction gets `Routing.newChatsNote`, which lets the model pick one
 only when the rules ask. With no rules, or rules that name no project, the request is the same as without
@@ -601,7 +616,7 @@ this feature; keep it so. A new-chat answer is a destination key like any other,
 nothing new. Rules decide work against personal: the model cannot tell them apart without them, and a
 fixed "new chat when unsure" fallback sent ambiguous chat cases and every work case to one project.
 
-Rules can name a model and effort for new chats (`Store.ruleModels`): a model counts when its name, short
+Rules can name a model and effort for new chats (`NewChatOptions.ruleModels`): a model counts when its name, short
 name, slug or one of T3's aliases is a whole word in the rules, and an effort when the same sentence says
 `<effort> effort` or `effort <effort>`. Only models from `server.getConfig` (`Store.providers(of:)`,
 cached 5 minutes, loaded when each environment connects; `loadRouteModels` matches the rules off the main
@@ -610,7 +625,7 @@ named project then also gets one option per model, keyed `new:<env>/<projectId>~
 <label>` on its line, and the base option says `| the project's default model`; the instruction gets
 `Routing.modelsNote`. `RouteAnswer.foldingModels` adds the scores of one project's options into one place
 and keeps the best option in `answer.model`, so nothing after the call sees a `~` key. When the selection
-lands there unchanged, `RouteSession.landed` puts the model in `store.newChatModels`; `launchChat` checks
+lands there unchanged, `RouterSession.landed` gives the model and `Store.routeLanded` puts it in `store.newChatModels`; `launchChat` checks
 it against `server.getConfig` again (`Store.offered`) and else uses the project's default. With no model
 in the rules, the request is the same as without this feature; keep it so.
 
@@ -657,7 +672,7 @@ only (no title, note or screen content): `session` (candidates, how many have a 
 opened and active in the last hour) or `no routing for this select: <why>`; `messages N of M`; for each
 call `pick=lastOpened|<id> p lastOpenedP lastOpenedRank options card=move|suggest|stay|below-suggest`;
 `card moved|suggested|nothing`; `card held pick= over pick=` when a later answer did not beat the
-shown one by `Routing.holdMargin` (`Routing.hold`: the card keeps it, and the selection lands there);
+shown one by `RouterRules.holdMargin` (`RouterRules.hold`: the card keeps it, and the selection lands there);
 `chosen by hand: cycle|list|tab`; `select ended with no send`; the `verdict` with its destination; and
 `landed accepted|chosen|corrected`.
 

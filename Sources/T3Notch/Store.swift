@@ -6,7 +6,7 @@ import Observation
 /// What the overlay knows about T3: the local server over one WebSocket, plus each
 /// environment it links to (`LinkedEnvironment`) over that environment's own WebSocket.
 ///
-/// Chats and projects from all of them share one list. Their keys are `Store.key(env, id)`,
+/// Chats and projects from all of them share one list. Their keys are `ChatKey.make(env, id)`,
 /// and every row carries `key`, `environmentId` and, for a linked environment,
 /// `environmentLabel`.
 @Observable
@@ -38,7 +38,7 @@ final class Store {
     private(set) var runtime: T3Runtime?
     private(set) var environmentId: String?
 
-    /// Active (non-archived) thread shells of every environment, by `key(env, id)`. A reader
+    /// Active (non-archived) thread shells of every environment, by `ChatKey.make(env, id)`. A reader
     /// depends on every change to any chat (`shellVersion`). Busy agents change their chats
     /// several times a second, so what shows only the focused chat reads `targetThread`, which
     /// changes only with that chat (`targetRevision`).
@@ -88,7 +88,7 @@ final class Store {
 
     /// What routing reads of each chat, kept with each change to `rows`.
     @ObservationIgnored private(set) var routeIndex = RouteIndex()
-    /// Routing's caches (`RouteSession.chats`, `routeNewChats`), each with what it was made from.
+    /// Routing's caches (`routeCandidates`, `routeNewChats`), each with what it was made from.
     @ObservationIgnored var routeLatestCache: (revision: Int, keys: [String])?
     @ObservationIgnored var routeChatsCache: (version: Int, lastOpened: String, chats: [RouteChat])?
     /// Each candidate chat's latest message, which the shell rows no longer carry (`RouteMessages`).
@@ -116,18 +116,15 @@ final class Store {
         return (state == .approval || state == .input) && shown(t, now: now)
     }
 
-    /// Projects of every environment, by `key(env, id)`.
+    /// Projects of every environment, by `ChatKey.make(env, id)`.
     private(set) var projects: [String: JSON] = [:]
 
     /// The environments the local one links to, by environment id.
     private(set) var linked: [String: LinkedEnvironment] = [:]
 
-    /// The key of a thread or project of an environment. Environment ids never hold "/".
-    nonisolated static func key(_ environmentId: String, _ id: String) -> String { environmentId + "/" + id }
-
     /// The key of the project a thread row belongs to.
     static func projectKey(for thread: JSON) -> String {
-        key(thread["environmentId"].string ?? "", thread["projectId"].string ?? "")
+        ChatKey.make(thread["environmentId"].string ?? "", thread["projectId"].string ?? "")
     }
 
     /// The chat prompts go to (its `key`), picked in the ⌘K list. There is no default: with none
@@ -191,7 +188,7 @@ final class Store {
         // recorded once in 10 minutes.
         let newest = [lastOpenedInT3, shownInT3].compactMap { $0 }.max { $0.at < $1.at }
         // A new chat waiting to be made is a choice like a chat, also before T3 lists its project.
-        guard let opened = newest, opened.at > focusedAt || (targetThreadId == nil && !Self.isNewChat(focusedThreadId)),
+        guard let opened = newest, opened.at > focusedAt || (targetThreadId == nil && !ChatKey.isNewChat(focusedThreadId)),
               opened.id != focusedThreadId else { return }
         followingT3 = true
         focusedThreadId = opened.id
@@ -914,7 +911,7 @@ if doneElsewhere.count >= 2 { return DotCause(words: "\(doneElsewhere.count) cha
         }
         // A chat picked before linked environments is a bare thread id on this server.
         if let env = environmentId, let old = focusedThreadId, !old.contains("/") {
-            focusedThreadId = Self.key(env, old)
+            focusedThreadId = ChatKey.make(env, old)
         }
     }
 
@@ -1070,8 +1067,8 @@ if doneElsewhere.count >= 2 { return DotCause(words: "\(doneElsewhere.count) cha
     private func restoreShell(of env: LinkedEnvironment) {
         let prefix = env.id + "/"
         guard !rows.keys.contains(where: { $0.hasPrefix(prefix) }), let saved = ShellCache.get(env.id) else { return }
-        for t in saved["threads"].array ?? [] { if let o = t.object, let id = o["id"]?.string { setRow(Self.key(env.id, id), Self.scoped(o, environmentId: env.id, label: env.label)) } }
-        for p in saved["projects"].array ?? [] { if let o = p.object, let id = o["id"]?.string { projects[Self.key(env.id, id)] = Self.scoped(o, environmentId: env.id, label: env.label) } }
+        for t in saved["threads"].array ?? [] { if let o = t.object, let id = o["id"]?.string { setRow(ChatKey.make(env.id, id), Self.scoped(o, environmentId: env.id, label: env.label)) } }
+        for p in saved["projects"].array ?? [] { if let o = p.object, let id = o["id"]?.string { projects[ChatKey.make(env.id, id)] = Self.scoped(o, environmentId: env.id, label: env.label) } }
         shellVersion &+= 1
         focusLastOpened()
     }
@@ -1149,7 +1146,7 @@ if doneElsewhere.count >= 2 { return DotCause(words: "\(doneElsewhere.count) cha
     /// Adds where a row lives, so the list can name its machine and commands find its socket.
     private static func scoped(_ row: [String: JSON], environmentId: String, label: String?) -> JSON {
         var row = row
-        row["key"] = .string(key(environmentId, row["id"]?.string ?? ""))
+        row["key"] = .string(ChatKey.make(environmentId, row["id"]?.string ?? ""))
         row["environmentId"] = .string(environmentId)
         if let label { row["environmentLabel"] = .string(label) }
         return .object(row)
@@ -1167,14 +1164,14 @@ if doneElsewhere.count >= 2 { return DotCause(words: "\(doneElsewhere.count) cha
             // A snapshot arrives in parts, and parts can carry different sequences (some
             // only projects). Merge every part. Rows from before this subscription that no
             // part names are removed at `synchronized`; later removals arrive as events.
-            for t in ts { if let o = t.object, let id = o["id"]?.string { let key = Self.key(env, id); setRow(key, Self.scoped(o, environmentId: env, label: label)); stale[env]?.remove(key) } }
-            for p in ps { if let o = p.object, let id = o["id"]?.string { let key = Self.key(env, id); projects[key] = Self.scoped(o, environmentId: env, label: label); stale[env]?.remove(key) } }
+            for t in ts { if let o = t.object, let id = o["id"]?.string { let key = ChatKey.make(env, id); setRow(key, Self.scoped(o, environmentId: env, label: label)); stale[env]?.remove(key) } }
+            for p in ps { if let o = p.object, let id = o["id"]?.string { let key = ChatKey.make(env, id); projects[key] = Self.scoped(o, environmentId: env, label: label); stale[env]?.remove(key) } }
             endSnapshotSoon(env, linked: label != nil)
             // Select mode can start before the chats load (just after launch).
             focusLastOpened()
         case "thread.updated":
             guard let t = item["thread"].object, let id = t["id"]?.string else { return }
-            let key = Self.key(env, id)
+            let key = ChatKey.make(env, id)
             stale[env]?.remove(key)
             let old = rows[key]
             setRow(key, item["location"].string == "active" ? Self.scoped(t, environmentId: env, label: label) : nil)
@@ -1182,11 +1179,11 @@ if doneElsewhere.count >= 2 { return DotCause(words: "\(doneElsewhere.count) cha
             let openedAt = rows[key]?["opens"]["openedAt"]
             if openedAt != old?["opens"]["openedAt"] { noticeOpen(id: key, at: openedAt) }
         case "thread.removed":
-            if let id = item["threadId"].string { setRow(Self.key(env, id), nil) }
+            if let id = item["threadId"].string { setRow(ChatKey.make(env, id), nil) }
         case "project.updated":
-            if let p = item["project"].object, let id = p["id"]?.string { let key = Self.key(env, id); stale[env]?.remove(key); projects[key] = Self.scoped(p, environmentId: env, label: label) }
+            if let p = item["project"].object, let id = p["id"]?.string { let key = ChatKey.make(env, id); stale[env]?.remove(key); projects[key] = Self.scoped(p, environmentId: env, label: label) }
         case "project.removed":
-            if let id = item["projectId"].string { projects[Self.key(env, id)] = nil }
+            if let id = item["projectId"].string { projects[ChatKey.make(env, id)] = nil }
         case "synchronized":
             removeStale(env)
         default:
@@ -1716,7 +1713,7 @@ if doneElsewhere.count >= 2 { return DotCause(words: "\(doneElsewhere.count) cha
             return false
         }
         // `/side` and `/btw` ask in a new side chat, as in T3.
-        if !Self.isNewChat(key), let prompt = ComposerSyntax.sideChatCommand(trimmed) {
+        if !ChatKey.isNewChat(key), let prompt = ComposerSyntax.sideChatCommand(trimmed) {
             return await sendSideChat(prompt, from: key, clips: clips)
         }
         if Store.demo {
@@ -1724,7 +1721,7 @@ if doneElsewhere.count >= 2 { return DotCause(words: "\(doneElsewhere.count) cha
             return true
         }
         // A new chat: T3 makes it with this message as its first.
-        if Self.isNewChat(key) {
+        if ChatKey.isNewChat(key) {
             guard let made = await launchChat(trimmed, clips: clips, in: key) else { return false }
             awaitingThreadId = made
             sentTo.insert(made)

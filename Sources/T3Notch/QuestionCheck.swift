@@ -78,7 +78,7 @@ final class QuestionCheck {
             "snapshotSequence": .number(1), "threads": .array([.object(thread)] + others),
             "projects": [["id": "p-check", "title": "t3-notch", "workspaceRoot": "/tmp/t3-notch"]],
         ]])
-        store.focusedThreadId = Store.key("demo", Self.threadId)
+        store.focusedThreadId = ChatKey.make("demo", Self.threadId)
         log("showing \(kind.rawValue)" + (Self.fails ? ", sends fail" : "") + (Self.slow ? ", slow" : ""))
         DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in self?.panel.expand() }
     }
