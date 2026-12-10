@@ -59,6 +59,10 @@ public enum RouteSignals {
         if let key = t3Chat, keys.contains(key) {
             found.signals.t3window = [key]
             found.hard = key
+        } else if case .matched(let win) = DevContextMatcher.match(context: s.devContext, sourceFile: s.sourceFile, chats: chats),
+                  keys.contains(win.key) {
+            // The app under development named its repo, worktree or branch, and one chat works on it.
+            found.hard = win.key
         }
         found.signals.linked = linked(s, chats: chats)
         found.signals.addMemory(of: s, keys: keys)

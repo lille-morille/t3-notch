@@ -122,6 +122,29 @@ final class ClipController {
     private var selectionFacts: RouteSelection?
     private var selectionImage: CGImage?
 
+    /// A note written on a card that Esc closed. The next card for the same pick (within
+    /// `samePickWindow`), or any card within `anyPickWindow`, starts with it, as ⇥ and ⌘N keep
+    /// it on the open card. A note that went out (sent, added to the island, or kept there when
+    /// another app took the keyboard) is never brought back.
+    struct LeftNote: Equatable {
+        let text: String
+        let selection: CGRect?
+        var at: Date
+    }
+    static var leftNote: LeftNote?
+    static let anyPickWindow: TimeInterval = 120
+    static let samePickWindow: TimeInterval = 600
+
+    /// The left note for a card on `selection`, if it is still to be brought back.
+    static func leftNote(for selection: CGRect?, now: Date = .now) -> String? {
+        guard let left = leftNote else { return nil }
+        let age = now.timeIntervalSince(left.at)
+        let same = left.selection.flatMap { a in selection.map { b in
+            abs(a.minX - b.minX) <= 2 && abs(a.minY - b.minY) <= 2 && abs(a.width - b.width) <= 2 && abs(a.height - b.height) <= 2
+        } } ?? false
+        return age < anyPickWindow || (same && age < samePickWindow) ? left.text : nil
+    }
+
     struct Select {
         /// The title of the chat the comment goes to, nil with none.
         let title: () -> String?
@@ -144,8 +167,8 @@ final class ClipController {
         /// the app, the window title, the page host and how it was picked, when known. Routing asks
         /// its model then.
         var onCapture: (CGImage, _ app: String?, _ window: String?, _ host: String?, _ path: String?, _ element: String?,
-                         _ pickedBy: String?) -> Void
-            = { _, _, _, _, _, _, _ in }
+                         _ pickedBy: String?, _ devContext: DevContext?, _ sourceFile: String?) -> Void
+            = { _, _, _, _, _, _, _, _, _ in }
         /// ⇥ or a click on the card's chip chose one of routing's two chats (by id): the
         /// selection goes there, as a chat picked by hand does.
         var chooseRoute: (String) -> Void = { _ in }
@@ -153,6 +176,8 @@ final class ClipController {
         var routing = false
         /// The comment changed: routing reads it (`RouterSession.noteChanged`).
         var noteChanged: (String) -> Void = { _ in }
+        /// The router's prior for this selection (`RouterSession.prior`): the chat list's order.
+        var prior: () -> RouterPrior? = { nil }
     }
 
     enum SelectEnd {
@@ -411,6 +436,7 @@ final class ClipController {
         if let resignObserver { NotificationCenter.default.removeObserver(resignObserver) }
         resignObserver = nil
         if select == nil { NSCursor.unhide(); picker.end() } else { leaveSelect() }
+        keepLeftNote()
         withAnimation(select == nil ? Motion.close : Motion.hold) { state.active = false }
         Task { [windows, picker] in
             try? await Task.sleep(for: .milliseconds(220))
@@ -439,6 +465,18 @@ final class ClipController {
                 done()
             }
         }
+    }
+
+    /// Esc closed the card: its note waits for the next card (`LeftNote`). A note that goes
+    /// out with this end is never brought back.
+    private func keepLeftNote() {
+        guard select != nil else { return }
+        if kept || sending != nil || unsent { Self.leftNote = nil; return }
+        // Only a card that showed its field; a pick that never opened one leaves the note as it was.
+        guard captured, asksComment, state.phase == .annotate, !released else { return }
+        let text = state.comment
+        Self.leftNote = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? nil : LeftNote(text: text, selection: state.selection, at: .now)
     }
 
     // MARK: Select mode
@@ -745,7 +783,10 @@ final class ClipController {
         guard state.phase == .annotate, !finished, let tap else { return }
         tap.stop()
         self.tap = nil
-        state.comment += earlyKeys
+        // A note left on a card Esc closed comes back first; keys typed since go after it.
+        let left = Self.leftNote(for: state.selection)
+        Self.leftNote = nil
+        state.comment = (left ?? "") + state.comment + earlyKeys
         earlyKeys = ""
         for w in windows { w.ignoresMouseEvents = false }
         let front = NSWorkspace.shared.frontmostApplication
@@ -912,7 +953,7 @@ final class ClipController {
     }
 
     private func backToChats() {
-        withAnimation(Motion.content) { state.picker.reset(to: select?.store.targetRow ?? 0) }
+        withAnimation(Motion.content) { if let store = select?.store { state.picker.reset(on: store) } }
     }
 
     /// Opens or closes the chat list beside the comment card. It opens on the chat the
@@ -922,9 +963,20 @@ final class ClipController {
         if open, sendWhenFrozen != nil { return }
         withAnimation(Motion.content) {
             state.chatsOpen = open
-            state.picker.reset(to: select?.store.targetRow ?? 0)
+            if let store = select?.store {
+                state.picker.clearPrior()
+                if open, let p = select?.prior(), !p.scores.isEmpty || !p.chosen.isEmpty { state.picker.prior = .make(p) }
+                state.picker.reset(on: store)
+            }
         }
         focusCardField(search: open)
+    }
+
+    /// The router's prior changed (`RouterSession.onPrior`): the open chat list takes it, with
+    /// no row moving under a search (`PickerState.offerPrior`).
+    func offerPrior(_ p: RouterPrior) {
+        guard state.chatsOpen, let store = select?.store else { return }
+        state.picker.offerPrior(.make(p), store: store)
     }
 
     /// The card names the chat the selection goes to: a chat, or a new chat in a project.
@@ -940,6 +992,7 @@ final class ClipController {
         guard let select, sendWhenFrozen == nil else { return }
         let rows = select.store.pickerRows(state.picker)
         guard rows.indices.contains(i), let id = rows[i]["key"].string else { return }
+        select.store.notePick(id)
         select.choose(id)
         byHand = true
         showDestination()
@@ -1030,9 +1083,11 @@ final class ClipController {
                 Routing.log.notice("picture \(ms(.now - picked), privacy: .public) ms after the pick\(read, privacy: .public)")
             }
             self.selectionFacts = RouteSelection(appName: facts.app, windowTitle: facts.window, host: facts.host,
-                                                 path: facts.path, element: facts.element, pickedBy: facts.pickedBy)
+                                                 path: facts.path, element: facts.element, pickedBy: facts.pickedBy,
+                                                 devContext: facts.devContext, sourceFile: facts.sourceFile)
             self.selectionImage = image
-            self.select?.onCapture(image, facts.app, facts.window, facts.host, facts.path, facts.element, facts.pickedBy)
+            self.select?.onCapture(image, facts.app, facts.window, facts.host, facts.path, facts.element, facts.pickedBy,
+                                   facts.devContext, facts.sourceFile)
         }
     }
 

@@ -1027,8 +1027,9 @@ ui.onboarding, ui.onboardingKeysLit, ui.onboardingTried, store.waitingElsewhere.
     private func pick(index: Int) {
         let list = store.pickerRows(ui.picker)
         guard list.indices.contains(index) else { return }
+        if let key = list[index]["key"].string { store.notePick(key) }
         withAnimation(Motion.content) {
-            store.focusedThreadId = list[index]["key"].string
+            store.focusedThreadId = list[index]["key"].string.map(store.chatToOpen)
             ui.pickerOpen = false
             ui.picker.query = ""
             ui.picker.index = 0

@@ -6,8 +6,13 @@ import SwiftUI
 @MainActor
 final class PickerState {
     var query = "" {
-        // A new search on the projects ranks by the newest routing result (`offer`).
-        didSet { if projects && query != oldValue { touched = true; if let n = newest { ranking = n; newest = nil } } }
+        // A new search on the projects ranks by the newest routing result (`offer`); on the
+        // chats, by a prior that came while the user typed (`offerPrior`).
+        didSet {
+            guard query != oldValue else { return }
+            if projects { touched = true; if let n = newest { ranking = n; newest = nil } }
+            if let p = pendingPrior { prior = p; pendingPrior = nil }
+        }
     }
     var index = 0
     /// How many rows the list shows after filtering, so key navigation stays in range.
@@ -29,6 +34,31 @@ final class PickerState {
     var ranking = NewChatRanking()
     @ObservationIgnored var newest: NewChatRanking?
     @ObservationIgnored var touched = false
+    /// The router's prior for the chats (`SearchPrior`): one more signal of the search's
+    /// order. A prior that comes while a search is typed waits in `pendingPrior` for the next
+    /// change of the text, so no row moves under the user.
+    var prior: SearchPrior?
+    @ObservationIgnored var pendingPrior: SearchPrior?
+    /// Counts `clearPrior`, so a prior read for an earlier opening is dropped.
+    @ObservationIgnored var priorGeneration = 0
+
+    /// The list opens for a new place: no prior until one is offered.
+    func clearPrior() {
+        priorGeneration += 1
+        prior = nil
+        pendingPrior = nil
+    }
+
+    /// A new prior: used at once with no search, where the highlight stays on its chat; else
+    /// at the next change of the search.
+    func offerPrior(_ p: SearchPrior, store: Store) {
+        guard !p.isEmpty, p.router != (pendingPrior ?? prior)?.router else { return }
+        guard query.isEmpty, !projects else { pendingPrior = p; return }
+        let key = store.pickerRows(self).indices.contains(index) ? store.pickerRows(self)[index]["key"].string : nil
+        prior = p
+        pendingPrior = nil
+        if let key, let i = store.pickerRows(self).firstIndex(where: { $0["key"].string == key }) { index = i }
+    }
 
     /// A routing result: the rows move and the top one is highlighted, unless the user has
     /// moved in the list or typed, so a row never jumps under the user.
@@ -60,6 +90,12 @@ final class PickerState {
         projects = false
         index = row
         query = ""
+    }
+
+    /// The list opens (or goes back) on the focused chat's row (`Store.openRow`), with no search.
+    func reset(on store: Store) {
+        reset(to: 0)
+        index = store.openRow(self)
     }
 
     /// The projects, on the first row: the likeliest project (`Store.newChatPickerRows`).
@@ -109,7 +145,7 @@ struct ChatPicker: View {
                 ScrollView {
                     ZStack(alignment: .topLeading) {
                         PickerHighlight(ui: ui, proxy: proxy)
-                        PickerRows(rows: rows, projects: store.projects, ui: ui, onPick: onPick, onMove: onMove)
+                        PickerRows(rows: rows, projects: store.projects, shown: store.shownInIsland, ui: ui, onPick: onPick, onMove: onMove)
                         // ⌘N with no project to show: one line that says why, never a bare beep.
                         if ui.projects && rows.isEmpty {
                             Text(store.newChatEmptyReason(query: ui.query))
@@ -144,7 +180,7 @@ struct ChatPicker: View {
                 }
             }
         }
-        .animation(Motion.content, value: ui.query)
+        // A key gives the new rows at once: no animation, so no row slides or blurs as you type.
         .animation(Motion.content, value: ui.projects)
         .onChange(of: rows.count, initial: true) { _, n in ui.count = n }
     }
@@ -153,7 +189,7 @@ struct ChatPicker: View {
 extension Store {
     /// The rows the island's list shows: the chats for its search, or the projects for a new chat.
     func pickerRows(_ ui: PickerState) -> [JSON] {
-        ui.projects ? newChatPickerRows(query: ui.query, ranking: ui.ranking) : pickerRows(query: ui.query)
+        ui.projects ? newChatPickerRows(query: ui.query, ranking: ui.ranking) : pickerRows(query: ui.query, prior: ui.prior)
     }
 }
 
@@ -161,6 +197,8 @@ extension Store {
 private struct PickerRows: View {
     let rows: [JSON]
     let projects: [String: JSON]
+    /// When the island last showed each chat (`Store.shownInIsland`).
+    let shown: [String: Double]
     let ui: PickerState
     let onPick: (Int) -> Void
     let onMove: ((Int) -> Void)?
@@ -169,7 +207,8 @@ private struct PickerRows: View {
         let now = Date()
         VStack(alignment: .leading, spacing: 2) {
             ForEach(Array(rows.enumerated()), id: \.element["key"].string) { i, t in
-                ThreadRow(thread: t, project: projects[Store.projectKey(for: t)], now: now)
+                ThreadRow(thread: t, project: projects[Store.projectKey(for: t)], now: now,
+                          shownAt: shown[t["key"].string ?? ""])
                     .contentShape(Rectangle())
                     .onTapGesture { onPick(i) }
                     .contextMenu {

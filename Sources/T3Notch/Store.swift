@@ -51,7 +51,19 @@ final class Store {
     private var targetRevision = 0
 
     /// Every change to `rows` goes through here or `setRows`, and bumps `shellVersion` after.
+    /// A child chat that asks for you marks its parent (`ChildWaits`).
     private func setRow(_ key: String, _ row: JSON?) {
+        let old = rows[key]
+        putRow(key, row.map { childWaits.decorate(key, $0) })
+        if childWaits.note(key, old: old, new: row, in: rows) { applyChildWaits() }
+    }
+
+    /// Marks again the rows whose child waits changed.
+    private func applyChildWaits() {
+        for key in childWaits.rollUp(rows) { if let row = rows[key] { putRow(key, childWaits.decorate(key, row)) } }
+    }
+
+    private func putRow(_ key: String, _ row: JSON?) {
         if (rows[key] == nil) != (row == nil), let env = key.split(separator: "/").first {
             rowCounts[String(env), default: 0] += row == nil ? -1 : 1
         }
@@ -59,11 +71,9 @@ final class Store {
         routeIndex.set(key, row)
         routeFootprintsSoon()
         if key == focusedThreadId { targetRevision &+= 1 }
-        let waits = row.map { Self.waits($0) } ?? false
-        if waits != waitingKeys.contains(key) {
-            if waits { waitingKeys.insert(key) } else { waitingKeys.remove(key) }
-            waitingRevision &+= 1
-        }
+        let now = Date().timeIntervalSince1970 * 1000
+        updateWaiting(key, row, now: now)
+        noteSnooze(key, row, now: now)
         if lastOpenedKnown {
             let at = row.flatMap(Self.openedAt)
             if let at, at > lastOpened?.at ?? .distantPast { lastOpened = (key, at) }
@@ -73,19 +83,97 @@ final class Store {
     }
 
     private func setRows(_ new: [String: JSON]) {
+        childWaits = ChildWaits(new)
         rows = new
-        routeIndex.reset(new)
+        for key in childWaits.rollUp(new) { if let row = new[key] { rows[key] = childWaits.decorate(key, row) } }
+        routeIndex.reset(rows)
         routeFootprintsSoon()
         rowCounts = [:]
         for key in new.keys { if let env = key.split(separator: "/").first { rowCounts[String(env), default: 0] += 1 } }
         targetRevision &+= 1
         let now = Date().timeIntervalSince1970 * 1000
-        let waits = Set(new.compactMap { Self.waits($0.value, now: now) ? $0.key : nil })
+        let waits = Set(rows.compactMap { Self.waits($0.value, now: now) ? $0.key : nil })
         if waits != waitingKeys {
             waitingKeys = waits
             waitingRevision &+= 1
         }
+        snoozeEnds = rows.compactMapValues { $0["snoozedUntil"].epochMs.flatMap { $0 > now ? $0 : nil } }
+        scheduleSnoozeTimer()
         lastOpenedKnown = false
+    }
+
+    /// The child chats that ask for you, rolled up to their parents, kept with each change to `rows`.
+    @ObservationIgnored private var childWaits = ChildWaits([:])
+
+    /// The chat to open for a row: for a chat that waits only because a child chat asks, that child.
+    func chatToOpen(_ key: String) -> String {
+        guard let row = rows[key], Self.waitsViaChild(row), let child = row[ChildWaits.childField].string,
+              rows[child] != nil else { return key }
+        return child
+    }
+
+    /// The chat's state comes from a child chat that asks, not from its own request.
+    static func waitsViaChild(_ t: JSON) -> Bool {
+        let state = chatState(t)
+        guard t[ChildWaits.requestField].string != nil, state == .approval || state == .input else { return false }
+        var own = t
+        if case .object(var o) = t { o[ChildWaits.requestField] = nil; own = .object(o) }
+        return chatState(own) != state
+    }
+
+    private func updateWaiting(_ key: String, _ row: JSON?, now: Double) {
+        let waits = row.map { Self.waits($0, now: now) } ?? false
+        if waits != waitingKeys.contains(key) {
+            if waits { waitingKeys.insert(key) } else { waitingKeys.remove(key) }
+            waitingRevision &+= 1
+        }
+    }
+
+    // MARK: Snoozes that end
+
+    /// When each chat's snooze ends, in ms, for the chats snoozed now, kept with each change to
+    /// `rows`. A snooze ends with no change to the row, so one timer fires at the next end and
+    /// takes the chat back into the ear's count, the counts and the list's active part
+    /// (`snoozesEnded`), as T3's `useSnoozeWakeClock` does. No polling.
+    @ObservationIgnored private var snoozeEnds: [String: Double] = [:]
+    @ObservationIgnored private var snoozeTimer: Timer?
+    @ObservationIgnored private var snoozeTimerAt: Double?
+    /// When the snooze timer fires next, in ms; nil for none.
+    var snoozeTimerAtForCheck: Double? { snoozeTimer?.isValid == true ? snoozeTimerAt : nil }
+
+    private func noteSnooze(_ key: String, _ row: JSON?, now: Double) {
+        let end = row?["snoozedUntil"].epochMs.flatMap { $0 > now ? $0 : nil }
+        let old = snoozeEnds[key]
+        guard old != end else { return }
+        snoozeEnds[key] = end
+        if let end, end < snoozeTimerAt ?? .infinity { scheduleSnoozeTimer() }
+        else if old != nil, old == snoozeTimerAt { scheduleSnoozeTimer() }
+    }
+
+    private func scheduleSnoozeTimer() {
+        snoozeTimer?.invalidate()
+        snoozeTimer = nil
+        snoozeTimerAt = snoozeEnds.values.min()
+        guard let next = snoozeTimerAt else { return }
+        let timer = Timer(fire: Date(timeIntervalSince1970: next / 1000 + 0.05), interval: 0, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated { self?.snoozesEnded() }
+        }
+        timer.tolerance = 0.5
+        RunLoop.main.add(timer, forMode: .common)
+        snoozeTimer = timer
+    }
+
+    /// The snoozes that have ended: their chats count again. Also after sleep, when the timer
+    /// may fire late.
+    func snoozesEnded() {
+        let now = Date().timeIntervalSince1970 * 1000
+        let ended = snoozeEnds.filter { $0.value <= now }.map(\.key)
+        for key in ended {
+            snoozeEnds[key] = nil
+            updateWaiting(key, rows[key], now: now)
+        }
+        if !ended.isEmpty { shellVersion &+= 1 }
+        scheduleSnoozeTimer()
     }
 
     /// What routing reads of each chat, kept with each change to `rows`.
@@ -146,6 +234,7 @@ final class Store {
             // A chat picked here is opened for T3 too. A chat that follows T3 is not sent back.
             if !followingT3, focusedThreadId != oldValue { reportOpenToT3() }
             if focusedThreadId != oldValue { onFocusChange?(focusedThreadId) }
+            if let key = focusedThreadId { markShown(key) }
         }
     }
     /// When the focused chat was chosen, to compare with chats opened in T3 itself: now for a
@@ -485,7 +574,31 @@ final class Store {
     private(set) var unseenReply = false
     /// The chat whose run ended unseen: the focus can move on before you look.
     private(set) var unseenReplyKey: String?
-    func markReplySeen() { unseenReply = false; unseenReplyKey = nil; doneElsewhere = [] }
+    func markReplySeen() {
+        unseenReply = false; unseenReplyKey = nil; doneElsewhere = []
+        if let key = focusedThreadId { markShown(key) }
+    }
+
+    /// When the island last showed each chat, in ms. The island leaves T3's read mark as it
+    /// was (`reportOpenToT3`), so it keeps its own for the list's check mark (`finishedUnseen`).
+    /// Not kept across launches.
+    private(set) var shownInIsland: [String: Double] = [:]
+
+    func markShown(_ key: String) { shownInIsland[key] = Date().timeIntervalSince1970 * 1000 }
+
+    /// T3's `hasUnseenCompletion`, the sidebar's "Done": the latest run ended well after T3 last
+    /// showed the chat (`lastVisitedAt`) and after the island did (`shownAt`). A chat T3 never
+    /// showed is not unread. An older server sends no end time: T3 takes `updatedAt` then.
+    static func finishedUnseen(_ t: JSON, shownAt: Double?) -> Bool {
+        let status = t["status"].string ?? ""
+        guard !["interrupted", "cancelled"].contains(status) else { return false }
+        let ended: Double?
+        if let o = t.object, let at = o["latestRunCompletedAt"] { ended = at.epochMs }
+        else { ended = ["idle", "completed", "interrupted", "failed", "cancelled", "rolled_back"].contains(status) ? t["updatedAt"].epochMs : nil }
+        guard let ended, t["lastVisitedAt"].string != nil else { return false }
+        guard let seen = t["lastVisitedAt"].epochMs else { return true }
+        return ended > max(seen, shownAt ?? 0)
+    }
 
     /// The status shown by the dot next to the notch while the overlay is hidden. `needsYou`:
     /// a chat waits for your approval, or other chats wait for you. `broken`: T3 sent what this
@@ -665,15 +778,15 @@ if doneElsewhere.count >= 2 { return DotCause(words: "\(doneElsewhere.count) cha
     /// T3's `resolveSidebarRowStatus` on `presentThreadShell` (T3 `4f7c529`): nil is T3's
     /// "ready", a chat with no state to show. A usage limit is "limited", not a failure, also
     /// once seen; a failure shows until T3 has shown the chat after it (`hasUnseenRunFailure`).
-    /// Without a subagent's request rolled up to its parent, which needs the child chats.
+    /// A child chat's approval or question counts as the parent's own (`ChildWaits`).
     static func chatState(_ t: JSON) -> ChatState? {
-        let request = t["pendingRuntimeRequest"]
-        if request.object != nil {
-            // `hasPendingUserInput`, async questions too; `hasPendingApprovals`, not a sign-in refresh.
-            let kind = request["kind"].string
-            if kind == "user_input" { return .input }
-            if kind != "auth_refresh" { return .approval }
-        }
+        let request = t["pendingRuntimeRequest"], child = t[ChildWaits.requestField].string
+        let kind = request.object != nil ? request["kind"].string : nil
+        // `hasPendingApprovals`: not a question and not a sign-in refresh.
+        let approval = request.object != nil && kind != "user_input" && kind != "auth_refresh"
+        if approval || child == "approval" { return .approval }
+        // `hasPendingUserInput`: async questions too, and a wait only you can end.
+        if kind == "user_input" || ChildWaits.waitsOnUser(t) || child == "user_input" { return .input }
         if (t["pendingGuestMessageCount"].double ?? 0) > 0 { return .request }
         let status = t["status"].string ?? ""
         // `shellRuntime`: background work the agent waits on parks the run at idle.
@@ -722,14 +835,20 @@ if doneElsewhere.count >= 2 { return DotCause(words: "\(doneElsewhere.count) cha
     }
 
     /// T3's `effectiveSnoozed` with `threadRaisedHandWhileSnoozed`: an approval, a guest, a
-    /// question newer than the snooze, or a failure after it ends the snooze early.
+    /// question newer than the snooze, a child chat that asks, or a failure after it ends the
+    /// snooze early.
     private static func snoozed(_ t: JSON, now: Double) -> Bool {
         guard let until = t["snoozedUntil"].epochMs, until > now else { return false }
         let request = t["pendingRuntimeRequest"], snoozedAt = t["snoozedAt"].epochMs
-        if request.object != nil {
-            if request["kind"].string != "user_input" { return false }
-            guard let snoozedAt, let asked = request["createdAt"].epochMs, asked <= snoozedAt else { return false }
+        let question = request.object != nil && request["kind"].string == "user_input"
+        if request.object != nil, !question { return false }
+        if question || ChildWaits.waitsOnUser(t) {
+            // `pendingUserInputAt`: the newest of the question and each wait only you can end.
+            let waits = (t["pendingBackgroundTasks"].array ?? []).filter { $0["needsUserAction"].bool == true }
+            let asked = (waits.compactMap { $0["needsUserActionAt"].epochMs } + [question ? request["createdAt"].epochMs : nil].compactMap { $0 }).max()
+            guard let snoozedAt, let asked, asked <= snoozedAt else { return false }
         }
+        if t[ChildWaits.requestField].string != nil { return false }
         if (t["pendingGuestMessageCount"].double ?? 0) > 0 { return false }
         let runtime = t["activityRunStatus"].string ?? t["status"].string
         if runtime == "failed" {
@@ -765,10 +884,11 @@ if doneElsewhere.count >= 2 { return DotCause(words: "\(doneElsewhere.count) cha
     /// Another chat waits for you. The island goes to it when it holds no work.
     var onAttentionElsewhere: ((String) -> Void)?
 
-    /// Makes this chat the focused one because it asks for you. T3's window stays as it is.
+    /// Makes this chat the focused one because it asks for you, or the child chat that asks
+    /// (`chatToOpen`). T3's window stays as it is.
     func focusForAttention(_ key: String) {
         followingT3 = true
-        focusedThreadId = key
+        focusedThreadId = chatToOpen(key)
         followingT3 = false
     }
 
@@ -795,7 +915,10 @@ if doneElsewhere.count >= 2 { return DotCause(words: "\(doneElsewhere.count) cha
         checkPresence()
         // A socket to another machine is dead after sleep, and says so only 40 s later.
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in self?.linked.values.forEach { $0.reconnectNow() } }
+            Task { @MainActor in
+                self?.linked.values.forEach { $0.reconnectNow() }
+                self?.snoozesEnded()
+            }
         }
         presenceTimer = Timer.scheduledTimer(withTimeInterval: 3, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.checkPresence() }
@@ -1096,7 +1219,7 @@ if doneElsewhere.count >= 2 { return DotCause(words: "\(doneElsewhere.count) cha
             // Not while a snapshot is only partly in, and not after the link is gone.
             guard self.linked[environmentId] != nil, self.stale[environmentId] == nil else { return }
             let prefix = environmentId + "/"
-            let threads = self.rows.filter { $0.key.hasPrefix(prefix) }.map(\.value)
+            let threads = self.rows.filter { $0.key.hasPrefix(prefix) }.map { ChildWaits.plain($0.value) }
             let projects = self.projects.filter { $0.key.hasPrefix(prefix) }.map(\.value)
             self.savedShells.insert(environmentId)
             guard !Store.readOnly else { return }
@@ -1220,11 +1343,6 @@ if doneElsewhere.count >= 2 { return DotCause(words: "\(doneElsewhere.count) cha
         focusedThreadId = ids[((now + step) % ids.count + ids.count) % ids.count]
     }
 
-    /// The focused chat's row in the chat list, where the list opens, so ⏎ keeps it.
-    var targetRow: Int {
-        min(sidebarThreads.firstIndex { $0["key"].string == targetThreadId } ?? 0, 59)
-    }
-
     /// The focused chat's title, for select mode's destination label.
     var targetTitle: String? { targetThread?["title"].string }
 
@@ -1241,27 +1359,19 @@ if doneElsewhere.count >= 2 { return DotCause(words: "\(doneElsewhere.count) cha
         return rows
     }
 
-    /// The ⌘K list for a search text, cached per shell change and query.
-    func pickerRows(query: String) -> [JSON] {
-        let q = query.lowercased()
-        if let cached = pickerCache, cached.version == shellVersion, cached.query == q { return cached.rows }
-        let rows = Array(sidebarThreads.filter { t in
-            q.isEmpty || (t["title"].string ?? "").lowercased().contains(q)
-                || (projectTitle(for: t) ?? "").lowercased().contains(q)
-                || (t["environmentLabel"].string ?? "").lowercased().contains(q)
-        }.prefix(60)) + newChatRows(query: q) // after the chats: a new chat in each project found
-        pickerCache = (shellVersion, q, rows)
-        return rows
-    }
-
     /// Bumped on every shell change; views that read the chat list depend on it.
     private(set) var shellVersion = 0
     @ObservationIgnored private var sidebarCache: (version: Int, rows: [JSON])?
-    @ObservationIgnored private var pickerCache: (version: Int, query: String, rows: [JSON])?
+    /// The ⌘K list's cache (`pickerRows(query:prior:)`), the search index and the picks.
+    @ObservationIgnored var pickerCache: (version: Int, query: String, prior: Int, rows: [JSON])?
+    @ObservationIgnored var searchIndexCache: (version: Int, index: ChatSearch.Index)?
+    @ObservationIgnored var searchPicksCache: [String: ChatSearch.Pick]?
 
-    /// A top-level chat that is not deleted or archived: one the chat list shows.
+    /// A top-level chat that is not deleted or archived: one the chat list shows. Not a task
+    /// delegated from a chat in the list, which T3 shows under that chat.
     static func listed(_ t: JSON) -> Bool {
         t["lineage"]["parentThreadId"].isNull && t["deletedAt"].isNull && t["archivedAt"].isNull
+            && t[ChildWaits.underParentField].bool != true
     }
 
     /// Each row's sort keys are read once, not in each comparison: they are dates in text.
@@ -1673,6 +1783,11 @@ if doneElsewhere.count >= 2 { return DotCause(words: "\(doneElsewhere.count) cha
         }
         let wasRequest = old?["pendingRuntimeRequest"]["id"].string
         let request = new["pendingRuntimeRequest"]
+        // A child chat that asks marks a chat of the list (`ChildWaits`): that one asks for you.
+        if let rid = request["id"].string, rid != wasRequest, request["blocking"].bool ?? true, !Self.listed(new),
+           let parent = childWaits.marks.first(where: { $0.value.child == id && rows[$0.key].map { Self.waits($0) } == true })?.key {
+            onAttentionElsewhere?(parent)
+        }
         guard id == targetThreadId else {
             // Only a chat the ear counts (`waits`): not a settled one T3 hides.
             if let rid = request["id"].string, rid != wasRequest, request["blocking"].bool ?? true, Self.waits(new) {

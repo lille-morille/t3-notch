@@ -252,6 +252,7 @@ extension Store {
             return RouteChat(
                 key: key, title: t["title"].string ?? "Untitled", project: projectTitle(for: t), projectKey: Store.projectKey(for: t),
                 branch: t["branch"].string,
+                worktreePath: t["worktreePath"].string, workspaceRoot: project(for: t)?["workspaceRoot"].string,
                 openedAt: t["opens"]["openedAt"].double.map { Date(timeIntervalSince1970: $0 / 1000) },
                 activityAt: Store.activityMs(t).map { Date(timeIntervalSince1970: $0 / 1000) },
                 status: row.status?.0 ?? (t["settledAt"].isNull ? nil : "settled"),

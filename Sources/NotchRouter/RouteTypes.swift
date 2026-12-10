@@ -10,6 +10,10 @@ public struct RouteChat: Sendable, Codable {
     public var branch: String?
     /// The worktree or project folder in short ("t3-notch/route-eval").
     public var folder: String?
+    /// The chat's worktree path on disk, for the dev context match (`DevContextMatcher`). Not sent.
+    public var worktreePath: String?
+    /// The chat's project folder on disk, for the dev context match. Not sent.
+    public var workspaceRoot: String?
     public var openedAt: Date?
     public var activityAt: Date?
     public var status: String?
@@ -36,10 +40,11 @@ public struct RouteChat: Sendable, Codable {
     public var served: [String]?
 
     public init(key: String, title: String, project: String? = nil, projectKey: String? = nil, branch: String? = nil, folder: String? = nil,
-                openedAt: Date? = nil, activityAt: Date? = nil, status: String? = nil, lastMessage: String? = nil,
+                worktreePath: String? = nil, workspaceRoot: String? = nil, openedAt: Date? = nil, activityAt: Date? = nil, status: String? = nil, lastMessage: String? = nil,
                 lastMessageAt: Date? = nil, evidence: [String]? = nil, isNew: Bool = false, model: NewChatModel? = nil,
                 defaultModel: Bool? = nil, earlierMessages: [String]? = nil, hosts: [String]? = nil, served: [String]? = nil) {
         self.key = key; self.title = title; self.project = project; self.projectKey = projectKey; self.branch = branch; self.folder = folder
+        self.worktreePath = worktreePath; self.workspaceRoot = workspaceRoot
         self.openedAt = openedAt; self.activityAt = activityAt; self.status = status; self.lastMessage = lastMessage
         self.lastMessageAt = lastMessageAt; self.evidence = evidence; self.isNew = isNew; self.model = model
         self.defaultModel = defaultModel; self.earlierMessages = earlierMessages; self.hosts = hosts; self.served = served
@@ -62,12 +67,17 @@ public struct RouteSelection: Sendable {
     public var pickedBy: String?
     /// The text on the screen, by text recognition (`--route-with ocr`; the phone sends it).
     public var screenText: String?
+    /// What a dev-instrumented app says about itself (`DevContext`): a hard match when it names one chat.
+    public var devContext: DevContext?
+    /// The selected element's source file (`file:line`), from framework dev hooks.
+    public var sourceFile: String?
 
     public init(jpeg: Data? = nil, comment: String = "", appName: String? = nil, windowTitle: String? = nil,
                 host: String? = nil, path: String? = nil, element: String? = nil, pickedBy: String? = nil,
-                screenText: String? = nil) {
+                screenText: String? = nil, devContext: DevContext? = nil, sourceFile: String? = nil) {
         self.jpeg = jpeg; self.comment = comment; self.appName = appName; self.windowTitle = windowTitle
         self.host = host; self.path = path; self.element = element; self.pickedBy = pickedBy; self.screenText = screenText
+        self.devContext = devContext; self.sourceFile = sourceFile
     }
 }
 

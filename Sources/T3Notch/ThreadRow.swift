@@ -2,7 +2,8 @@ import SwiftUI
 
 /// A chat in the ⌘K list, laid out like T3's sidebar row
 /// (`apps/web/src/components/sidebar/SidebarThreadRow.tsx`):
-/// 1. project icon, pin, project name, and the status or time since the last activity
+/// 1. project icon, pin, project name, and the status, a check for a finished chat not seen
+///    yet, or the time since the last activity
 /// 2. title, with the provider glyph at the end when there is no third line
 /// 3. branch, or the machine for chats without a project, with the provider glyph
 ///
@@ -17,6 +18,8 @@ struct ThreadRow: View {
     let thread: JSON
     let project: JSON?
     let now: Date
+    /// When the island last showed this chat, for the check mark (`Store.finishedUnseen`).
+    var shownAt: Double? = nil
 
     var body: some View {
         if thread["projectRow"].bool == true { projectBody } else { chatBody }
@@ -60,7 +63,7 @@ struct ThreadRow: View {
                 if !thread["pinnedAt"].isNull {
                     Image(systemName: "pin.fill").font(.system(size: 9)).foregroundStyle(.tertiary)
                 }
-                Text(project?["title"].string ?? "No project")
+                Text(Self.marked(project?["title"].string ?? "No project", thread["hlProject"], bright: true))
                     .font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(1)
                 if let machine = linkedMachine {
                     Label(machine, systemImage: "server.rack")
@@ -75,7 +78,7 @@ struct ThreadRow: View {
             }
             .frame(height: 18)
             HStack(spacing: 6) {
-                Text(thread["title"].string ?? "Untitled")
+                Text(Self.marked(thread["title"].string ?? "Untitled", thread["hlTitle"], bright: false))
                     .font(.system(size: 13, weight: .medium)).lineLimit(1)
                     .foregroundStyle(isNewChat ? .secondary : .primary)
                 Spacer(minLength: 6)
@@ -104,7 +107,19 @@ struct ThreadRow: View {
         if isNewChat {
             Image(systemName: "plus").font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
         } else if let (label, color) = status {
-            Text(label).font(.system(size: 12, weight: .medium)).foregroundStyle(color)
+            HStack(spacing: 3) {
+                // The request is a child chat's (`ChildWaits`): a branch, and how many when more than one.
+                if Store.waitsViaChild(thread) {
+                    Image(systemName: "arrow.triangle.branch").font(.system(size: 10, weight: .semibold))
+                    if let n = thread[ChildWaits.countField].double, n > 1 { Text("\(Int(n))").monospacedDigit() }
+                }
+                Text(label)
+            }
+            .font(.system(size: 12, weight: .medium)).foregroundStyle(color)
+        } else if Store.finishedUnseen(thread, shownAt: shownAt) {
+            // T3's "Done" in place of the time: a calm check, no word.
+            Image(systemName: "checkmark").font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
+                .accessibilityLabel("Done, not seen")
         } else if let ms = Store.activityMs(thread) {
             Text(Self.elapsed(since: ms, now: now)).font(.system(size: 12)).monospacedDigit()
                 .foregroundStyle(.secondary)
@@ -148,6 +163,23 @@ struct ThreadRow: View {
     }
 
     // MARK: Helpers
+
+    /// The text with the letters the ⌘K search matched set apart (`hlTitle`, `hlProject`:
+    /// character ranges as pairs): bold in the title, and also bright in the dim project name.
+    static func marked(_ text: String, _ ranges: JSON, bright: Bool) -> AttributedString {
+        var a = AttributedString(text)
+        guard let pairs = ranges.array, !pairs.isEmpty else { return a }
+        let count = a.characters.count
+        for pair in pairs {
+            guard let lo = pair.array?.first?.double.map(Int.init), let hi = pair.array?.last?.double.map(Int.init),
+                  lo >= 0, lo < hi, hi <= count else { continue }
+            let start = a.characters.index(a.startIndex, offsetBy: lo)
+            let end = a.characters.index(start, offsetBy: hi - lo)
+            a[start..<end].font = .system(size: bright ? 12 : 13, weight: .bold)
+            if bright { a[start..<end].foregroundColor = .primary }
+        }
+        return a
+    }
 
     private static let machineName = Host.current().localizedName ?? "This Mac"
 

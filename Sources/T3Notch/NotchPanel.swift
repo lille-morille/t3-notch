@@ -1894,6 +1894,7 @@ final class PanelController {
                     """)
                 self.clipper?.showRoute(card)
             }
+            route.onPrior = { [weak self] p in self?.clipper?.offerPrior(p) }
         }
         let islandHadKeys = panel.isKeyWindow
         var select = ClipController.Select(
@@ -1911,13 +1912,13 @@ final class PanelController {
             onEnd: { [weak self] end in self?.selectEnded(end, islandHadKeys: islandHadKeys, inTour: inTour) })
         if inTour { select.onScroll = { [weak self] in self?.onboardingSelectScrolled() } }
         select.onPick = { [weak self] image, rect, comment, now in self?.picked(image, rect, comment, now: now) }
-        select.onCapture = { [weak self] image, app, window, host, path, element, pickedBy in
+        select.onCapture = { [weak self] image, app, window, host, path, element, pickedBy, devContext, sourceFile in
             guard let self else { return }
             // The app's bundle id, for the footprints (the chat that built or launched it).
             let bundle = app.flatMap { name in NSWorkspace.shared.runningApplications.first { $0.localizedName == name }?.bundleIdentifier }
             self.route?.capture(RouterCapture(image: image, app: app, window: window, host: host, path: path, element: element,
                                               pickedBy: pickedBy, shownChat: self.store.routeShownChat(app: app, window: window),
-                                              bundleID: bundle))
+                                              devContext: devContext, sourceFile: sourceFile, bundleID: bundle))
         }
         // A swap on the card's chip is the user's choice: as a chat picked by hand.
         select.chooseRoute = { [weak self] id in
@@ -1925,6 +1926,7 @@ final class PanelController {
             self?.store.focusedThreadId = id
         }
         select.noteChanged = { [weak self] text in self?.route?.noteChanged(text) }
+        select.prior = { [weak self] in self?.route?.prior }
         select.routing = route != nil || SelectRouteCheck.kind != nil
         // `--select-route`: a forced answer for the card, with no key and no T3.
         if let forced = SelectRouteCheck.kind {
@@ -2362,7 +2364,7 @@ final class PanelController {
             return
         }
         withAnimation(Motion.content) {
-            store.focusedThreadId = rows[ui.picker.index]["key"].string
+            store.focusedThreadId = rows[ui.picker.index]["key"].string.map(store.chatToOpen)
             ui.pickerOpen = false
             ui.picker.query = ""
         }
@@ -2394,7 +2396,7 @@ final class PanelController {
     }
 
     private func backToChats() {
-        withAnimation(Motion.content) { ui.picker.reset(to: store.targetRow) }
+        withAnimation(Motion.content) { ui.picker.reset(on: store) }
     }
 
     func setPicker(_ open: Bool) {
@@ -2402,8 +2404,10 @@ final class PanelController {
         withAnimation(Motion.content) {
             ui.pickerOpen = open
             // Start on the focused chat, so ⏎ keeps it.
-            ui.picker.reset(to: store.targetRow)
+            ui.picker.clearPrior()
+            ui.picker.reset(on: store)
         }
+        if open { store.offerFrontPrior(to: ui.picker, frontApp: previousApp) }
         focusTextField()
     }
 }

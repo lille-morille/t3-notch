@@ -343,6 +343,8 @@ MainActor.assumeIsolated { RouteCorrectCheck.runIfAsked() }
 
 // `--route-check <cases.json>` runs routing against fake chats and quits (see RouteCheck.swift).
 RouteCheck.runIfAsked()
+// `--dev-context-check` checks the T3DevContext parse and chat match, and quits (see DevContextCheck.swift).
+MainActor.assumeIsolated { DevContextCheck.runIfAsked() }
 RouteReplay.runIfAsked()
 RouteStableCheck.runIfAsked()
 RouteFootprintDump.runIfAsked()
@@ -354,6 +356,9 @@ MainActor.assumeIsolated { ComposerLive.runIfAsked() }
 // `--route-messages-live <seconds>` reads routing's candidate chats' latest messages, read-only, and quits.
 MainActor.assumeIsolated { RouteMessagesLive.runIfAsked() }
 MainActor.assumeIsolated { RouteFootprintLive.runIfAsked() }
+// `--search-snapshot` saves the real chat list for the ⌘K search's eval, read-only; `--search-eval` and
+// `--search-tune` score and tune the ranker on the cases, and quit (see SearchEval.swift).
+MainActor.assumeIsolated { SearchEval.runIfAsked() }
 // `--header-live [--titles]` prints the top row's counts on the real chats, read-only, and quits (see HeaderLive.swift).
 MainActor.assumeIsolated { HeaderLive.runIfAsked() }
 
@@ -380,5 +385,5 @@ let delegate = AppDelegate()
 // `--ear-check <dir>` films and measures the ear's and the island's motion (see EarCheck.swift).
 // `--ax-thread-check <dir>` calls every view's accessibility API from a background thread (see AXThreadCheck.swift).
 if !MainActor.assumeIsolated({ SettingsCheck.startIfAsked() || IdleCheck.startIfAsked() || EarCheck.startIfAsked()
-        || AXThreadCheck.startIfAsked() }) { app.delegate = delegate }
+        || AXThreadCheck.startIfAsked() || StatusCheck.startIfAsked() }) { app.delegate = delegate }
 app.run()
