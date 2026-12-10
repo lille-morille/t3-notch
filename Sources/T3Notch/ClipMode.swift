@@ -122,6 +122,29 @@ final class ClipController {
     private var selectionFacts: RouteSelection?
     private var selectionImage: CGImage?
 
+    /// A note written on a card that Esc closed. The next card for the same pick (within
+    /// `samePickWindow`), or any card within `anyPickWindow`, starts with it, as ⇥ and ⌘N keep
+    /// it on the open card. A note that went out (sent, added to the island, or kept there when
+    /// another app took the keyboard) is never brought back.
+    struct LeftNote: Equatable {
+        let text: String
+        let selection: CGRect?
+        var at: Date
+    }
+    static var leftNote: LeftNote?
+    static let anyPickWindow: TimeInterval = 120
+    static let samePickWindow: TimeInterval = 600
+
+    /// The left note for a card on `selection`, if it is still to be brought back.
+    static func leftNote(for selection: CGRect?, now: Date = .now) -> String? {
+        guard let left = leftNote else { return nil }
+        let age = now.timeIntervalSince(left.at)
+        let same = left.selection.flatMap { a in selection.map { b in
+            abs(a.minX - b.minX) <= 2 && abs(a.minY - b.minY) <= 2 && abs(a.width - b.width) <= 2 && abs(a.height - b.height) <= 2
+        } } ?? false
+        return age < anyPickWindow || (same && age < samePickWindow) ? left.text : nil
+    }
+
     struct Select {
         /// The title of the chat the comment goes to, nil with none.
         let title: () -> String?
@@ -411,6 +434,7 @@ final class ClipController {
         if let resignObserver { NotificationCenter.default.removeObserver(resignObserver) }
         resignObserver = nil
         if select == nil { NSCursor.unhide(); picker.end() } else { leaveSelect() }
+        keepLeftNote()
         withAnimation(select == nil ? Motion.close : Motion.hold) { state.active = false }
         Task { [windows, picker] in
             try? await Task.sleep(for: .milliseconds(220))
@@ -439,6 +463,18 @@ final class ClipController {
                 done()
             }
         }
+    }
+
+    /// Esc closed the card: its note waits for the next card (`LeftNote`). A note that goes
+    /// out with this end is never brought back.
+    private func keepLeftNote() {
+        guard select != nil else { return }
+        if kept || sending != nil || unsent { Self.leftNote = nil; return }
+        // Only a card that showed its field; a pick that never opened one leaves the note as it was.
+        guard captured, asksComment, state.phase == .annotate, !released else { return }
+        let text = state.comment
+        Self.leftNote = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? nil : LeftNote(text: text, selection: state.selection, at: .now)
     }
 
     // MARK: Select mode
@@ -745,7 +781,10 @@ final class ClipController {
         guard state.phase == .annotate, !finished, let tap else { return }
         tap.stop()
         self.tap = nil
-        state.comment += earlyKeys
+        // A note left on a card Esc closed comes back first; keys typed since go after it.
+        let left = Self.leftNote(for: state.selection)
+        Self.leftNote = nil
+        state.comment = (left ?? "") + state.comment + earlyKeys
         earlyKeys = ""
         for w in windows { w.ignoresMouseEvents = false }
         let front = NSWorkspace.shared.frontmostApplication

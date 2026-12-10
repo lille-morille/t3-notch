@@ -91,6 +91,7 @@ enum SelectRouteCheck {
         }
         if args.contains("--select-route-tab") { tabCheck(panel: panel, stay: stay, model: model) }
         if args.contains("--select-new-chat") { newChatCheck(panel: panel) }
+        if args.contains("--select-esc-note"), !escNoteStarted { escNoteStarted = true; escNoteCheck(panel: panel) }
         if measuring { typingCheck(panel: panel, select: &select, stay: stay, show: { shown = $0; show($0) }) }
         // The model's choice (not the user's) lands: the island marks where it went.
         let pick = select.onPick
@@ -255,6 +256,112 @@ enum SelectRouteCheck {
             }
             run(0)
         }
+    }
+
+    private static var escNoteStarted = false
+
+    /// `--select-esc-note [--select-shot <folder>]` (with `--select --select-dry --select-route
+    /// suggested`): Esc on the card keeps its note for the next card (`ClipController.LeftNote`).
+    /// A note is written on a pick and Esc closes the card: nothing goes to the island. The next
+    /// card on the same pick starts with the note. Two minutes on (the clock set back), a card on
+    /// the same pick still does, and one on another pick does not. A note written and closed with
+    /// Esc comes back on another pick at once; ⏎ sends it, and the card after that is empty. Exits
+    /// 0 on a pass, 1 on a fail.
+    private static func escNoteCheck(panel: PanelController) {
+        @Sendable func log(_ s: String) { print("select-esc-note: " + s); fflush(stdout) }
+        @Sendable func done(_ ok: Bool, _ why: String) {
+            log((ok ? "PASS" : "FAIL") + " " + why)
+            exit(ok ? 0 : 1)
+        }
+        let args = CommandLine.arguments
+        let shots = args.firstIndex(of: "--select-shot").flatMap { args.indices.contains($0 + 1) ? args[$0 + 1] : nil }
+        let screen = NSScreen.screens.first.map { ScreenSpace.rect(of: $0) } ?? .zero
+        let here = CGRect(x: screen.minX + 200, y: screen.minY + 150, width: 300, height: 120)
+        let there = CGRect(x: screen.minX + 620, y: screen.minY + 300, width: 240, height: 90)
+        let note = "Fix the padding here"
+        @MainActor func clipper() -> ClipController? { panel.clipperForCheck }
+        @MainActor func key(_ code: Int, _ chars: String) {
+            guard let window = clipper()?.cardWindowForCheck, let e = NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: window.windowNumber, context: nil, characters: chars, charactersIgnoringModifiers: chars,
+                isARepeat: false, keyCode: UInt16(code)) else { return done(false, "no card window") }
+            NSApp.postEvent(e, atStart: false)
+        }
+        /// Opens select mode if it is not open, and a card on `rect`.
+        @MainActor func open(_ rect: CGRect) {
+            if clipper() == nil { panel.selectHold(true) }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { @MainActor in
+                guard let c = clipper() else { return done(false, "select mode did not start") }
+                c.annotateForCheck(rect)
+            }
+        }
+        @MainActor func comment() -> String { clipper()?.stateForCheck.comment ?? "(no card)" }
+        @MainActor func write() {
+            guard let window = clipper()?.cardWindowForCheck else { return done(false, "no card window") }
+            if !(window.firstResponder is NSTextView), let field = window.contentView?.firstEditableText {
+                window.makeFirstResponder(field) // a locked screen gives no window the keyboard
+            }
+            guard let editor = window.firstResponder as? NSTextView else { return done(false, "the note field has no focus") }
+            editor.insertText(note, replacementRange: NSRange(location: 0, length: editor.string.utf16.count))
+        }
+        @MainActor func age(_ seconds: TimeInterval) { ClipController.leftNote?.at = Date().addingTimeInterval(-seconds) }
+        let clipsBefore = panel.ui.clips.count
+        let steps: [(Double, @MainActor () -> Void)] = [
+            (0.3, { ClipController.leftNote = nil; open(here) }),
+            (1.0, { write(); log("card 1 on a pick: note \"\(comment())\"; Esc") }),
+            (0.2, { key(kVK_Escape, "\u{1b}") }),
+            (0.8, {
+                log("after Esc: card open \(clipper() != nil), clips \(panel.ui.clips.count), left note \(ClipController.leftNote?.text ?? "none")")
+                guard clipper() == nil else { return done(false, "Esc did not close the card") }
+                guard panel.ui.clips.count == clipsBefore else { return done(false, "Esc put the pick in the island") }
+                guard ClipController.leftNote?.text == note else { return done(false, "Esc did not keep the note") }
+                open(here)
+            }),
+            (1.0, {
+                log("card 2 on the same pick: note \"\(comment())\"")
+                guard comment() == note else { return done(false, "the next card on the same pick did not start with the note") }
+                if let shots, let c = clipper() { saveCard("select-esc-note-back.png", in: shots, clipper: c, log: log) }
+                key(kVK_Escape, "\u{1b}")
+            }),
+            (0.8, { age(ClipController.anyPickWindow + 60); open(here) }),
+            (1.0, {
+                log("card 3 on the same pick, 3 minutes on: note \"\(comment())\"")
+                guard comment() == note else { return done(false, "a card on the same pick 3 minutes on did not start with the note") }
+                key(kVK_Escape, "\u{1b}")
+            }),
+            (0.8, { age(ClipController.anyPickWindow + 60); open(there) }),
+            (1.0, {
+                log("card 4 on another pick, 3 minutes on: note \"\(comment())\"")
+                guard comment().isEmpty else { return done(false, "a card on another pick 3 minutes on brought the note back") }
+                write()
+                key(kVK_Escape, "\u{1b}")
+            }),
+            (0.8, { open(here) }),
+            (1.0, {
+                log("card 5 on another pick at once: note \"\(comment())\"; ⏎")
+                guard comment() == note else { return done(false, "a card on another pick at once did not start with the note") }
+                key(kVK_Return, "\r")
+            }),
+            (1.5, {
+                let clip = panel.ui.clips.last
+                log("after ⏎: card open \(clipper() != nil), clips \(panel.ui.clips.count), comment \"\(clip?.comment ?? "")\", "
+                    + "left note \(ClipController.leftNote?.text ?? "none")")
+                guard clipper() == nil, clip?.comment == note else { return done(false, "⏎ did not send the note") }
+                guard ClipController.leftNote == nil else { return done(false, "a sent note is kept to come back") }
+                open(here)
+            }),
+            (1.0, {
+                log("card 6 after the send: note \"\(comment())\"")
+                guard comment().isEmpty else { return done(false, "a sent note came back") }
+                key(kVK_Escape, "\u{1b}")
+                done(true, "Esc kept the note for the same pick and for any pick within two minutes, and a sent note did not come back")
+            }),
+        ]
+        @MainActor func run(_ i: Int) {
+            guard i < steps.count else { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + steps[i].0) { @MainActor in steps[i].1(); run(i + 1) }
+        }
+        run(0)
     }
 
     /// `--select-route-tab` (with `--select --select-dry --select-route suggested`): a click on

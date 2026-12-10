@@ -274,7 +274,12 @@ speed (`Motion.pace`) from an ear with the dot, with the count and with a title,
   Run it after a change to the card or to how answers reach it. `--select-new-chat [--select-shot <folder>]` added to the same flags feeds
   ⌘N to the card's key tap from the note field and from the chat list, runs the projects' keys, picks a
   project with ⏎, and checks that the card stays open with the note, the selection and a "New chat in"
-  route; with `--select-shot` it saves the picker and the card as PNG files. A chat chosen in select mode is reported to T3 only when the mode ends
+  route; with `--select-shot` it saves the picker and the card as PNG files.
+  Esc on the card keeps an unsent note (`ClipController.leftNote`): the next card starts with it when it
+  is for the same pick (a rect within 2 pt, 10 minutes) or opens within 2 minutes. Only the next card
+  takes it. A sent, kept or dropped note is not kept. ⇥ and ⌘N keep the note on the open card.
+  `--select-esc-note [--select-shot <folder>]` added to the same flags checks this with six cards and
+  exits 0 on a pass. A chat chosen in select mode is reported to T3 only when the mode ends
   (`Store.holdsT3Opens`): T3 comes to the front when it shows a chat, and the card would lose the keyboard.
   `--sent-notice [routed]` shows the closed notch's notice of a sent selection on fake chats. It starts
   the app: on fry use `--render-card`, which draws the notices too (`sent-routed-wrong-key` has the
