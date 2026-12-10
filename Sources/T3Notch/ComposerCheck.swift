@@ -276,12 +276,19 @@ final class ComposerCheck {
         // island's key monitor, as a real press does. A locked screen gives no window the
         // keyboard: then the monitor refuses them (the `keys` log says so) and each key goes to
         // the island's key handler, then to the focused field, as the monitor and AppKit would.
+        // While the key tap runs, it takes the island's shortcuts (`KeyLog.islandOwns`, such as ⌘N)
+        // before AppKit, and the key monitor leaves them to it. A posted event never reaches the
+        // tap, so such a key goes to the tap's callback (`feedForCheck`), as a real press does.
         func post(_ code: UInt16, _ characters: String, _ flags: NSEvent.ModifierFlags = []) {
-            guard !panel.panel.isKeyWindow else { self.post(code, characters, flags); return }
             guard let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags,
                                                timestamp: ProcessInfo.processInfo.systemUptime,
                                                windowNumber: panel.panel.windowNumber, context: nil, characters: characters,
                                                charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code) else { return }
+            if panel.keyTap.isRunning, KeyLog.islandOwns(event), let cg = event.cgEvent {
+                Self.log("  \(KeyLog.shortcut(event) ?? "key \(code)") through the key tap, kept: \(panel.keyTap.feedForCheck(cg))")
+                return
+            }
+            guard !panel.panel.isKeyWindow else { NSApp.postEvent(event, atStart: false); return }
             if !panel.keyForCheck(event) { panel.panel.firstResponder?.keyDown(with: event) }
         }
         Self.log("island window key: \(panel.panel.isKeyWindow), key path: "
@@ -313,8 +320,10 @@ final class ComposerCheck {
             { for c in text { post([Character("s"): 1, "t": 17, "o": 31][c] ?? 0, String(c)) } }
         }
         let steps: [(String, () -> Void, String?)] = [
-            // One ⌘N through the app's event queue, whatever the window: with no key window the
-            // key monitor must refuse it and say so in the `keys` log.
+            // One ⌘N through the app's event queue, whatever the window: the key monitor must leave
+            // it (to the key tap while it runs, or with no key window) and say so in the `keys`
+            // log, so the list stays closed. The steps after it send the island's shortcuts as a
+            // press reaches them (`post`).
             ("⌘N through the event queue", { self.post(45, "n", .command) }, nil),
             // One ⌘N into the session, as the keyboard sends it: the island's key tap must take
             // it (the `keys` log says "tap saw it") and keep it from every app.
