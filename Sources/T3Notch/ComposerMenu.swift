@@ -354,7 +354,7 @@ final class ComposerCandidates {
         guard !q.isEmpty else { return [] }
         let ranked: [(Int, String, JSON)] = store.threads.compactMap { key, t in
             guard key != chat.key, t["archivedAt"].isNull, t["deletedAt"].isNull,
-                  t["lineage"]["parentThreadId"].isNull,
+                  Store.isListedLineage(t),
                   let title = t["title"].string, let score = Self.score(title.lowercased(), q) else { return nil }
             return (score, title, t)
         }.sorted { ($0.0, $0.1) < ($1.0, $1.1) }

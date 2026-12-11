@@ -184,7 +184,7 @@ enum ComposerLive {
 
         // The chat the list is for.
         func newest(_ keys: [String]) -> String? {
-            keys.filter { store.isDestination($0) && store.threads[$0]?["lineage"]["parentThreadId"].isNull == true }
+            keys.filter { store.isDestination($0) && store.threads[$0].map(Store.isListedLineage) == true }
                 .max { (store.threads[$0]?["updatedAt"].epochMs ?? 0) < (store.threads[$1]?["updatedAt"].epochMs ?? 0) }
         }
         var key: String?

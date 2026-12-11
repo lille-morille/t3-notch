@@ -916,7 +916,7 @@ if doneElsewhere.count >= 2 { return DotCause(words: "\(doneElsewhere.count) cha
         // A socket to another machine is dead after sleep, and says so only 40 s later.
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in
-                self?.linked.values.forEach { $0.reconnectNow() }
+                self?.linked.values.forEach { $0.reconnectNow(reason: "wake") }
                 self?.snoozesEnded()
             }
         }
@@ -1021,7 +1021,9 @@ if doneElsewhere.count >= 2 { return DotCause(words: "\(doneElsewhere.count) cha
     private func forgetEverything() {
         for env in linked.values { env.stop() }
         linked = [:]
+        missedLinkPolls = [:]
         stale = [:]
+        snapshotHasThreads = []
         setRows([:])
         projects = [:]
         shellVersion &+= 1
@@ -1048,6 +1050,9 @@ if doneElsewhere.count >= 2 { return DotCause(words: "\(doneElsewhere.count) cha
     // MARK: - Linked environments
 
     private var linkWatchTask: Task<Void, Never>?
+    /// Consecutive `peerLinks.names` polls that omitted a linked environment. A single transient
+    /// miss (e.g. while the local T3 reloads links) must not wipe its chats and disk cache.
+    @ObservationIgnored private var missedLinkPolls: [String: Int] = [:]
 
     /// T3 sends no event when a link is added or removed, so read the links again now and then.
     private func watchLinks() {
@@ -1070,6 +1075,7 @@ if doneElsewhere.count >= 2 { return DotCause(words: "\(doneElsewhere.count) cha
         for link in links {
             guard let id = link["environmentId"].string, id != environmentId else { continue }
             seen.insert(id)
+            missedLinkPolls[id] = nil
             let label = link["label"].string ?? id
             if let env = linked[id] { env.label = label; continue }
             let env = LinkedEnvironment(id: id, label: label)
@@ -1089,6 +1095,12 @@ if doneElsewhere.count >= 2 { return DotCause(words: "\(doneElsewhere.count) cha
             env.start()
         }
         for (id, env) in linked where !seen.contains(id) {
+            let misses = (missedLinkPolls[id] ?? 0) + 1
+            missedLinkPolls[id] = misses
+            LinkedEnvironment.log.notice("\(env.label, privacy: .public): omitted from peerLinks.names (\(misses, privacy: .public)/3)")
+            guard misses >= 3 else { continue }
+            missedLinkPolls[id] = nil
+            LinkedEnvironment.log.notice("\(env.label, privacy: .public): dropping unlinked environment")
             env.stop()
             linked[id] = nil
             dropEnvironment(id)
@@ -1162,30 +1174,38 @@ if doneElsewhere.count >= 2 { return DotCause(words: "\(doneElsewhere.count) cha
     /// the rows that still exist; `synchronized` ends it, and the rest are removed then.
     /// So a reconnect replaces the list in one step and the chats never leave the island.
     @ObservationIgnored private var stale: [String: Set<String>] = [:]
+    /// Environments whose in-progress snapshot has delivered at least one thread (or had none
+    /// before), so the legacy fallback timer never wipes an environment after a projects-only
+    /// or stalled chunk.
+    @ObservationIgnored private var snapshotHasThreads: Set<String> = []
 
     private func markStale(_ environmentId: String) {
         snapshotEndTasks.removeValue(forKey: environmentId)?.cancel()
         let prefix = environmentId + "/"
-        stale[environmentId] = Set(threads.keys.filter { $0.hasPrefix(prefix) })
+        let existingThreads = threads.keys.filter { $0.hasPrefix(prefix) }
+        stale[environmentId] = Set(existingThreads)
             .union(projects.keys.filter { $0.hasPrefix(prefix) })
+        if existingThreads.isEmpty { snapshotHasThreads.insert(environmentId) }
+        else { snapshotHasThreads.remove(environmentId) }
     }
 
     private func removeStale(_ environmentId: String) {
         snapshotEndTasks.removeValue(forKey: environmentId)?.cancel()
+        snapshotHasThreads.remove(environmentId)
         guard let keys = stale.removeValue(forKey: environmentId), !keys.isEmpty else { return }
         for key in keys { setRow(key, nil); projects[key] = nil }
     }
 
     @ObservationIgnored private var snapshotEndTasks: [String: Task<Void, Never>] = [:]
 
-    /// A server from before the completion marker sends no `synchronized`: five seconds
-    /// without a snapshot part end the snapshot too.
+    /// A server from before the completion marker sends no `synchronized`: twenty seconds
+    /// without a snapshot part end the snapshot too, once threads have arrived.
     private func endSnapshotSoon(_ environmentId: String, linked: Bool) {
         guard stale[environmentId] != nil else { return }
         snapshotEndTasks[environmentId]?.cancel()
         snapshotEndTasks[environmentId] = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(5))
-            guard !Task.isCancelled, let self else { return }
+            try? await Task.sleep(for: .seconds(20))
+            guard !Task.isCancelled, let self, self.snapshotHasThreads.contains(environmentId) else { return }
             self.removeStale(environmentId)
             if linked { self.saveShellSoon(environmentId) }
             self.shellVersion &+= 1
@@ -1254,23 +1274,47 @@ if doneElsewhere.count >= 2 { return DotCause(words: "\(doneElsewhere.count) cha
 
     private func subscribeShell() {
         guard let env = environmentId else { return }
+        if let old = shellStreamId { rpc.interrupt(old); shellStreamId = nil }
         markStale(env)
-        shellStreamId = rpc.subscribe("orchestration.subscribeShell", ["requestCompletionMarker": .bool(true)], onValue: { [weak self] item in
+        var streamId: String?
+        streamId = rpc.subscribe("orchestration.subscribeShell", ["requestCompletionMarker": .bool(true)], onValue: { [weak self] item in
             self?.applyShell(item, environmentId: env)
         }, onEnd: { [weak self] result in
-            if case .failure(let e) = result, self?.rpc.isOpen == true { self?.fail("shell stream ended: \(e)") }
+            guard let self, self.shellStreamId == streamId else { return }
+            self.shellStreamId = nil
+            guard self.rpc.isOpen else { return }
+            if case .failure(let e) = result { self.fail("shell stream ended: \(e)") }
+            else { Task { try? await Task.sleep(for: .seconds(1)); if self.rpc.isOpen, self.shellStreamId == nil { self.subscribeShell() } } }
         })
+        shellStreamId = streamId
     }
 
     private func subscribeShell(of env: LinkedEnvironment) {
+        if let old = env.shellStreamId { env.rpc.interrupt(old); env.shellStreamId = nil }
         markStale(env.id)
-        env.shellStreamId = env.rpc.subscribe("orchestration.subscribeShell", ["requestCompletionMarker": .bool(true)], onValue: { [weak self, weak env] item in
+        var streamId: String?
+        streamId = env.rpc.subscribe("orchestration.subscribeShell", ["requestCompletionMarker": .bool(true)], onValue: { [weak self, weak env] item in
             guard let self, let env else { return }
             self.applyShell(item, environmentId: env.id, label: env.label)
-        }, onEnd: { [weak env] result in
+        }, onEnd: { [weak self, weak env] result in
+            guard let self, let env, env.shellStreamId == streamId else { return }
+            env.shellStreamId = nil
             // The stream ended with the socket open: start over on that environment.
-            if case .failure = result, let env, env.rpc.isOpen { env.reconnectNow() }
+            guard env.rpc.isOpen else { return }
+            switch result {
+            case .failure(let e):
+                LinkedEnvironment.log.notice("\(env.label, privacy: .public): shell stream failed (\(e.description, privacy: .public)), reconnecting")
+                env.reconnectNow(reason: "shell stream failed")
+            case .success:
+                LinkedEnvironment.log.notice("\(env.label, privacy: .public): shell stream closed cleanly, resubscribing")
+                Task { [weak self, weak env] in
+                    try? await Task.sleep(for: .seconds(1))
+                    guard let self, let env, env.rpc.isOpen, env.shellStreamId == nil else { return }
+                    self.subscribeShell(of: env)
+                }
+            }
         })
+        env.shellStreamId = streamId
     }
 
     /// Adds where a row lives, so the list can name its machine and commands find its socket.
@@ -1294,6 +1338,7 @@ if doneElsewhere.count >= 2 { return DotCause(words: "\(doneElsewhere.count) cha
             // A snapshot arrives in parts, and parts can carry different sequences (some
             // only projects). Merge every part. Rows from before this subscription that no
             // part names are removed at `synchronized`; later removals arrive as events.
+            if !ts.isEmpty { snapshotHasThreads.insert(env) }
             for t in ts { if let o = t.object, let id = o["id"]?.string { let key = ChatKey.make(env, id); setRow(key, Self.scoped(o, environmentId: env, label: label)); stale[env]?.remove(key) } }
             for p in ps { if let o = p.object, let id = o["id"]?.string { let key = ChatKey.make(env, id); projects[key] = Self.scoped(o, environmentId: env, label: label); stale[env]?.remove(key) } }
             endSnapshotSoon(env, linked: label != nil)
@@ -1316,8 +1361,17 @@ if doneElsewhere.count >= 2 { return DotCause(words: "\(doneElsewhere.count) cha
             if let id = item["projectId"].string { projects[ChatKey.make(env, id)] = nil }
         case "synchronized":
             removeStale(env)
+        case "snapshot-required":
+            // Server fell behind on shell events: resubscribe so we receive a fresh snapshot.
+            if env == environmentId {
+                subscribeShell()
+            } else if let linkedEnv = linked[env] {
+                LinkedEnvironment.log.notice("\(linkedEnv.label, privacy: .public): snapshot-required, resubscribing")
+                subscribeShell(of: linkedEnv)
+            }
+            return
         default:
-            break // "snapshot-required", or a kind added later
+            break // a kind added later
         }
         if label != nil { saveShellSoon(env) }
         shellVersion &+= 1
@@ -1367,10 +1421,20 @@ if doneElsewhere.count >= 2 { return DotCause(words: "\(doneElsewhere.count) cha
     @ObservationIgnored var searchIndexCache: (version: Int, index: ChatSearch.Index)?
     @ObservationIgnored var searchPicksCache: [String: ChatSearch.Pick]?
 
-    /// A top-level chat that is not deleted or archived: one the chat list shows. Not a task
-    /// delegated from a chat in the list, which T3 shows under that chat.
+    /// Matches T3's `isListedThreadLineage` (`packages/contracts/src/orchestrationV2.ts`):
+    /// forks are listed; subagents, side chats and workflow steps live under their parent.
+    static func isListedLineage(_ t: JSON) -> Bool {
+        let lineage = t["lineage"]
+        return lineage["relationshipToParent"].string != "subagent"
+            && lineage["sideChat"].bool != true
+            && lineage["workflowStep"].bool != true
+    }
+
+    /// A top-level chat (including forks) that is not deleted or archived: one the chat list
+    /// shows. Not a subagent, side chat, workflow step, or task delegated from a chat in the
+    /// list, which T3 shows under that chat.
     static func listed(_ t: JSON) -> Bool {
-        t["lineage"]["parentThreadId"].isNull && t["deletedAt"].isNull && t["archivedAt"].isNull
+        isListedLineage(t) && t["deletedAt"].isNull && t["archivedAt"].isNull
             && t[ChildWaits.underParentField].bool != true
     }
 

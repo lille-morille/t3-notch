@@ -135,6 +135,10 @@ enum StatusCheck {
         }
         put(store, chat("p10", "Snoozed chat", minutesAgo: 38, ["snoozedUntil": soon, "snoozedAt": before]))
         put(store, chat("c10", "Subagent: migrate", status: "running", subagent(of: "p10", ["pendingRuntimeRequest": request("c10", "approval")])))
+        put(store, chat("f1", "Forked orchestrator", minutesAgo: 39,
+                        ["lineage": ["parentThreadId": "p1", "relationshipToParent": "fork"]]))
+        put(store, chat("wf1", "Workflow step", minutesAgo: 40,
+                        ["lineage": ["parentThreadId": "p1", "workflowStep": true]]))
         put(store, chat("w0", "Make the notch calm", status: "running", minutesAgo: 1))
         store.focusedThreadId = key("w0")
         try? await Task.sleep(for: .seconds(0.5))
@@ -165,7 +169,10 @@ enum StatusCheck {
         }
         let listed = store.sidebarThreads.compactMap { $0["key"].string }
         if listed.contains(key("d8", env: "remote")) { failures.append("child waits: the delegated task has its own row in the list") }
-        if listed.contains(where: { $0.contains("/c") || $0.contains("/s6") }) { failures.append("child waits: a child chat has its own row") }
+        if listed.contains(where: { $0.contains("/c") || $0.contains("/s6") || $0.contains("/wf1") }) { failures.append("child waits: a child chat has its own row") }
+        if !listed.contains(key("f1")) { failures.append("child waits: a forked chat is missing from the list") }
+        let searchKeys = store.pickerRows(query: "Forked").compactMap { $0["key"].string }
+        if !searchKeys.contains(key("f1")) { failures.append("child waits: a forked chat is missing from ⌘K search") }
         for (parent, child) in [("p1", "c1"), ("p4", "c5"), ("p6", "s6"), ("p8", "d8")] {
             let want = child == "d8" ? key(child, env: "remote") : key(child)
             if store.chatToOpen(key(parent)) != want { failures.append("child waits, ⏎ on \(parent): opens \(store.chatToOpen(key(parent))), not \(want)") }

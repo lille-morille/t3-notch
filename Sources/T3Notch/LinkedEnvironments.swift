@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import os
 
 /// Tokens for linked environments, one per environment, in a 0600 file beside the local
 /// token (see `Auth`). Each token is a session on that environment, which shows it under
@@ -101,6 +102,8 @@ final class LinkedEnvironment {
         case unavailable(String)
     }
 
+    static let log = Logger(subsystem: Bundle.main.bundleIdentifier ?? "dev.t3notch.app", category: "linked")
+
     let id: String
     var label: String
     private(set) var state: State = .connecting
@@ -132,6 +135,7 @@ final class LinkedEnvironment {
         self.label = label
         rpc.onClose = { [weak self] reason in
             guard let self, !self.stopped, reason != "closed" else { return }
+            Self.log.notice("\(self.label, privacy: .public): socket closed (\(reason, privacy: .public))")
             self.onDisconnected(self)
             self.fail(reason)
         }
@@ -151,9 +155,11 @@ final class LinkedEnvironment {
     }
 
     /// Connects again now. While an attempt already runs, that attempt is the reconnect.
-    func reconnectNow() {
+    func reconnectNow(reason: String = "manual") {
         retryTask?.cancel(); retryTask = nil
+        failuresAtSavedAddress = 0
         guard !connecting else { return }
+        Self.log.notice("\(self.label, privacy: .public): reconnecting (\(reason, privacy: .public))")
         rpc.close()
         shellStreamId = nil
         Task { await connect() }
@@ -194,7 +200,7 @@ final class LinkedEnvironment {
                 // Out of reach is temporary; the other reasons need a change in T3 first.
                 let reason = pairing["reason"].string
                 if reason == "unreachable" { fail(Self.describe(unsupported: reason)) }
-                else { unavailable(Self.describe(unsupported: reason)) }
+                else { unavailable(Self.describe(unsupported: reason), slow: reason == "link_access" || reason == "version") }
                 return
             }
             let (found, why) = await firstAddressAnswering(urls)
@@ -217,19 +223,23 @@ final class LinkedEnvironment {
         self.token = token
         failuresAtSavedAddress = 0
         state = .connected
+        Self.log.notice("\(self.label, privacy: .public): connected to \(base.host() ?? base.absoluteString, privacy: .public)")
         onConnected(self)
     }
 
     private func fail(_ reason: String) {
         guard !stopped else { return }
         state = .failed(String(reason.prefix(200)))
+        Self.log.notice("\(self.label, privacy: .public): failed (\(String(reason.prefix(120)), privacy: .public)), retrying in 10s")
         scheduleRetry(after: .seconds(10))
     }
 
-    private func unavailable(_ reason: String) {
+    private func unavailable(_ reason: String, slow: Bool = true) {
         guard !stopped else { return }
         state = .unavailable(reason)
-        scheduleRetry(after: .seconds(300))
+        let seconds = slow ? 300 : 60
+        Self.log.notice("\(self.label, privacy: .public): unavailable (\(reason, privacy: .public)), retrying in \(seconds, privacy: .public)s")
+        scheduleRetry(after: .seconds(seconds))
     }
 
     private func scheduleRetry(after delay: Duration) {

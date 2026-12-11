@@ -605,7 +605,7 @@ let strip = !filming ? nil : motion.name == "notice on" ? "strip-notice-appears.
             put(8, status: "failed", ended: 30, ["lastErrorClass": "usage_limit"])               // a usage limit
             put(9, status: "running", ["settledOverride": "settled", "settledAt": at(10)])        // runs, settled
             put(10, status: "running", ["snoozedUntil": .string(stamps.string(from: now.addingTimeInterval(3600)))]) // runs, snoozed
-            put(11, status: "running", ["lineage": ["parentThreadId": "t2"]])                     // a child of chat 2
+            put(11, status: "running", ["lineage": ["parentThreadId": "t2", "relationshipToParent": "subagent"]]) // a child of chat 2
             for i in 12..<16 { put(i, status: "idle", ended: Double(i), seen: 400) }             // finished, never opened again
         }
         fixture()
