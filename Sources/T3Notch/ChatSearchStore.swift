@@ -41,7 +41,7 @@ extension Store {
     func searchDocs() -> [ChatSearch.Doc] {
         let listed = sidebarThreads
         let archived = threads.values.filter {
-            $0["lineage"]["parentThreadId"].isNull && $0["deletedAt"].isNull && !$0["archivedAt"].isNull
+            Self.isListedLineage($0) && $0["deletedAt"].isNull && !$0["archivedAt"].isNull
         }.sorted { (Self.activityMs($0) ?? 0) > (Self.activityMs($1) ?? 0) }
         let now = Date().timeIntervalSince1970 * 1000
         return (listed + archived).enumerated().map { i, t in
