@@ -41,7 +41,12 @@ enum PhonePairing {
         let skipped: [String]
         let includesRoutingKey: Bool
         let includesRoutingRules: Bool
+        /// Full pairing link for Copy link (carries custom routing rules even when too long for QR).
         let payloadURL: String
+        /// Compact pairing link encoded into the QR image so modules stay wide enough to scan.
+        let qrPayloadURL: String
+        /// True when custom routing rules were kept in `payloadURL` (Copy link) but omitted from the QR.
+        let rulesInLinkOnly: Bool
 
         var expiresAt: Date {
             codes.map(\.expiresAt).min() ?? Date()
@@ -73,8 +78,22 @@ enum PhonePairing {
     /// Scopes requested for the iPhone companion app, matching `LinkedEnvironment.scopes`.
     static let scopes = ["orchestration:read", "orchestration:operate", "filesystem:read"]
 
+    /// Maximum UTF-8 byte length encoded into the QR code (~QR Version 17 at level L).
+    /// Larger payloads shrink modules below ~2 pt inside Settings and fail iPhone camera scans.
+    static let maxQRBytes = 650
+
+    /// True when the label matches the first hostname segment of `origin`, which iOS already
+    /// derives automatically (`T3PairingExchange.defaultLabel(for:)`).
+    private static func isDefaultLabel(_ label: String, for origin: String) -> Bool {
+        guard let host = URL(string: origin)?.host(), !host.isEmpty else { return false }
+        let first = host.split(separator: ".").first.map(String.init) ?? host
+        return label.caseInsensitiveCompare(first) == .orderedSame
+    }
+
     /// Builds a single `t3notch://pair` URL covering one or more machines plus optional routing key and rules.
-    static func pairingURL(codes: [IssuedCode], openRouterKey: String? = nil, routeRules: String? = nil) -> String {
+    /// When `compact` is true (for QR encoding), extra machines use `peer=origin|code[|label]` and
+    /// redundant labels that match the hostname prefix are omitted to keep the QR code low-density.
+    static func pairingURL(codes: [IssuedCode], openRouterKey: String? = nil, routeRules: String? = nil, compact: Bool = false) -> String {
         guard let first = codes.first else { return "t3notch://pair" }
         var comps = URLComponents()
         comps.scheme = "t3notch"
@@ -83,15 +102,23 @@ enum PhonePairing {
             URLQueryItem(name: "server", value: first.origin),
             URLQueryItem(name: "code", value: first.credential),
         ]
-        if !first.targetLabel.isEmpty {
+        if !first.targetLabel.isEmpty && !(compact && isDefaultLabel(first.targetLabel, for: first.origin)) {
             items.append(URLQueryItem(name: "name", value: first.targetLabel))
         }
         for (offset, extra) in codes.dropFirst().enumerated() {
-            let n = offset + 2
-            items.append(URLQueryItem(name: "server\(n)", value: extra.origin))
-            items.append(URLQueryItem(name: "code\(n)", value: extra.credential))
-            if !extra.targetLabel.isEmpty {
-                items.append(URLQueryItem(name: "name\(n)", value: extra.targetLabel))
+            if compact {
+                let includeLabel = !extra.targetLabel.isEmpty && !isDefaultLabel(extra.targetLabel, for: extra.origin)
+                let packed = includeLabel
+                    ? "\(extra.origin)|\(extra.credential)|\(extra.targetLabel)"
+                    : "\(extra.origin)|\(extra.credential)"
+                items.append(URLQueryItem(name: "peer", value: packed))
+            } else {
+                let n = offset + 2
+                items.append(URLQueryItem(name: "server\(n)", value: extra.origin))
+                items.append(URLQueryItem(name: "code\(n)", value: extra.credential))
+                if !extra.targetLabel.isEmpty {
+                    items.append(URLQueryItem(name: "name\(n)", value: extra.targetLabel))
+                }
             }
         }
         if let key = openRouterKey?.trimmingCharacters(in: .whitespacesAndNewlines), !key.isEmpty {
@@ -104,13 +131,23 @@ enum PhonePairing {
         return comps.string ?? "t3notch://pair?server=\(first.origin)&code=\(first.credential)"
     }
 
-    /// Renders a crisp monochrome QR code `CGImage` for `payload`, or nil if CoreImage fails.
+    /// Renders a crisp, integer-scaled monochrome QR code `CGImage` with an ISO 4-module white
+    /// quiet zone, or nil if CoreImage fails. Integer scaling prevents uneven module widths from
+    /// non-integer nearest-neighbor resampling in SwiftUI.
     static func qrImage(for payload: String) -> CGImage? {
         let filter = CIFilter.qrCodeGenerator()
         filter.message = Data(payload.utf8)
         filter.correctionLevel = payload.utf8.count > 220 ? "L" : "M"
         guard let output = filter.outputImage else { return nil }
-        return CIContext().createCGImage(output, from: output.extent)
+        let quiet: CGFloat = 4
+        let padded = output.extent.insetBy(dx: -quiet, dy: -quiet)
+        let white = CIImage(color: .white).cropped(to: padded)
+        let composed = output.composited(over: white)
+        let scale = max(4, Int(ceil(512.0 / padded.width)))
+        let scaled = composed
+            .transformed(by: CGAffineTransform(translationX: -padded.minX, y: -padded.minY))
+            .transformed(by: CGAffineTransform(scaleX: CGFloat(scale), y: CGFloat(scale)))
+        return CIContext().createCGImage(scaled, from: scaled.extent)
     }
 
     /// The machines this Mac can currently pair an iPhone to.
@@ -167,18 +204,21 @@ enum PhonePairing {
         let keyToInclude = (trimmedKey?.isEmpty == false) ? trimmedKey : nil
         let trimmedRules = routeRules?.trimmingCharacters(in: .whitespacesAndNewlines)
         let rulesCandidate = (trimmedRules?.isEmpty == false) ? trimmedRules : nil
-        var url = pairingURL(codes: codes, openRouterKey: keyToInclude, routeRules: rulesCandidate)
-        var includesRules = rulesCandidate != nil
-        if includesRules && (url.utf8.count > 2400 || qrImage(for: url) == nil) {
-            url = pairingURL(codes: codes, openRouterKey: keyToInclude, routeRules: nil)
-            includesRules = false
+        let fullURL = pairingURL(codes: codes, openRouterKey: keyToInclude, routeRules: rulesCandidate, compact: false)
+        var qrURL = pairingURL(codes: codes, openRouterKey: keyToInclude, routeRules: rulesCandidate, compact: true)
+        var includesRulesInQR = rulesCandidate != nil
+        if includesRulesInQR && (qrURL.utf8.count > maxQRBytes || qrImage(for: qrURL) == nil) {
+            qrURL = pairingURL(codes: codes, openRouterKey: keyToInclude, routeRules: nil, compact: true)
+            includesRulesInQR = false
         }
         return IssuedBundle(
             codes: codes,
             skipped: skipped,
             includesRoutingKey: keyToInclude != nil,
-            includesRoutingRules: includesRules,
-            payloadURL: url
+            includesRoutingRules: includesRulesInQR,
+            payloadURL: fullURL,
+            qrPayloadURL: qrURL,
+            rulesInLinkOnly: rulesCandidate != nil && !includesRulesInQR
         )
     }
 
