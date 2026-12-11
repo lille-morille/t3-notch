@@ -199,6 +199,20 @@ public enum RouteFailure: Error, CustomStringConvertible, Sendable {
         case .network(let s): return "network: \(s)"
         }
     }
+
+    /// Short, user-facing summary without raw response bodies.
+    public var shortDescription: String {
+        switch self {
+        case .noKey: return "No routing key"
+        case .refused: return "Routing key rejected"
+        case .http(429, _): return "Rate limited"
+        case .http(let code, _): return "Router error (HTTP \(code))"
+        case .notAnswered: return "No answer"
+        case .malformed: return "Unexpected router reply"
+        case .timeout: return "Router timed out"
+        case .network: return "Network unavailable"
+        }
+    }
 }
 
 /// What routing found and answered for one selection, for learning and the send log.

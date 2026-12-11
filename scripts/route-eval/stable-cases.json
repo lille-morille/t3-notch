@@ -661,6 +661,46 @@
       "prior": {
         "c": 1.0
       }
+    },
+    {
+      "name": "typing a long note throttles model calls by word delta and session cap",
+      "lastOpened": "a",
+      "anchor": {
+        "b": 0.88,
+        "a": 0.12
+      },
+      "answers": [
+        {
+          "from": 1,
+          "to": 99,
+          "p": {
+            "c": 0.6,
+            "b": 0.35,
+            "a": 0.05
+          }
+        }
+      ],
+      "note": "the gap under the search results list looks too big when scrolling through long pages of items",
+      "noteCalls": 3,
+      "shown": [
+        "b"
+      ],
+      "landed": "b"
+    },
+    {
+      "name": "HTTP 429 rate limit stops further note model calls in the same session",
+      "lastOpened": "a",
+      "anchor": {
+        "b": 0.88,
+        "a": 0.12
+      },
+      "failNoteHTTP": 429,
+      "note": "the gap under the search results list looks too big when scrolling through long pages of items",
+      "noteCalls": 1,
+      "shown": [
+        "b"
+      ],
+      "landed": "b"
     }
   ]
 }

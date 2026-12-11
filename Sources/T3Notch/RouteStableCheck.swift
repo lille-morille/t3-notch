@@ -26,6 +26,10 @@ enum RouteStableCheck {
         var bundle: String?
         /// How many times the model must be asked before the note (0: the card moved with no call).
         var anchorCalls: Int?
+        /// How many times the model must be asked while typing the note.
+        var noteCalls: Int?
+        /// If set, model note calls fail with HTTP <code> instead of answering.
+        var failNoteHTTP: Int?
         /// New chats among the candidates, by project (`new:<project>`).
         var newChats: [String]?
         /// A message with no capture, as the phone sends it: an empty `RouterCapture`, and a model
@@ -48,11 +52,13 @@ enum RouteStableCheck {
     struct FakeModel: RouterModel {
         let c: Case
         let anchorCalls = Calls()
+        let noteCalls = Calls()
         func outcome(_ s: RouteSelection, chats: [RouteChat], lastOpened: String, now: Date) async
             -> Result<RouteAnswer, RouteFailure> {
             let words = s.comment.split(whereSeparator: \.isWhitespace).count
-            if words == 0 { anchorCalls.add() }
+            if words == 0 { anchorCalls.add() } else { noteCalls.add() }
             if words == 0, c.noCapture == true { return .failure(.notAnswered) }
+            if words > 0, let code = c.failNoteHTTP { return .failure(.http(code, "{\"error\":{\"message\":\"rate limited\"}}")) }
             var p = c.anchor
             if words > 0 {
                 if let late = c.lateSeconds { try? await Task.sleep(for: .seconds(late)) }
@@ -162,6 +168,9 @@ enum RouteStableCheck {
         let landed = session.manual ? (c.choose ?? last) : (to ?? last)
         if let want = c.anchorCalls, model.anchorCalls.count != want {
             shown.append("model asked \(model.anchorCalls.count) times before the note, want \(want)")
+        }
+        if let want = c.noteCalls, model.noteCalls.count != want {
+            shown.append("model asked \(model.noteCalls.count) times for the note, want \(want)")
         }
         return (shown, landed, note, prior)
     }

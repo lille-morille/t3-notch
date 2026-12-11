@@ -118,8 +118,10 @@ public struct RouterLanding: Sendable {
 /// The numbers of the rule that keeps the card still while the note is typed. Tuned on the
 /// typing replay's tune half (scripts/route-eval/README.md, "Typing" and "Moves").
 @_spi(Eval) public struct RouterTuning: Sendable {
+    /// How long the note must rest before a local cue counts (`RouterIntent`).
+    public var cuePause: Duration = .milliseconds(450)
     /// How long the note must rest before the model reads it.
-    public var pause: Duration = .milliseconds(450)
+    public var pause: Duration = .milliseconds(1200)
     /// Without a cue in the note, its answer changes the route only when it gives its place at
     /// least `noteBar`: the move level plus `noteLead` when it names the anchor's own pick or
     /// the anchor gave nothing, and more as the anchor was surer of another place, up to 1 at a
@@ -131,6 +133,12 @@ public struct RouterLanding: Sendable {
     public var maxChanges = 1
     /// A note of fewer words changes nothing without a cue: it says too little.
     public var minWords = 4
+    /// New or changed words needed before the model reads the note again in the same session.
+    public var minWordDelta = 4
+    /// The most model reads of the note in one session.
+    public var maxNoteCalls = 3
+    /// Minimum wait between consecutive model reads of the note.
+    public var minNoteInterval: Duration = .seconds(4)
     public init() {}
 
     /// The note's bar against an anchor that gave `anchor` to another place than the note's:
@@ -212,6 +220,12 @@ public final class RouterSession {
     private var streak: (land: String, count: Int)?
     /// Changes the note made with no cue.
     private var changes = 0
+    /// Throttling for note model calls: last note sent to the model, how many note calls ran,
+    /// when the last one ran, and whether rate limit / auth refusal stopped further calls.
+    private var lastReadWords: [String] = []
+    private var noteCalls = 0
+    private var lastNoteCallAt: Date?
+    private var modelBlocked = false
     /// The note's cue and the answer it shows; what the card showed before the cue.
     private var intent: RouterIntent.Found?
     private var beforeIntent: RouteAnswer??
@@ -331,6 +345,10 @@ public final class RouterSession {
         shown = nil
         streak = nil
         changes = 0
+        lastReadWords = []
+        noteCalls = 0
+        lastNoteCallAt = nil
+        modelBlocked = false
         intent = nil
         beforeIntent = nil
         stages = []
@@ -500,13 +518,25 @@ public final class RouterSession {
         noteVersion += 1
         pending?.cancel()
         pending = nil
-        // Deleted: a cue goes at once. Else all waits for the pause.
+        // Deleted: a cue goes at once. Else the cue runs after `cuePause` and the model after `pause`.
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { readCue(text); return }
-        let version = noteVersion, clock = self.clock, pause = tuning.pause
+        let version = noteVersion, clock = self.clock
+        let cuePause = min(tuning.cuePause, tuning.pause)
+        let extraPause = tuning.pause - cuePause
         pending = Task { [weak self] in
-            do { try await clock.sleep(for: pause) } catch { return }
-            await self?.paused(text, version: version)
+            do { try await clock.sleep(for: cuePause) } catch { return }
+            guard let self, self.applyCueIfCurrent(text, version: version) else { return }
+            if extraPause > .zero {
+                do { try await clock.sleep(for: extraPause) } catch { return }
+            }
+            await self.paused(text, version: version)
         }
+    }
+
+    private func applyCueIfCurrent(_ text: String, version: Int) -> Bool {
+        guard version == noteVersion, !manual, !sent else { return false }
+        readCue(text)
+        return true
     }
 
     /// Eval: waits for the read of the note after its pause.
@@ -517,20 +547,34 @@ public final class RouterSession {
         }
     }
 
-    /// The note rested: its cue counts, and the model reads it when its answer may still change
-    /// the route.
+    /// The note rested: the model reads it when its answer may still change the route and enough
+    /// new words arrived since the last read.
     private func paused(_ text: String, version: Int) async {
         guard version == noteVersion, !manual, !sent else { return }
-        readCue(text)
         // The note is weighed against the anchor: before it is back, only a cue counts. It is
         // read again when the anchor comes.
-        guard intent == nil, earlyOutcome != nil, mayChange, let s = selection,
-              text.split(whereSeparator: \.isWhitespace).count >= tuning.minWords else { return }
+        guard intent == nil, earlyOutcome != nil, mayChange, !modelBlocked,
+              noteCalls < tuning.maxNoteCalls, let s = selection else { return }
+        let words = Self.normalizedWords(text)
+        guard words.count >= tuning.minWords, enoughNoteChange(words) else { return }
         // "Should I send this?" says nothing about where it goes: no read, the anchor stays.
         guard RouterIntent.carriesRoute(text) else {
-            Router.log.note("note not read: no word that names a place, words=\(text.split(whereSeparator: \.isWhitespace).count)")
+            Router.log.note("note not read: no word that names a place, words=\(words.count)")
             return
         }
+        if let lastAt = lastNoteCallAt {
+            let elapsed = clock.now().timeIntervalSince(lastAt)
+            let interval = tuning.minNoteInterval.seconds
+            if elapsed < interval {
+                let wait = interval - max(elapsed, 0)
+                do { try await clock.sleep(for: .milliseconds(Int((wait * 1000).rounded()))) } catch { return }
+                guard version == noteVersion, !manual, !sent, intent == nil, mayChange, !modelBlocked,
+                      noteCalls < tuning.maxNoteCalls else { return }
+            }
+        }
+        noteCalls += 1
+        lastReadWords = words
+        lastNoteCallAt = clock.now()
         var with = s
         with.comment = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let (model, chats, last, now) = (self.model, sentChats ?? self.chats, lastOpened, clock.now())
@@ -546,6 +590,17 @@ public final class RouterSession {
         noteScores = RouterPrior.scores(of: a)
         setPrior(RouterPrior(scores: RouterPrior.merged(anchorScores, noteScores), chosen: prior.chosen))
         weigh(a)
+    }
+
+    private func enoughNoteChange(_ words: [String]) -> Bool {
+        guard !lastReadWords.isEmpty else { return true }
+        let common = zip(lastReadWords, words).prefix { $0 == $1 }.count
+        let delta = (lastReadWords.count - common) + (words.count - common)
+        return delta >= tuning.minWordDelta
+    }
+
+    private static func normalizedWords(_ text: String) -> [String] {
+        text.split(whereSeparator: \.isWhitespace).map { $0.lowercased() }
     }
 
     /// Whether an answer to the note may still change the route with no cue.
@@ -736,6 +791,12 @@ public final class RouterSession {
                 """)
             Router.log.note("\(stage) \(Self.verdictFacts(a, lastOpened: lastOpened))")
         case .failure(let f):
+            switch f {
+            case .http(429, _), .refused:
+                modelBlocked = true
+            default:
+                break
+            }
             onModelResult?(f)
             Router.log.note("\(stage) failed: \(f.description)")
         }
