@@ -464,7 +464,7 @@ final class SettingsModel {
                 )
                 guard !Task.isCancelled else { return }
                 self.phonePairingBundle = bundle
-                self.phonePairingQR = PhonePairing.qrImage(for: bundle.payloadURL)
+                self.phonePairingQR = PhonePairing.qrImage(for: bundle.qrPayloadURL)
                 self.phonePairingError = nil
             } catch {
                 guard !Task.isCancelled else { return }
@@ -523,14 +523,17 @@ final class SettingsModel {
             ),
         ]
         let url = PhonePairing.pairingURL(codes: codes, openRouterKey: nil, routeRules: nil)
+        let qrURL = PhonePairing.pairingURL(codes: codes, openRouterKey: nil, routeRules: nil, compact: true)
         phonePairingBundle = PhonePairing.IssuedBundle(
             codes: codes,
             skipped: [],
             includesRoutingKey: true,
             includesRoutingRules: true,
-            payloadURL: url
+            payloadURL: url,
+            qrPayloadURL: qrURL,
+            rulesInLinkOnly: false
         )
-        phonePairingQR = PhonePairing.qrImage(for: url)
+        phonePairingQR = PhonePairing.qrImage(for: qrURL)
     }
 
     init(store: Store, updater: Updater, ui: OverlayUIState, actions: Actions) {
@@ -1180,7 +1183,7 @@ private struct PhonePairingCard: View {
                 HStack(spacing: 14) {
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
                         .fill(.white.opacity(0.06))
-                        .frame(width: 176, height: 176)
+                        .frame(width: 200, height: 200)
                         .overlay(ProgressView().controlSize(.small))
                     VStack(alignment: .leading, spacing: 4) {
                         Text("Making a one-time code…").font(.system(size: 13, weight: .medium))
@@ -1215,6 +1218,11 @@ private struct PhonePairingCard: View {
                             Text(expired ? "Code expired." : "One-time code · \(Self.countdown(remaining))")
                                 .font(.system(size: 11).monospacedDigit())
                                 .foregroundStyle(expired ? Color.orange : Color.secondary)
+                            if bundle.rulesInLinkOnly {
+                                Text("Custom routing rules are too long for QR. Use Copy link to include them.")
+                                    .font(.system(size: 11)).foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
                             if !bundle.skipped.isEmpty {
                                 Text("Could not reach \(bundle.skipped.joined(separator: ", ")).")
                                     .font(.system(size: 11)).foregroundStyle(.orange)
@@ -1252,7 +1260,7 @@ private struct PhonePairingCard: View {
                 .interpolation(.none)
                 .resizable()
                 .scaledToFit()
-                .padding(9)
+                .padding(4)
                 .opacity(expired ? 0.28 : 1)
             if expired {
                 Text("Expired")
@@ -1262,7 +1270,7 @@ private struct PhonePairingCard: View {
                     .background(Capsule().fill(.black.opacity(0.78)))
             }
         }
-        .frame(width: 176, height: 176)
+        .frame(width: 200, height: 200)
     }
 
     private static func countdown(_ seconds: Int) -> String {
