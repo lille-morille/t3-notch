@@ -187,7 +187,14 @@ enum RouteStableCheck {
         }
         let prior = session.prior.scores.mapValues { ($0 * 100).rounded() / 100 }
         // A late answer: the note's read starts, then ⏎ comes before its answer.
-        if late { for _ in 0..<20 { await Task.yield() } }
+        if late {
+            // Yielding a fixed number of times can send before the detached
+            // model task even starts. Wait for the request, never its answer.
+            let deadline = ContinuousClock.now + .seconds(1)
+            while model.noteCalls.count == 0 && ContinuousClock.now < deadline {
+                try? await Task.sleep(for: .milliseconds(1))
+            }
+        }
         let to = await session.send(note: final).value
         var note = ""
         if let seconds = c.lateSeconds {
