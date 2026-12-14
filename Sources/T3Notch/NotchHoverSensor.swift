@@ -43,7 +43,8 @@ final class NotchHoverSensor {
 
     private func rebuild() {
         let rects = active ? NSScreen.screens.compactMap(Self.rect(for:)) : []
-        guard rects != windows.map(\.frame) else { return }
+        // Waking the same display can leave the old frames but no live sensor.
+        guard rects != windows.map(\.frame) || windows.contains(where: { !$0.isVisible }) else { return }
         windows.forEach { $0.orderOut(nil) }
         windows = rects.map(makeWindow)
         // A pointer that is on a notch already gets no mouse-entered event, and one that was on
@@ -54,6 +55,7 @@ final class NotchHoverSensor {
     private func makeWindow(_ rect: NSRect) -> NSPanel {
         let w = NotchPanel()
         w.allowsKey = false
+        w.canHide = false
         w.level = .statusBar // under the dot's ear, which is one level up
         w.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
         // Set false on purpose: so the clear window still takes the pointer.
@@ -76,8 +78,9 @@ final class NotchHoverSensor {
         }
         NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification,
                                                object: nil, queue: .main, using: update)
-        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification,
-                                                          object: nil, queue: .main, using: update)
+        for name in [NSWorkspace.activeSpaceDidChangeNotification, NSWorkspace.screensDidWakeNotification] {
+            NSWorkspace.shared.notificationCenter.addObserver(forName: name, object: nil, queue: .main, using: update)
+        }
     }
 }
 

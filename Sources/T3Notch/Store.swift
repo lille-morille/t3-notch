@@ -181,7 +181,7 @@ final class Store {
     @ObservationIgnored private(set) var routeIndex = RouteIndex()
     /// Routing's caches (`routeCandidates`, `routeNewChats`), each with what it was made from.
     @ObservationIgnored var routeLatestCache: (revision: Int, keys: [String])?
-    @ObservationIgnored var routeChatsCache: (version: Int, lastOpened: String, chats: [RouteChat])?
+    @ObservationIgnored var routeChatsCache: (version: Int, lastOpened: String, until: Double, chats: [RouteChat])?
     /// Each candidate chat's latest message, which the shell rows no longer carry (`RouteMessages`).
     @ObservationIgnored let routeMessages = RouteMessages()
     /// Which chat works on which app (`RouteFootprintIndex`), kept on disk with mode 600.
@@ -1419,7 +1419,7 @@ if doneElsewhere.count >= 2 { return DotCause(words: "\(doneElsewhere.count) cha
     private(set) var shellVersion = 0
     @ObservationIgnored private var sidebarCache: (version: Int, rows: [JSON])?
     /// The ⌘K list's cache (`pickerRows(query:prior:)`), the search index and the picks.
-    @ObservationIgnored var pickerCache: (version: Int, query: String, prior: Int, rows: [JSON])?
+    @ObservationIgnored var pickerCache: (version: Int, query: String, prior: Int, until: Double, rows: [JSON])?
     @ObservationIgnored var searchIndexCache: (version: Int, index: ChatSearch.Index)?
     @ObservationIgnored var searchPicksCache: [String: ChatSearch.Pick]?
 

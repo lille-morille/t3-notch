@@ -34,6 +34,8 @@ enum ChatSearch {
         var section: Section
         /// The place in T3's sidebar order (`Store.sidebarThreads`); archived chats after.
         var order: Int
+        /// End of a settled chat's follow-up window. Text search still finds it.
+        var routeUntil: Double?
     }
 
     enum State: Int, Codable, Sendable {
@@ -478,7 +480,8 @@ enum ChatSearch {
             guard c.hasPrior else {
                 return open.sorted { docs[$0].order < docs[$1].order }.prefix(limit).map { Hit(doc: $0, score: 0) }
             }
-            let scored = open.map { (i: $0, s: context(docs[$0], c, weights: w)) }
+            let suggested = open.filter { docs[$0].key == c.current || (docs[$0].routeUntil ?? .infinity) > c.now }
+            let scored = suggested.map { (i: $0, s: context(docs[$0], c, weights: w)) }
             return scored.sorted { $0.s != $1.s ? $0.s > $1.s : docs[$0.i].order < docs[$1.i].order }
                 .prefix(limit).map { Hit(doc: $0.i, score: $0.s) }
         }

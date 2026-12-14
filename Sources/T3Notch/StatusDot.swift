@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import os
 
 /// A small dot that shows the target thread's status while the overlay is hidden. Clicking it
 /// opens the overlay.
@@ -20,6 +21,7 @@ import SwiftUI
 /// does, and for a few seconds the title of a chat that finished (`chatFinished`).
 @MainActor
 final class StatusDotController {
+    private let log = Logger(subsystem: Bundle.main.bundleIdentifier ?? "dev.t3notch.app", category: "notch")
     private let panel: NotchPanel
     private let store: Store
     private let ui: OverlayUIState
@@ -34,13 +36,13 @@ final class StatusDotController {
         self.onClick = onClick
         panel = NotchPanel()
         panel.allowsKey = false
+        panel.canHide = false
         panel.level = .statusBar + 1
         panel.ignoresMouseEvents = true
         let host = NSHostingView(rootView: EarView(store: store, ui: ui))
         host.sizingOptions = []
         panel.contentView = host
         place()
-        panel.orderFrontRegardless()
         NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification,
                                                object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.place() }
@@ -134,15 +136,15 @@ final class StatusDotController {
     private var fullscreenTimer: Timer?
 
     /// Re-checks on space and app switches (entering fullscreen moves to a new space),
-    /// and every 2s as a fallback for apps that fill the screen without a new space.
+    /// and every 5s as a fallback for apps that fill the screen without a new space.
     private func watchFullscreen() {
         let center = NSWorkspace.shared.notificationCenter
         for name in [NSWorkspace.activeSpaceDidChangeNotification, NSWorkspace.didActivateApplicationNotification] {
             center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated {
-                    self?.checkFullscreen()
+                    self?.refreshDisplay()
                     // The fullscreen animation takes a moment; look again once it settles.
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { self?.checkFullscreen() }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { self?.refreshDisplay() }
                 }
             }
         }
@@ -151,10 +153,10 @@ final class StatusDotController {
             MainActor.assumeIsolated { self?.setFullscreenTimer(false) }
         }
         center.addObserver(forName: NSWorkspace.screensDidWakeNotification, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.setFullscreenTimer(true); self?.checkFullscreen() }
+            MainActor.assumeIsolated { self?.setFullscreenTimer(true); self?.refreshDisplay() }
         }
         setFullscreenTimer(true)
-        checkFullscreen()
+        refreshDisplay()
     }
 
     private func setFullscreenTimer(_ on: Bool) {
@@ -165,17 +167,24 @@ final class StatusDotController {
         // front app (a slideshow that starts). Spaces and app changes are checked at once.
         // Each check reads the window list from the window server, a few ms.
         let timer = Timer(timeInterval: 5, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.checkFullscreen() }
+            MainActor.assumeIsolated { self?.refreshDisplay() }
         }
         timer.tolerance = 1
         RunLoop.main.add(timer, forMode: .common)
         fullscreenTimer = timer
     }
 
-    private func checkFullscreen() {
+    private func refreshDisplay() {
         let screen = Self.dotScreen
         let now = Spaces.isFullscreenSpace(on: screen) || Self.isFullscreen(on: screen)
-        if ui.notchScreenFullscreen != now { ui.notchScreenFullscreen = now }
+        if ui.notchScreenFullscreen != now {
+            ui.notchScreenFullscreen = now
+            log.notice("fullscreen on notch display: \(now, privacy: .public)")
+        }
+        // AppKit can order a panel out without changing the screen or the chat.
+        // Check the canvas and its separate click targets on the existing display timer.
+        if !panel.isVisible { log.notice("restoring the notch canvas") }
+        place()
     }
 
     /// True when another app is fullscreen on this screen. That shows up in the window
@@ -238,6 +247,7 @@ final class StatusDotController {
         let frame = NSRect(x: notch.midX - canvas.width / 2, y: notch.maxY - canvas.height, width: canvas.width, height: canvas.height)
         // Each frame set is a window server round trip: only when the frame changes.
         if panel.frame != frame { panel.setFrame(frame, display: true) }
+        if !panel.isVisible { panel.orderFrontRegardless() }
         updateHits()
     }
 
@@ -246,7 +256,7 @@ final class StatusDotController {
         let spec = EarView.spec(store: store, ui: ui)
         let rects = ui.mode == .hidden ? spec.hitRects(notchRect: NotchGeometry.forScreen(Self.dotScreen).notchRect) : []
         hits.set(rects)
-        if rects.isEmpty { pointerMoved(over: false) }
+        if rects.isEmpty && layout.hovering { pointerMoved(over: false) }
     }
 
     /// The ear's window, for `--ear-check`.
@@ -343,6 +353,7 @@ final class EarHitArea {
     private func makeWindow() -> NotchPanel {
         let w = NotchPanel()
         w.allowsKey = false
+        w.canHide = false
         w.level = .statusBar + 1 // over the notch's hover sensor, as the ear was
         w.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
         // Set false on purpose: so the clear window still takes the pointer.

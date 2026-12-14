@@ -11,9 +11,11 @@ import Foundation
 @MainActor
 struct RouteIndex {
     struct Row: Equatable {
-        /// The later of when the chat was opened and its latest activity, in ms.
+        /// Active chats sort by latest open or activity. Settled chats sort by follow-up expiry.
         var recent: Double
         var activity: Double
+        /// Epoch ms. Only settled chats expire from automatic suggestions.
+        var routeUntil: Double?
         var project: String
         /// The chat list shows it: not a subagent's chat, not archived or deleted.
         var listed: Bool
@@ -36,7 +38,7 @@ struct RouteIndex {
         }
         rows[key] = new
         if old?.recent != new?.recent || old?.activity != new?.activity || old?.project != new?.project
-            || old?.listed != new?.listed { revision &+= 1 }
+            || old?.routeUntil != new?.routeUntil || old?.listed != new?.listed { revision &+= 1 }
     }
 
     mutating func reset(_ all: [String: JSON]) {
@@ -50,20 +52,28 @@ struct RouteIndex {
         let activity = Store.activityMs(t) ?? 0
         let gone = !t["archivedAt"].isNull || !t["deletedAt"].isNull
         let title = t["title"].string?.trimmingCharacters(in: .whitespaces)
-        return Row(recent: max(t["opens"]["openedAt"].double ?? 0, activity), activity: activity,
+        // A recent follow-up needs both recent work and a recent settlement. Merely
+        // viewing an old chat, or settling a backlog today, must not revive it.
+        let settled = t["settledOverride"].string == "settled"
+        let until = settled ? min(activity, t["settledAt"].epochMs ?? activity) + 30 * 60_000 : nil
+        return Row(recent: until ?? max(t["opens"]["openedAt"].double ?? 0, activity), activity: activity,
+                   routeUntil: until,
                    project: Store.projectKey(for: t), listed: Store.listed(t),
                    title: gone || title?.isEmpty != false ? nil : title)
     }
 
-    /// The `count` listed chats with the latest `recent`, latest first.
+    /// Active chats first. Expired rows always trail eligible rows, so we can
+    /// cache the top keys and apply the clock to those alone at selection time.
     func latest(_ count: Int) -> [String] {
-        var top: [(key: String, at: Double)] = []
+        typealias Item = (key: String, active: Bool, at: Double)
+        var top: [Item] = []
         top.reserveCapacity(count + 1)
-        func before(_ a: (key: String, at: Double), _ b: (key: String, at: Double)) -> Bool {
-            a.at != b.at ? a.at > b.at : a.key < b.key
+        func before(_ a: Item, _ b: Item) -> Bool {
+            if a.active != b.active { return a.active }
+            return a.at != b.at ? a.at > b.at : a.key < b.key
         }
         for (key, r) in rows where r.listed {
-            let item = (key: key, at: r.recent)
+            let item = (key: key, active: r.routeUntil == nil, at: r.recent)
             if top.count == count, let last = top.last, !before(item, last) { continue }
             let i = top.firstIndex { before(item, $0) } ?? top.endIndex
             top.insert(item, at: i)
