@@ -7,7 +7,17 @@ import Foundation
 enum RouteStableCheck {
     struct Chat: Decodable { var key: String; var title: String; var project: String? }
     struct Range: Decodable { var from: Int; var to: Int; var p: [String: Double] }
+    struct ShellChat: Decodable {
+        var id: String
+        var title: String
+        var activeMinutesAgo: Double
+        var settledMinutesAgo: Double?
+        var openedMinutesAgo: Double?
+    }
     struct Case: Decodable {
+        /// Exercise the Mac candidate index before the shared router.
+        var shell: [ShellChat]?
+        var candidates: [String]?
         var name: String
         var lastOpened: String
         var anchor: [String: Double]
@@ -82,6 +92,7 @@ enum RouteStableCheck {
         guard let data = try? Data(contentsOf: url), let file = try? JSONDecoder().decode(File.self, from: data) else {
             print("route-stable-check: cannot read \(url.path)"); return 2
         }
+        Store.demo = true
         let chats = file.chats.map { RouteChat(key: $0.key, title: $0.title, project: $0.project, projectKey: $0.project) }
         var titles: [String] = []
         for t in file.chats.compactMap(\.project) + (file.projects ?? []) where !titles.contains(t) { titles.append(t) }
@@ -89,9 +100,12 @@ enum RouteStableCheck {
         var failed = 0
         for c in file.cases {
             let news = (c.newChats ?? []).map { RouteChat(key: ChatKey.newChat(project: $0), title: $0, isNew: true) }
-            let (shown, landed, note, prior) = await type(c, chats: chats + news, projects: projects)
+            let options = c.shell.map { candidates($0, last: c.lastOpened) } ?? chats
+            let (shown, landed, note, prior) = await type(c, chats: options + news, projects: projects)
+            let optionsOK = c.candidates.map { $0 == options.map(\.key) } ?? true
+            if !optionsOK { print("unexpected candidates: \(options.map(\.key))") }
             let priorOK = c.prior.map { $0 == prior } ?? true
-            let ok = shown == c.shown && landed == c.landed && priorOK
+            let ok = shown == c.shown && landed == c.landed && priorOK && optionsOK
             if !ok { failed += 1 }
             let priorLine = c.prior == nil ? "" : ", prior \(Self.line(prior))" + (priorOK ? "" : " (expected \(Self.line(c.prior ?? [:])))")
             print("\(ok ? "PASS" : "FAIL") \(c.name): shown \(shown.joined(separator: " → ")), landed \(landed)"
@@ -99,6 +113,25 @@ enum RouteStableCheck {
         }
         print("---\n\(file.cases.count - failed) of \(file.cases.count) passed")
         return failed == 0 ? 0 : 1
+    }
+
+    @MainActor
+    static func candidates(_ rows: [ShellChat], last: String) -> [RouteChat] {
+        let store = Store()
+        store.demoConnect()
+        let now = Date().timeIntervalSince1970 * 1000
+        func stamp(_ minutes: Double) -> JSON { .number(now - minutes * 60_000) }
+        let chats: [JSON] = rows.map { row in
+            ["id": .string(row.id), "projectId": "p", "title": .string(row.title), "status": "idle",
+             "latestUserMessageAt": stamp(row.activeMinutesAgo),
+             "opens": ["openedAt": row.openedMinutesAgo.map(stamp) ?? .null],
+             "settledAt": row.settledMinutesAgo.map(stamp) ?? .null,
+             "settledOverride": row.settledMinutesAgo == nil ? .null : "settled"]
+        }
+        store.demoApply(["kind": "snapshot", "snapshot": [
+            "snapshotSequence": .number(1), "threads": .array(chats),
+            "projects": [["id": "p", "title": "Garden", "workspaceRoot": "/tmp/garden"]]]])
+        return store.routeCandidates(lastOpened: last)
     }
 
     static func line(_ p: [String: Double]) -> String {

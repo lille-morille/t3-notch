@@ -27,6 +27,40 @@
   ],
   "cases": [
     {
+      "name": "a settled orchestrator cannot reclaim a reused preview from the active orchestrator",
+      "shell": [
+        { "id": "old", "title": "Garden Orchestrator (preview)", "activeMinutesAgo": 150, "settledMinutesAgo": 120, "openedMinutesAgo": 0 },
+        { "id": "current", "title": "Garden Orchestrator", "activeMinutesAgo": 1 },
+        { "id": "other", "title": "Garden Docs", "activeMinutesAgo": 5 },
+        { "id": "done", "title": "Garden Orchestrator (handoff)", "activeMinutesAgo": 200, "settledMinutesAgo": 2 }
+      ],
+      "candidates": ["demo/current", "demo/other"],
+      "lastOpened": "demo/current",
+      "anchor": { "demo/current": 0.95, "demo/other": 0.05 },
+      "footprints": { "demo/old": [{ "role": "command", "text": "pnpm dev --port 5188", "hoursAgo": 3 }] },
+      "host": "localhost:5188",
+      "note": "",
+      "shown": ["demo/current"],
+      "landed": "demo/current"
+    },
+    {
+      "name": "prefer active orchestrators in activity order but allow a fresh follow-up and an explicit choice",
+      "shell": [
+        { "id": "older", "title": "Garden Orchestrator (review)", "activeMinutesAgo": 90 },
+        { "id": "fresh", "title": "Garden Orchestrator (deploy)", "activeMinutesAgo": 3, "settledMinutesAgo": 1 },
+        { "id": "current", "title": "Garden Orchestrator", "activeMinutesAgo": 8 },
+        { "id": "old", "title": "Garden Orchestrator (previous)", "activeMinutesAgo": 320, "settledMinutesAgo": 120 },
+        { "id": "docs", "title": "Garden Docs", "activeMinutesAgo": 60 }
+      ],
+      "lastOpened": "demo/docs",
+      "candidates": ["demo/docs", "demo/current", "demo/older", "demo/fresh"],
+      "anchor": { "demo/current": 0.97, "demo/docs": 0.03 },
+      "note": "",
+      "choose": "demo/old",
+      "shown": ["demo/current"],
+      "landed": "demo/old"
+    },
+    {
       "name": "anchor right, unrelated note keeps it",
       "lastOpened": "a",
       "anchor": {

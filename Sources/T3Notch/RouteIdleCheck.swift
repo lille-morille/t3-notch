@@ -72,6 +72,7 @@ enum RouteIdleCheck {
             "createdAt": .string(stamp), "updatedAt": .string(stamp), "latestUserMessageAt": .string(stamp),
             "latestRunStartedAt": .string(stamp), "latestRunCompletedAt": .string(stamp),
             "status": "idle", "activityRunStatus": "idle", "deletedAt": .null, "archivedAt": .null,
+            "settledOverride": i > 200 ? "settled" : .null,
             "settledAt": i > 200 ? .string(stamp) : .null, "pinnedAt": .null, "branch": .string("feat/part-\(i % 37)"),
             "opens": ["openedAt": .number(at.timeIntervalSince1970 * 1000 - 60_000)],
             "latestVisibleMessage": ["text": .string(text), "updatedAt": .string(stamp)],
@@ -153,7 +154,7 @@ enum RouteIdleCheck {
         }
         busy.stop()
         // The index, kept per changed chat, gives what a pass through every chat gives.
-        var failures = sameAsFullPass(store) + (linkFailure.map { [$0] } ?? [])
+        var failures = sameAsFullPass(store) + settlementChanges() + (linkFailure.map { [$0] } ?? [])
         for (name, v) in [("start", starts), ("pick", picks), ("send", sends)] {
             let cpu = v.map(\.cpu).sorted(), awake = v.map(\.awake).sorted()
             let p90 = cpu[min(cpu.count - 1, cpu.count * 9 / 10)]
@@ -166,6 +167,42 @@ enum RouteIdleCheck {
         return failures.isEmpty ? 0 : 1
     }
 
+    /// A cached suggestion must expire without a shell update. A manual selection
+    /// and a later return to the active list must still work.
+    private static func settlementChanges() -> [String] {
+        let store = Store()
+        store.demoConnect()
+        let now = Date(), stamp = now.timeIntervalSince1970 * 1000
+        let current = "demo/current", other = "demo/other"
+        let active: JSON = ["id": "current", "title": "Orchestrator", "projectId": "p", "latestUserMessageAt": .number(stamp)]
+        var row: [String: JSON] = ["id": "other", "title": "Previous orchestrator", "projectId": "p",
+            "latestUserMessageAt": .number(stamp), "settledAt": .number(stamp), "settledOverride": "settled"]
+        store.demoApply(["kind": "snapshot", "snapshot": ["snapshotSequence": .number(1), "threads": [active, .object(row)],
+            "projects": [["id": "p", "title": "Garden", "workspaceRoot": "/tmp/garden"]]]])
+        store.focusedThreadId = current
+        var failures: [String] = []
+        let recent = store.routeCandidates(lastOpened: current, now: now)
+        if recent.last?.key != other || recent.last?.status != "settled" { failures.append("missing fresh follow-up") }
+        let later = now.addingTimeInterval(1801)
+        if store.routeCandidates(lastOpened: current, now: later).map(\.key) != [current] { failures.append("stale cached route") }
+        if store.routeCandidates(lastOpened: other, now: later).first?.key != other { failures.append("lost explicit target") }
+        row["settledAt"] = .number(stamp - 3_600_000)
+        func update() { store.demoApply(["kind": "thread.updated", "location": "active", "thread": .object(row)]) }
+        update()
+        let prior = SearchPrior.make(RouterPrior(scores: [other: 1], chosen: [other]))
+        if store.pickerRows(query: "", prior: prior).contains(where: { $0["key"].string == other }) {
+            failures.append("an old pick revived a settled suggestion")
+        }
+        if !store.pickerRows(query: "previous", prior: prior).contains(where: { $0["key"].string == other }) {
+            failures.append("settled chat missing in text search")
+        }
+        row["settledOverride"] = .null
+        row["settledAt"] = .null
+        update()
+        if !store.routeCandidates(lastOpened: current).contains(where: { $0.key == other }) { failures.append("lost reactivated chat") }
+        return failures
+    }
+
     /// The routing index against passes through every chat, as routing made them before it:
     /// the candidate list, the new-chat projects' order and the chat a T3 Code window names.
     private static func sameAsFullPass(_ store: Store) -> [String] {
@@ -174,8 +211,10 @@ enum RouteIdleCheck {
         for last in [ChatKey.make("demo", "t0"), ChatKey.make("linked", "t1001"), ChatKey.make("linked", "t2999")] {
             func recent(_ t: JSON) -> Double { max(t["opens"]["openedAt"].double ?? 0, Store.activityMs(t) ?? 0) }
             let all = store.sidebarThreads
+            // The fixture has more than a full page of active chats. None of
+            // the settled rows can displace one, even after a new run.
             var keys = all.filter { $0["key"].string == last }.compactMap { $0["key"].string }
-            for t in all.sorted(by: { recent($0) > recent($1) }) where keys.count < Router.maxChats {
+            for t in all.filter({ $0["settledOverride"].string != "settled" }).sorted(by: { recent($0) > recent($1) }) where keys.count < Router.maxChats {
                 if let k = t["key"].string, k != last { keys.append(k) }
             }
             if store.routeCandidates(lastOpened: last).map(\.key) != keys { out.append("the candidate list differs for \(last)") }

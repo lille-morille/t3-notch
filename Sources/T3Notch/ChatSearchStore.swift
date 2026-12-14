@@ -50,7 +50,8 @@ extension Store {
             return ChatSearch.Doc(
                 key: t["key"].string ?? "", title: t["title"].string ?? "", project: projectTitle(for: t) ?? "",
                 machine: t["environmentLabel"].string ?? "", activity: Self.activityMs(t) ?? 0,
-                visited: t["lastVisitedAt"].epochMs, state: Self.searchState(t), section: section, order: i)
+                visited: t["lastVisitedAt"].epochMs, state: Self.searchState(t), section: section, order: i,
+                routeUntil: routeIndex.rows[t["key"].string ?? ""]?.routeUntil)
         }
     }
 
@@ -71,7 +72,8 @@ extension Store {
     /// (`hlTitle`, `hlProject`: character ranges as pairs). Cached per chat list, text and prior.
     func pickerRows(query: String, prior: SearchPrior? = nil) -> [JSON] {
         let priorId = prior?.id ?? 0
-        if let c = pickerCache, c.version == shellVersion, c.query == query, c.prior == priorId { return c.rows }
+        let now = Date().timeIntervalSince1970 * 1000
+        if let c = pickerCache, c.version == shellVersion, c.query == query, c.prior == priorId, now < c.until { return c.rows }
         let index = searchIndex
         let started = ContinuousClock.now
         let hits = ChatSearch.rank(query, in: index, context: searchContext(prior), weights: Self.searchWeights)
@@ -83,7 +85,8 @@ extension Store {
             if !h.project.isEmpty { row["hlProject"] = .array(h.project.map { .array([.number(Double($0.lowerBound)), .number(Double($0.upperBound))]) }) }
             return .object(row)
         } + newChatRows(query: query) // after the chats: a new chat in each project found
-        pickerCache = (shellVersion, query, priorId, rows)
+        let until = hits.compactMap { index.docs[$0.doc].routeUntil }.filter { $0 > now }.min() ?? .infinity
+        pickerCache = (shellVersion, query, priorId, until, rows)
         return rows
     }
 

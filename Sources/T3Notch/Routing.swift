@@ -232,9 +232,10 @@ extension Store {
     /// The chats the model chooses from (`Router.candidates`): the last opened one, then the most
     /// recently opened or active ones. From the routing index, and kept until a chat changes
     /// (`routeChatsCache`): a select start goes through no list of all chats.
-    func routeCandidates(lastOpened: String) -> [RouteChat] {
+    func routeCandidates(lastOpened: String, now: Date = Date()) -> [RouteChat] {
+        let ms = now.timeIntervalSince1970 * 1000
         let version = shellVersion
-        if let c = routeChatsCache, c.version == version, c.lastOpened == lastOpened { return c.chats }
+        if let c = routeChatsCache, c.version == version, c.lastOpened == lastOpened, ms < c.until { return c.chats }
         let index = routeIndex
         let latest: [String]
         if let c = routeLatestCache, c.revision == index.revision { latest = c.keys }
@@ -243,9 +244,11 @@ extension Store {
             latest = index.latest(Router.maxChats + 1)
             routeLatestCache = (index.revision, latest)
         }
-        let keys = Router.candidates(lastOpened: lastOpened, listed: index.rows[lastOpened]?.listed == true, latest: latest)
+        // An explicitly opened chat is always a valid destination. Check expiry
+        // before the model, local ownership matches and saved corrections run.
+        let eligible = latest.filter { (index.rows[$0]?.routeUntil ?? .infinity) > ms }
+        let keys = Router.candidates(lastOpened: lastOpened, listed: index.rows[lastOpened]?.listed == true, latest: eligible)
         let rows = threads
-        let now = Date()
         let chats = keys.compactMap { key -> RouteChat? in
             guard let t = rows[key] else { return nil }
             let row = ThreadRow(thread: t, project: project(for: t), now: now)
@@ -255,11 +258,12 @@ extension Store {
                 worktreePath: t["worktreePath"].string, workspaceRoot: project(for: t)?["workspaceRoot"].string,
                 openedAt: t["opens"]["openedAt"].double.map { Date(timeIntervalSince1970: $0 / 1000) },
                 activityAt: Store.activityMs(t).map { Date(timeIntervalSince1970: $0 / 1000) },
-                status: row.status?.0 ?? (t["settledAt"].isNull ? nil : "settled"),
+                status: index.rows[key]?.routeUntil != nil ? "settled" : row.status?.0,
                 lastMessage: t["latestVisibleMessage"]["text"].string,
                 lastMessageAt: t["latestVisibleMessage"]["updatedAt"].epochMs.map { Date(timeIntervalSince1970: $0 / 1000) })
         }
-        routeChatsCache = (version, lastOpened, chats)
+        let until = eligible.compactMap { index.rows[$0]?.routeUntil }.min() ?? .infinity
+        routeChatsCache = (version, lastOpened, until, chats)
         return chats
     }
 }
