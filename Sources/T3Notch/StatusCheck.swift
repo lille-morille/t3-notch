@@ -54,6 +54,7 @@ enum StatusCheck {
         failures += await childWaits(store, panel, dir)
         failures += await finishedUnseen(store, panel, dir)
         failures += await snoozeEnds(store)
+        failures += await windowRecovery(panel, dot)
         let text = failures.isEmpty ? "status check passed\n" : failures.map { "FAIL: \($0)" }.joined(separator: "\n") + "\n"
         try? text.write(to: dir.appendingPathComponent("status.txt"), atomically: true, encoding: .utf8)
         print(text, terminator: "")
@@ -291,6 +292,38 @@ enum StatusCheck {
         if store.snoozeTimerAtForCheck != nil { failures.append("snooze: a timer is left with no snooze") }
         for id in ["z1", "z2"] { remove(store, id) }
         say("snooze: the ear and the top row count each chat at its snooze end, one timer at a time")
+        return failures
+    }
+
+    /// A Space switch or wake can leave a window off screen even if the display
+    /// and the chat did not change. Exercise the real panels with no mouse input.
+    private static func windowRecovery(_ panel: PanelController, _ dot: StatusDotController) async -> [String] {
+        guard panel.mode == .hidden, dot.visibleForCheck else { return ["recovery: expected the closed notch"] }
+        let sensor = NotchHoverSensor()
+        sensor.setActive(true)
+        defer { sensor.setActive(false) }
+        let center = NSWorkspace.shared.notificationCenter
+        let frame = dot.panelForCheck.frame
+        let hits = dot.hitWindowsForCheck.map(\.frame)
+        let sensors = sensor.rectsForCheck
+        var failures: [String] = []
+        for event in [NSWorkspace.screensDidWakeNotification, NSWorkspace.activeSpaceDidChangeNotification] {
+            dot.panelForCheck.orderOut(nil)
+            dot.hitWindowsForCheck.forEach { $0.orderOut(nil) }
+            sensor.windowsForCheck.forEach { $0.orderOut(nil) }
+            center.post(name: event, object: NSWorkspace.shared)
+            await Task.yield()
+            if !dot.panelForCheck.isVisible || dot.panelForCheck.frame != frame { failures.append("recovery: missing dot after \(event.rawValue)") }
+            if dot.hitWindowsForCheck.map(\.frame) != hits { failures.append("recovery: missing clicks after \(event.rawValue)") }
+            if sensor.rectsForCheck != sensors || sensor.windowsForCheck.contains(where: { !$0.isVisible }) {
+                failures.append("recovery: missing hover after \(event.rawValue)")
+            }
+        }
+        panel.ui.dotHiddenByUser = true
+        center.post(name: NSWorkspace.screensDidWakeNotification, object: NSWorkspace.shared)
+        try? await Task.sleep(for: .milliseconds(100))
+        if dot.visibleForCheck || !dot.hitWindowsForCheck.isEmpty { failures.append("recovery: showed a hidden dot") }
+        panel.ui.dotHiddenByUser = false
         return failures
     }
 
