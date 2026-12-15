@@ -1,23 +1,30 @@
-import AppKit
+import Foundation
+import CoreGraphics
 import Vision
 
-// Text in the screen's picture: Vision's text recognition (run on this Mac only), the ink of
+// Text in the screen's picture: Vision's text recognition (run on device), the ink of
 // each word, and how lines make up a paragraph. The picker uses it where Accessibility has no
 // text (an image, a canvas, an app whose tree stays off); the eval uses it to find boxes that
 // cut a word.
 
-/// Vision's text recognition, run on this Mac only.
-enum ScreenText {
-    struct Line {
-        let frame: CGRect
-        let text: String
+/// Vision's text recognition, run on device.
+package enum ScreenText {
+    package struct Line: Sendable {
+        package let frame: CGRect
+        package let text: String
         /// A box per word, and its text.
-        let words: [CGRect]
-        var wordTexts: [String] = []
+        package let words: [CGRect]
+        package var wordTexts: [String] = []
+        package init(frame: CGRect, text: String, words: [CGRect], wordTexts: [String] = []) {
+            self.frame = frame
+            self.text = text
+            self.words = words
+            self.wordTexts = wordTexts
+        }
     }
 
     /// All the text in `image`, line by line (accurate recognition, no language correction).
-    static func text(in image: CGImage) -> String? {
+    package static func text(in image: CGImage) -> String? {
         let request = VNRecognizeTextRequest()
         request.recognitionLevel = .accurate
         request.usesLanguageCorrection = false
@@ -27,7 +34,7 @@ enum ScreenText {
     }
 
     /// The text lines in `image` (which shows `screen`), with a box per word, in global points.
-    static func lines(in image: CGImage, screen: CGRect, fast: Bool = false, region: CGRect? = nil) -> [Line] {
+    package static func lines(in image: CGImage, screen: CGRect, fast: Bool = false, region: CGRect? = nil) -> [Line] {
         var image = image, screen = screen
         if let region {
             // Only the region's pixels: Vision's time grows with the picture it reads.
@@ -69,13 +76,13 @@ enum ScreenText {
 
 /// The screen's picture in gray at full resolution, to find the ink in a box: the pixels that
 /// differ from the box's background (its most common gray along the edge).
-struct InkMap {
+package struct InkMap {
     let gray: [UInt8]
     let w: Int, h: Int
     let scale: CGFloat
     let screen: CGRect
 
-    init?(_ image: CGImage, screen: CGRect) {
+    package init?(_ image: CGImage, screen: CGRect) {
         let w = image.width, h = image.height
         guard w > 0, h > 0, screen.width > 0 else { return nil }
         self.w = w; self.h = h
@@ -129,7 +136,7 @@ struct InkMap {
     }
 
     /// The box of the ink inside `r` (grown by 2 pt), in global points, or nil when there is none.
-    func tight(_ r: CGRect) -> CGRect? {
+    package func tight(_ r: CGRect) -> CGRect? {
         let g = r.insetBy(dx: -2, dy: -2)
         let x0 = max(0, Int(((g.minX - screen.minX) * scale).rounded(.down))), x1 = min(w - 1, Int(((g.maxX - screen.minX) * scale).rounded(.up)))
         let y0 = max(0, Int(((g.minY - screen.minY) * scale).rounded(.down))), y1 = min(h - 1, Int(((g.maxY - screen.minY) * scale).rounded(.up)))
@@ -182,13 +189,13 @@ struct InkMap {
 
 
 /// How recognized lines make up the text unit under a point.
-enum TextLayout {
+package enum TextLayout {
     /// Vision's lines as runs of text, cut by their ink (`ink`): a line splits where the gap
     /// between two glyphs is wider than 0.8 of its height (separate items on one row: a menu
     /// bar's icons and clock, the links of a page's header), and its words are the ink between
     /// gaps of a fifth of its height. A lone symbol at the start or end (an icon Vision reads as
     /// "•" or ">") is dropped. Without the ink, Vision's boxes as they are.
-    static func runs(_ lines: [ScreenText.Line], ink: InkMap?) -> [ScreenText.Line] {
+    package static func runs(_ lines: [ScreenText.Line], ink: InkMap?) -> [ScreenText.Line] {
         lines.flatMap { line -> [ScreenText.Line] in
             let texts = line.wordTexts.count == line.words.count ? line.wordTexts : line.words.map { _ in "" }
             guard let ink else { return [line] }
@@ -238,13 +245,13 @@ enum TextLayout {
     }
 
     /// The line under `p`, if any (its box grown a little, as Vision's boxes are tight).
-    static func line(at p: CGPoint, in lines: [ScreenText.Line]) -> Int? {
+    package static func line(at p: CGPoint, in lines: [ScreenText.Line]) -> Int? {
         let hits = lines.indices.filter { lines[$0].frame.insetBy(dx: -2, dy: -2).contains(p) }
         return hits.min { lines[$0].frame.height < lines[$1].frame.height }
     }
 
     /// The word of `line` under `p`, if any.
-    static func word(at p: CGPoint, in line: ScreenText.Line) -> Int? {
+    package static func word(at p: CGPoint, in line: ScreenText.Line) -> Int? {
         line.words.indices.first { line.words[$0].insetBy(dx: -1.5, dy: -2).contains(p) }
             ?? line.words.indices.min { abs(line.words[$0].midX - p.x) < abs(line.words[$1].midX - p.x) }
     }
@@ -253,7 +260,7 @@ enum TextLayout {
     /// paragraph when they are of about one size, close (a gap of at most half a line), start
     /// at about one place, have ink of about one color (`color`), and the upper one is full
     /// (at least 70% of the wider one): code and lists, whose lines vary, stay lines.
-    static func paragraph(around k: Int, in lines: [ScreenText.Line], color: (CGRect) -> [Int]?) -> [Int] {
+    package static func paragraph(around k: Int, in lines: [ScreenText.Line], color: (CGRect) -> [Int]?) -> [Int] {
         var block = [k]
         let debug = ProcessInfo.processInfo.environment["SELECT_TEXT_DEBUG"] != nil
         func joins(_ upper: ScreenText.Line, _ lower: ScreenText.Line) -> Bool {
@@ -323,7 +330,7 @@ extension TextLayout {
     ///   mention) are one unit, across a wrap too, joined with spaces.
     ///
     /// `color` gives the ink color of a box (nil when unknown).
-    static func inlineUnit(at k: Int, word w: Int, in lines: [ScreenText.Line],
+    package static func inlineUnit(at k: Int, word w: Int, in lines: [ScreenText.Line],
                            color: (CGRect) -> [Int]?) -> (parts: [CGRect], text: String)? {
         func name(_ l: Int, _ i: Int) -> String {
             lines[l].wordTexts.indices.contains(i) ? lines[l].wordTexts[i] : ""
@@ -406,33 +413,33 @@ extension TextLayout {
                 spans.map { s in (s.1...s.2).map { name(s.0, $0) }.joined(separator: " ") }.joined(separator: " "))
     }
 
-    static func urlStart(_ s: String) -> Bool {
+    package static func urlStart(_ s: String) -> Bool {
         let l = s.lowercased()
         return l.hasPrefix("http://") || l.hasPrefix("https://") || l.hasPrefix("www.") || l.contains("://")
     }
 
-    static func urlChars(_ s: String) -> Bool {
+    package static func urlChars(_ s: String) -> Bool {
         let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~:/?#[]@!$&'()*+,;=%")
         return s.count >= 2 && s.unicodeScalars.allSatisfy(allowed.contains)
     }
 
-    static func distance(_ a: [Int], _ b: [Int]) -> Int { zip(a, b).map { abs($0 - $1) }.reduce(0, +) }
+    package static func distance(_ a: [Int], _ b: [Int]) -> Int { zip(a, b).map { abs($0 - $1) }.reduce(0, +) }
 }
 
 /// Overlap and cuts between boxes, for the picker and its eval.
-enum SelectGeometry {
-    static func area(_ r: CGRect) -> Double { r.isNull || r.isEmpty ? 0 : Double(r.width * r.height) }
+package enum SelectGeometry {
+    package static func area(_ r: CGRect) -> Double { r.isNull || r.isEmpty ? 0 : Double(r.width * r.height) }
 
     /// Intersection over union of two sets of boxes (the parts of a wrapped unit), each set's
     /// boxes apart from each other.
-    static func iou(_ a: [CGRect], _ b: [CGRect]) -> Double {
+    package static func iou(_ a: [CGRect], _ b: [CGRect]) -> Double {
         let inter = a.flatMap { x in b.map { area(x.intersection($0)) } }.reduce(0, +)
         let union = a.map(area).reduce(0, +) + b.map(area).reduce(0, +) - inter
         return union > 0 ? inter / union : 0
     }
 
     /// Intersection over union.
-    static func iou(_ a: CGRect, _ b: CGRect) -> Double {
+    package static func iou(_ a: CGRect, _ b: CGRect) -> Double {
         let i = area(a.intersection(b))
         let u = area(a) + area(b) - i
         return u > 0 ? i / u : 0
@@ -440,7 +447,7 @@ enum SelectGeometry {
 
     /// The box's edge runs through the word's ink: it holds some of it (more than 1.5 pt in from
     /// its edge), not all of it (with 1.5 pt to spare).
-    static func cuts(_ box: CGRect, _ word: CGRect) -> Bool {
+    package static func cuts(_ box: CGRect, _ word: CGRect) -> Bool {
         word.intersects(box.insetBy(dx: 1.5, dy: 1.5)) && !box.insetBy(dx: -1.5, dy: -1.5).contains(word)
     }
 }

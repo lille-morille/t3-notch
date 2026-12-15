@@ -1,3 +1,4 @@
+import NotchSelection
 import AppKit
 
 /// `--select-viz <case dir> [--out dir] [--seg-grid pt]` draws what each source of the picker

@@ -1,3 +1,4 @@
+import NotchSelection
 import AppKit
 import ApplicationServices
 import SwiftUI

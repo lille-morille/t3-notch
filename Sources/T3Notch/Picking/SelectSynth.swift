@@ -1,3 +1,4 @@
+import NotchSelection
 import AppKit
 
 // `--select-synth <dir>` draws the repo's synthetic eval cases into `<dir>` (one folder per
