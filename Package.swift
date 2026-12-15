@@ -12,6 +12,7 @@ let package = Package(
     targets: [
         .target(name: "NotchSelection"),
         .testTarget(name: "NotchSelectionTests", dependencies: ["NotchSelection"]),
+        .testTarget(name: "ScreenPickerTests", dependencies: ["T3Notch"]),
         .target(name: "NotchRouter", path: "Sources/NotchRouter"),
         .executableTarget(
             name: "T3Notch",

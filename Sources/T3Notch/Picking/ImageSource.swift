@@ -7,10 +7,10 @@ import ApplicationServices
 /// levels only inside a coarse pick: no element (a large window), a large container (a group, a
 /// scroll area, a web area of 150x100 pt or more), or an unknown element. Text that
 /// Accessibility knows (static text, a link, a button, a menu bar item) is never coarse, whatever
-/// its size. It never replaces an element or a page element.
+/// its size. Keep the original element as an outer level.
 ///
 /// The shared screenshot picker ranks text, controls and containers. Native
-/// images stay selected unless they show a distinct control inside a screenshot.
+/// images and embedded screenshots keep the whole image as an outer level.
 ///
 /// Scored by `--select-eval` (see `SelectEval.swift`).
 final class ImageSource: ChainSource, @unchecked Sendable {
@@ -60,8 +60,15 @@ final class ImageSource: ChainSource, @unchecked Sendable {
     }
 
     func refine(_ chain: ElementChain, at p: CGPoint) -> ElementChain {
-        guard chain.pid != 0, !chain.frames.isEmpty, !chain.dom.contains(where: { $0 != nil }),
+        guard chain.pid != 0, !chain.frames.isEmpty,
               let i = screens.firstIndex(where: { $0.rect.contains(p) }) else { return chain }
+        if let node = chain.dom(at: 0) {
+            // The DOM stops at the bitmap. Keep real HTML controls and small
+            // icons intact, including icons inside links and buttons.
+            guard node.tag == "img" || node.tag == "canvas",
+                  Self.canContainScreenshot(chain.frames[0]) else { return chain }
+            return picture(chain, at: p, screen: i, preserveImage: true)
+        }
         switch kind(of: chain) {
         case .element:
             return linkAround(chain, at: p, screen: i) ?? pillAround(chain, screen: i)
@@ -70,6 +77,10 @@ final class ImageSource: ChainSource, @unchecked Sendable {
         case .coarse:
             return picture(chain, at: p, screen: i, preserveImage: false)
         }
+    }
+
+    private static func canContainScreenshot(_ rect: CGRect) -> Bool {
+        rect.width >= 180 && rect.height >= 120
     }
 
     private enum Kind { case element, image, coarse }
@@ -283,8 +294,10 @@ final class ImageSource: ChainSource, @unchecked Sendable {
         r.texts = levels.map(\.text) + (0..<n).map { chain.text(at: $0) }
         r.fromPicture = levels.map { _ in true } + (0..<n).map { chain.isPicture(at: $0) }
         r.parts = levels.map(\.parts) + (0..<n).map { chain.parts(at: $0) }
-        let nestedControl = result.selected.kind == .control && outer.width >= 180 && outer.height >= 120
-        r.preferred = preserveImage && !nestedControl ? levels.count + (chain.preferred ?? 0) : result.preferred
+        // The shared picker may identify a control by its text and surrounding
+        // pill. A generic region alone is too weak to override a photo.
+        let nested = Self.canContainScreenshot(outer) && result.selected.kind != .area
+        r.preferred = preserveImage && !nested ? levels.count + (chain.preferred ?? 0) : result.preferred
         return r
     }
 
