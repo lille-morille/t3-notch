@@ -5,14 +5,17 @@ let package = Package(
     name: "T3Notch",
     platforms: [.macOS(.v26), .iOS(.v18)],
     products: [
-        // The router, for the Mac app and the phone app: no AppKit, UIKit or SwiftUI.
+        // Shared by the Mac and phone apps. Neither library depends on UI frameworks.
+        .library(name: "NotchSelection", targets: ["NotchSelection"]),
         .library(name: "NotchRouter", targets: ["NotchRouter"]),
     ],
     targets: [
+        .target(name: "NotchSelection"),
+        .testTarget(name: "NotchSelectionTests", dependencies: ["NotchSelection"]),
         .target(name: "NotchRouter", path: "Sources/NotchRouter"),
         .executableTarget(
             name: "T3Notch",
-            dependencies: ["NotchRouter"],
+            dependencies: ["NotchRouter", "NotchSelection"],
             path: "Sources/T3Notch",
             linkerSettings: [.linkedFramework("Carbon")]
         ),

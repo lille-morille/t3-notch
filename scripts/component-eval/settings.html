@@ -1,0 +1,26 @@
+<!doctype html>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Workspace preferences</title>
+<style>
+:root {color-scheme: light dark; --paper: light-dark(#fff,#262630); --ink:light-dark(#17172a,#f5f4ff); --line:light-dark(#9696ab,#9696ab)}
+* { box-sizing:border-box }
+body {background:light-dark(#e9eaf1,#121218);color:var(--ink);font:16px system-ui;margin:0}
+main {max-width:550px;margin:52px auto;padding:0 20px}
+h1 {font-size:25px}
+section {padding:20px;background:var(--paper);border-radius:18px}
+button,input {font:inherit;color:inherit;border-radius:10px;padding:0 15px;height:46px;background:transparent;border:1px solid var(--line)}
+.primary {background:#574bc8;color:white;border:0}
+.wide {width:100%}
+.row {display:flex;align-items:center;justify-content:space-between;margin:20px 0}
+.icon {width:44px;height:44px;display:grid;place-items:center;padding:0;border:0;background:#dce0f9;color:#23254a}
+</style>
+<main>
+<h1>Workspace settings</h1>
+<section data-parent>
+<input id="search" class="wide" value="Filter channels" aria-label="Filter channels">
+<div class="row">Notifications<button class="icon" id="add" aria-label="Add">
+<svg width="18" height="18" viewBox="0 0 18 18"><path d="M9 1v16M1 9h16" stroke="currentColor" stroke-width="2"/></svg></button></div>
+<div class="row"><button id="cancel">Cancel</button><button class="primary" id="apply"><span>Apply changes</span></button></div>
+<button id="save" class="primary wide">Save preferences</button>
+</section>
+</main>

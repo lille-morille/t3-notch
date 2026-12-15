@@ -1,3 +1,4 @@
+import NotchSelection
 import AppKit
 
 // The scored eval of select mode's picks. Each named point of a case that has an expected box
