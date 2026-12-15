@@ -8,6 +8,8 @@ struct DOMNode: Sendable, Equatable {
     let client: Int
     let tab: Int
     let handle: Int
+    /// The extension already reports the HTML tag with each hit.
+    let tag: String?
 }
 
 /// Talks to the T3 Notch browser extension (`Extension/`), so clip mode can pick page
@@ -347,7 +349,7 @@ final class BrowserBridge: @unchecked Sendable {
                            width: w * ptPerCSS, height: hh * ptPerCSS).intersection(area)
             guard !f.isNull, f.width >= 4, f.height >= 4 else { continue }
             if i == preferred { out.preferred = out.frames.count }
-            out.nodes.append(DOMNode(client: client, tab: tab, handle: h))
+            out.nodes.append(DOMNode(client: client, tab: tab, handle: h, tag: n["tag"] as? String))
             out.frames.append(f)
             out.labels.append(n["label"] as? String ?? "")
         }
