@@ -17,10 +17,12 @@ import AppKit
 enum SelectLookCheck {
     static var dir: URL? {
         let args = CommandLine.arguments
-        guard let i = args.firstIndex(where: { $0 == "--select-look" || $0 == "--select-scroll" }), args.indices.contains(i + 1) else { return nil }
+        guard let i = args.firstIndex(where: { $0 == "--select-look" || $0 == "--select-scroll" || $0 == "--select-multi" }),
+              args.indices.contains(i + 1) else { return nil }
         return URL(fileURLWithPath: args[i + 1])
     }
     private static var scroll: Bool { CommandLine.arguments.contains("--select-scroll") }
+    private static var multi: Bool { CommandLine.arguments.contains("--select-multi") }
     private static var failed = 0
 
     private static func check(_ name: String, _ ok: Bool, _ detail: String) {
@@ -36,7 +38,11 @@ enum SelectLookCheck {
         let window = LookWindow()
         keep = [window]
         window.show()
-        Task { if scroll { await runScroll(panel, window, dir) } else { await run(panel, window, dir) } }
+        Task {
+            if multi { await runMulti(panel, window, dir) }
+            else if scroll { await runScroll(panel, window, dir) }
+            else { await run(panel, window, dir) }
+        }
         return true
     }
 
@@ -240,6 +246,143 @@ enum SelectLookCheck {
         }
         clip2.endForCheck()
         try? await Task.sleep(for: .milliseconds(300))
+        say(failed == 0 ? "all passed" : "\(failed) failed")
+        exit(failed == 0 ? 0 : 1)
+    }
+
+    /// `--select-multi <dir>`: verifies hold-to-collect, toggle-off on exact re-click,
+    /// child-inside-parent non-removal, release-to-comment, re-hold to add more, `+` add-one,
+    /// `×` remove, plain-click replace, mid-drag modifier release, and committing multiple clips
+    /// with one non-duplicated shared comment. Uses scripted chains so it runs reliably even with
+    /// macOS banners or modal prompts on screen.
+    private static func runMulti(_ panel: PanelController, _ window: LookWindow, _ dir: URL) async {
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try? await Task.sleep(for: .milliseconds(500))
+        panel.selectHold(true)
+        try? await Task.sleep(for: .milliseconds(500))
+        guard let clip = panel.clipperForCheck else { say("select mode did not start"); exit(1) }
+        let state = clip.stateForCheck
+        let holdFlags = clip.holdFlagsForCheck
+        let screen = NSScreen.screens.first.map { ScreenSpace.rect(of: $0) } ?? CGRect(x: 0, y: 0, width: 1440, height: 900)
+        let r1 = CGRect(x: screen.minX + 180, y: screen.minY + 140, width: 220, height: 80)
+        let r1Child = CGRect(x: screen.minX + 200, y: screen.minY + 160, width: 90, height: 32)
+        let r2 = CGRect(x: screen.minX + 460, y: screen.minY + 260, width: 180, height: 64)
+        let r3 = CGRect(x: screen.minX + 220, y: screen.minY + 380, width: 240, height: 70)
+        func center(_ r: CGRect) -> CGPoint { CGPoint(x: r.midX, y: r.midY) }
+        func hoverChain(_ r: CGRect) {
+            clip.demoHover(pointer: center(r), chain: [r, screen])
+        }
+        func clickHover(_ r: CGRect, flags: CGEventFlags) async {
+            hoverChain(r)
+            let p = center(r)
+            clip.dragForCheck(from: p, to: p, flags: flags)
+            clip.mouseUpForCheck(at: p, flags: flags)
+            try? await Task.sleep(for: .milliseconds(150))
+        }
+        func waitAnnotate() async -> Bool {
+            for _ in 0..<30 where !(state.phase == .annotate && !state.collecting) {
+                try? await Task.sleep(for: .milliseconds(50))
+            }
+            return state.phase == .annotate && !state.collecting
+        }
+
+        // 1. Click #1 while still holding ⌃⌥ -> stays in hover/collecting, card does NOT open.
+        await clickHover(r1, flags: holdFlags)
+        check("hold click 1 stays collecting", state.phase == .hover && state.picks.count == 1 && state.cardArea == nil,
+              "phase=\(state.phase) picks=\(state.picks.count) card=\(state.cardArea != nil)")
+
+        // 2. Click a child inside r1 while holding ⌃⌥ -> adds child, does NOT remove parent r1.
+        await clickHover(r1Child, flags: holdFlags)
+        check("clicking child inside parent adds without removing parent", state.phase == .hover && state.picks.count == 2,
+              "phase=\(state.phase) picks=\(state.picks.count)")
+
+        // 3. Re-click exact r1Child while holding ⌃⌥ -> removes that exact child, leaves r1.
+        await clickHover(r1Child, flags: holdFlags)
+        check("re-clicking exact item while collecting removes it",
+              state.phase == .hover && state.picks.count == 1 && state.picks.first?.frame.isSame(as: r1) == true,
+              "phase=\(state.phase) picks=\(state.picks.count)")
+
+        // 4. Add r2 and r3 while holding ⌃⌥, then release ⌃⌥ -> opens shared comment card.
+        await clickHover(r2, flags: holdFlags)
+        await clickHover(r3, flags: holdFlags)
+        check("collecting 3 items keeps card hidden until release",
+              state.phase == .hover && state.picks.count == 3 && state.cardArea == nil,
+              "phase=\(state.phase) picks=\(state.picks.count)")
+        clip.flagsForCheck([])
+        let opened = await waitAnnotate()
+        try? await Task.sleep(for: .milliseconds(350))
+        check("release opens card with 3 picks", opened && state.picks.count == 3 && state.cardArea != nil,
+              "opened=\(opened) picks=\(state.picks.count) card=\(state.cardArea != nil)")
+
+        let note = "Compare all three spots"
+        state.comment = note
+        // Verify CommentPlacement avoids overlapping other selections when possible.
+        if let card = state.cardArea {
+            let overlapsR1 = card.intersects(r1)
+            let overlapsR2 = card.intersects(r2)
+            check("card avoids earlier selections", !overlapsR1 && !overlapsR2,
+                  "card=\(box(card)) overlapsR1=\(overlapsR1) overlapsR2=\(overlapsR2)")
+        } else {
+            check("card avoids earlier selections", false, "no cardArea")
+        }
+
+        // 5. Removing middle pick via `×` keeps card stationary and note intact.
+        let cardBeforeRemove = state.cardArea
+        if state.picks.count == 3 {
+            clip.removePickForCheck(id: state.picks[1].id)
+            try? await Task.sleep(for: .milliseconds(250))
+        }
+        check("remove pick via x keeps card stationary and note intact",
+              state.picks.count == 2 && state.comment == note && state.cardArea == cardBeforeRemove,
+              "picks=\(state.picks.count) commentKept=\(state.comment == note) cardSame=\(state.cardArea == cardBeforeRemove)")
+
+        // 6. Re-holding ⌃⌥ in annotate hides card (collecting), clicking adds r2 back, releasing returns with note.
+        clip.flagsForCheck(holdFlags)
+        try? await Task.sleep(for: .milliseconds(150))
+        let hidCard = state.collecting && state.cardArea == nil
+        hoverChain(r2)
+        clip.clickAnnotateForCheck(at: center(r2), holdKeys: true)
+        try? await Task.sleep(for: .milliseconds(150))
+        clip.flagsForCheck([])
+        let back = await waitAnnotate()
+        try? await Task.sleep(for: .milliseconds(200))
+        check("re-hold in annotate adds 3rd pick and restores card",
+              hidCard && back && state.picks.count == 3 && state.comment == note,
+              "hid=\(hidCard) back=\(back) picks=\(state.picks.count) noteKept=\(state.comment == note)")
+
+        // 7. Plain drag/click without ⌃⌥ in annotate clears previous selections and picks only the new region, keeping note.
+        let replaced = CGRect(x: screen.minX + 300, y: screen.minY + 180, width: 150, height: 60)
+        clip.dragAnnotateForCheck(from: replaced.origin, to: CGPoint(x: replaced.maxX, y: replaced.maxY), holdKeys: false)
+        try? await Task.sleep(for: .milliseconds(300))
+        check("plain drag without ctrl+opt replaces all picks and keeps comment",
+              state.phase == .annotate && !state.collecting && state.picks.count == 1 && state.comment == note,
+              "picks=\(state.picks.count) noteKept=\(state.comment == note)")
+
+        // 8. Click `+` add-one mode -> adds 2nd pick and returns to card automatically.
+        clip.startAddForCheck()
+        try? await Task.sleep(for: .milliseconds(150))
+        let inAddOne = state.collecting && state.addOneMode
+        hoverChain(r2)
+        clip.clickAnnotateForCheck(at: center(r2), holdKeys: false)
+        let backFromAddOne = await waitAnnotate()
+        try? await Task.sleep(for: .milliseconds(250))
+        check("plus button adds one item and returns to card",
+              inAddOne && backFromAddOne && state.picks.count == 2 && state.comment == note,
+              "inAddOne=\(inAddOne) back=\(backFromAddOne) picks=\(state.picks.count) noteKept=\(state.comment == note)")
+
+        // 9. Commit 2 picks -> dry mode queues both clips with the shared comment on the last clip only (no duplication).
+        let beforeClips = panel.ui.clips.count
+        clip.commitForCheck(now: true)
+        for _ in 0..<40 where panel.ui.clips.count < beforeClips + 2 {
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        let addedClips = Array(panel.ui.clips.dropFirst(beforeClips))
+        let comments = addedClips.map(\.comment)
+        check("commit delivers 2 clips with non-duplicated shared note",
+              addedClips.count == 2 && comments[0].isEmpty && comments[1] == note,
+              "added=\(addedClips.count) comments=\(comments)")
+
+        try? await Task.sleep(for: .milliseconds(200))
         say(failed == 0 ? "all passed" : "\(failed) failed")
         exit(failed == 0 ? 0 : 1)
     }

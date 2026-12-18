@@ -72,6 +72,317 @@ struct PickFacts: Sendable {
 final class ScreenPicker {
     // MARK: Reading
 
+    /// A saved selection's picker state: its element chain, level, dragged text/box and
+    /// captured screens, independent of what the pointer hovers next.
+    struct PickSnapshot {
+        let id: UUID
+        var probe: ElementChain
+        var chain: [CGRect]
+        var chainElements: [AXUIElement?]
+        var chainDOM: [DOMNode?]
+        var chainPicture: [Bool]
+        var chainTexts: [String?]
+        var chainParts: [[CGRect]?]
+        var chainLabels: [String?]
+        var preferred: Int?
+        var depth: Int
+        var anchor: CGRect?
+        var region: CGRect?
+        var textRun: TextRun?
+        var preset: ElementChain?
+        var dragChain: ElementChain?
+        var frozen: [FrozenScreen]
+        var frozenWindows: [CGWindowID: CGRect]
+        var captured: Bool
+
+        var level: Int {
+            if let anchor, let i = chain.firstIndex(where: { $0.isSame(as: anchor) }) { return i }
+            if anchor == nil, depth == 0, let p = preferred { return p }
+            return min(max(depth, 0), max(chain.count - 1, 0))
+        }
+
+        var frame: CGRect? {
+            if let textRun { return textRun.bounds }
+            if let region { return region }
+            if let first = preset?.frames.first { return first }
+            let l = level
+            return l < 0 ? chain.last : chain.indices.contains(l) ? chain[l] : nil
+        }
+
+        var label: String? {
+            if let textRun { return "Text · " + ScreenPicker.excerpt(textRun.text) }
+            guard region == nil else { return nil }
+            if preset != nil { return "Selected text" }
+            guard let h = frame, let i = index(of: h) else { return nil }
+            return chainLabels[i]
+        }
+
+        var textLines: [CGRect]? {
+            guard let raw = textRun?.lines, !raw.isEmpty else { return nil }
+            return TextSelection.fragments(raw)
+        }
+
+        var outlines: [CGRect]? {
+            guard textRun == nil, region == nil, preset == nil,
+                  let h = frame, let i = index(of: h),
+                  chainParts.indices.contains(i) else { return nil }
+            return chainParts[i]
+        }
+
+        var isRegion: Bool { region != nil }
+        var hasRegion: Bool { region != nil || textRun != nil }
+
+        func index(of rect: CGRect) -> Int? { chain.firstIndex(where: { $0.isSame(as: rect) }) }
+        func element(for rect: CGRect) -> AXUIElement? { index(of: rect).flatMap { chainElements[$0] } }
+        func dom(for rect: CGRect) -> DOMNode? { index(of: rect).flatMap { chainDOM[$0] } }
+        func label(for rect: CGRect) -> String? { index(of: rect).flatMap { chainLabels[$0] } }
+
+        func source(at i: Int) -> PickSource {
+            if chainDOM.indices.contains(i), chainDOM[i] != nil { return .dom }
+            if chainElements.indices.contains(i), chainElements[i] != nil { return .ax }
+            if chainPicture.indices.contains(i), chainPicture[i] {
+                return chainTexts.indices.contains(i) && chainTexts[i] != nil ? .ocr : .vision
+            }
+            return .window
+        }
+
+        func pickedBy(_ rect: CGRect) -> PickSource {
+            if textRun != nil, textRun?.bounds.isSame(as: rect) == true { return .text }
+            if region != nil, region?.isSame(as: rect) == true { return .region }
+            if preset != nil, preset?.frames.first?.isSame(as: rect) == true { return .text }
+            return index(of: rect).map(source(at:)) ?? .region
+        }
+    }
+
+    /// Snapshots the picker's current selection so hovering or adding another item leaves it intact.
+    func snapshot(id: UUID = UUID(), region rect: CGRect? = nil) -> PickSnapshot? {
+        let snap = PickSnapshot(
+            id: id,
+            probe: probe,
+            chain: chain,
+            chainElements: chainElements,
+            chainDOM: chainDOM,
+            chainPicture: chainPicture,
+            chainTexts: chainTexts,
+            chainParts: chainParts,
+            chainLabels: chainLabels,
+            preferred: preferred,
+            depth: depth,
+            anchor: anchor,
+            region: rect ?? (textRun != nil ? nil : region),
+            textRun: rect == nil ? textRun : nil,
+            preset: rect == nil ? preset : nil,
+            dragChain: rect == nil ? dragChain : nil,
+            frozen: isFrozen ? frozen : [],
+            frozenWindows: isFrozen ? frozenWindows : [:],
+            captured: isFrozen
+        )
+        return snap.frame != nil ? snap : nil
+    }
+
+    /// Restores a saved snapshot as the picker's active selection (for scrolling or keyboard
+    /// hierarchy steps after picking).
+    func restore(_ snap: PickSnapshot) {
+        probe = snap.probe
+        chain = snap.chain
+        chainElements = snap.chainElements
+        chainDOM = snap.chainDOM
+        chainPicture = snap.chainPicture
+        chainTexts = snap.chainTexts
+        chainParts = snap.chainParts
+        chainLabels = snap.chainLabels
+        preferred = snap.preferred
+        depth = snap.depth
+        anchor = snap.anchor
+        region = snap.region
+        textRun = snap.textRun
+        preset = snap.preset
+        dragChain = snap.dragChain
+        if !snap.frozen.isEmpty, !isFrozen {
+            frozen = snap.frozen
+            frozenWindows = snap.frozenWindows
+        }
+    }
+
+    /// Copies the picker's current chain and level back into a saved snapshot while preserving
+    /// its id and captured screens.
+    func sync(_ snap: inout PickSnapshot) {
+        snap.probe = probe
+        snap.chain = chain
+        snap.chainElements = chainElements
+        snap.chainDOM = chainDOM
+        snap.chainPicture = chainPicture
+        snap.chainTexts = chainTexts
+        snap.chainParts = chainParts
+        snap.chainLabels = chainLabels
+        snap.preferred = preferred
+        snap.depth = depth
+        snap.anchor = anchor
+        snap.region = region
+        snap.textRun = textRun
+        snap.preset = preset
+        snap.dragChain = dragChain
+    }
+
+    /// Looks up the window under `rect`'s centre without changing the live hover chain,
+    /// for a dragged box added while collecting.
+    func probeWindow(for rect: CGRect, accept: @escaping @MainActor () -> Bool, then: @escaping @MainActor (ElementChain) -> Void) {
+        OwnPointerWindows.update()
+        queue.probe(at: CGPoint(x: rect.midX, y: rect.midY)) { result in
+            guard accept() else { return }
+            then(result)
+        }
+    }
+
+    /// Captures the screens for one saved pick and returns the shots and window frames. Also
+    /// updates `frozen` on a live screen so single-pick helpers stay in sync.
+    func captureForPick(around rect: CGRect?) async -> (frozen: [FrozenScreen], windows: [CGWindowID: CGRect]) {
+        if isFrozen { return (frozen, frozenWindows) }
+        let windows = ScreenSpace.windowFrames()
+        let island = Self.islandInPicture(rect)
+        let shots = await ScreenCapture.screens(await shareable?.value, island: island)
+        if !shots.isEmpty {
+            frozen = shots
+            frozenWindows = windows
+        }
+        return (shots, windows)
+    }
+
+    /// Applies an `ElementChain` result onto a snapshot (used after `probeWindow` for a dragged box).
+    func applyChain(_ result: ElementChain, to snap: inout PickSnapshot) {
+        let built = buildChain(result)
+        snap.probe = result
+        snap.chain = built.frames
+        snap.chainElements = built.elements
+        snap.chainLabels = built.labels
+        snap.chainDOM = built.dom
+        snap.chainPicture = built.picture
+        snap.chainTexts = built.texts
+        snap.chainParts = built.parts
+        snap.preferred = built.preferred
+    }
+
+    /// Crops `snap` out of its captured screens (or the picker's frozen screens), as a clip.
+    func clip(of snap: PickSnapshot) -> Clip? {
+        guard let rect = snap.frame else { return nil }
+        let shots = snap.frozen.isEmpty ? frozen : snap.frozen
+        guard let (cropped, r) = cropped(rect, in: shots),
+              let png = NSBitmapImageRep(cgImage: cropped).representation(using: .png, properties: [:]),
+              png.count <= 10 * 1024 * 1024 else { return nil }
+        let thumb = NSImage(cgImage: cropped, size: NSSize(width: r.width, height: r.height))
+        return Clip(png: png, thumbnail: thumb)
+    }
+
+    /// Reads what the agent should know about a saved snapshot off the main thread.
+    func context(of snap: PickSnapshot, _ done: @escaping @MainActor (PickContext) -> Void) -> Bool {
+        guard let rect = snap.frame else { return false }
+        let words = snap.textRun.flatMap { $0.bounds.isSame(as: rect) ? $0 : nil }
+        let p = (words != nil ? snap.dragChain : nil)
+            ?? snap.preset.flatMap { $0.frames.first?.isSame(as: rect) == true ? $0 : nil } ?? snap.probe
+        let inWindow = !p.window.isNull && p.window.contains(CGPoint(x: rect.midX, y: rect.midY))
+        guard inWindow, p.pid != 0 else { return false }
+        let shots = snap.frozen.isEmpty ? frozen : snap.frozen
+        let windows = snap.frozenWindows.isEmpty ? frozenWindows : snap.frozenWindows
+        if let id = p.windowID {
+            guard let then = windows[id], then.isSame(as: p.window) else { return false }
+        }
+        let node = p.frames.first?.isSame(as: rect) == true ? p.dom(at: 0) : snap.dom(for: rect)
+        let element = words.map { $0.fromPicture ? nil : p.elements.first ?? nil }?.map(AXRef.init)
+            ?? (node != nil ? p.webAreaElement.map(AXRef.init)
+            : (p.frames.first?.isSame(as: rect) == true ? p.elements.first ?? nil : snap.element(for: rect)).map(AXRef.init))
+        let shot = shots.max(by: { area($0.rect.intersection(rect)) < area($1.rect.intersection(rect)) })
+        let shotImage = shot.flatMap { $0.image.map(SendableImage.init) }, shotRect = shot?.rect ?? .null
+        let pickedBy = snap.pickedBy(rect)
+        let text = words?.text ?? snap.index(of: rect).flatMap { snap.chainTexts.indices.contains($0) ? snap.chainTexts[$0] : nil }
+        queue.run({
+            var ctx = OwnAccessibility.run(pid: p.pid) {
+                PickReader.read(pid: p.pid, windowID: p.windowID, windowFrame: p.window, clipFrame: rect,
+                                element: element?.element, subtree: node == nil,
+                                screenshot: shotImage?.image, screenshotRect: shotRect)
+            }
+            ctx.pickedBy = pickedBy.rawValue
+            ctx.pickedText = text.map { PickContext.clip($0, 4000) }
+            if let node, let d = BrowserBridge.shared.describe(node) { ctx.applyPage(d) }
+            return ctx
+        }, done)
+        return true
+    }
+
+    /// The snapshot's picture and what routing may know of it.
+    func facts(of snap: PickSnapshot, quick: Bool, _ done: @escaping @MainActor (CGImage, PickFacts) -> Void) {
+        let shots = snap.frozen.isEmpty ? frozen : snap.frozen
+        guard let rect = snap.frame, let image = cropped(rect, in: shots)?.0 else { return }
+        let p = snap.probe
+        let inWindow = p.pid != 0 && !p.window.isNull && p.window.contains(CGPoint(x: rect.midX, y: rect.midY))
+        let base = PickFacts(app: inWindow ? NSRunningApplication(processIdentifier: p.pid)?.localizedName : nil,
+                             window: inWindow ? PickReader.windowTitle(p.windowID) : nil,
+                             pickedBy: snap.pickedBy(rect).rawValue)
+        if quick {
+            done(image, base)
+            return
+        }
+        let web = inWindow ? p.webAreaElement.map(AXRef.init) : nil
+        let pageHost = inWindow ? p.pageHost : nil
+        let picture = SendableImage(image)
+        let node = inWindow ? snap.dom(for: rect) : nil
+        let label = inWindow ? snap.label(for: rect) : nil
+        let seen = SeenText()
+        let ocr = DispatchGroup()
+        if image.width * image.height <= 4_000_000 {
+            DispatchQueue.global(qos: .userInitiated).async(group: ocr) { seen.text = ScreenText.text(in: picture.image) }
+        }
+        DispatchQueue.global(qos: .userInitiated).async {
+            let reading = ContinuousClock.now
+            let url = web.flatMap { ref -> URL? in
+                AXUIElementSetMessagingTimeout(ref.element, 0.2)
+                return OwnAccessibility.run(pid: p.pid) { PickReader.urlValue(ref.element, kAXURLAttribute) }.flatMap(URL.init(string:))
+            }
+            let page = node.flatMap { BrowserBridge.shared.describe($0) }
+            let pageURL = url ?? (page?["url"] as? String).flatMap(URL.init(string:))
+            var facts = base
+            facts.host = pageHost ?? pageURL.flatMap { u in u.host.map { h in u.port.map { "\(h):\($0)" } ?? h } }
+            facts.read = ContinuousClock.now - reading
+            facts.path = RouteSignals.path(of: pageURL)
+            facts.element = RouteSignals.excerpt(label: RouteSignals.pageLabel(page) ?? label,
+                                                 components: page?["components"] as? [String] ?? [],
+                                                 source: page?["source"] as? String)
+            facts.devContext = DevContext.parse(page?["devContext"])
+            facts.sourceFile = page?["source"] as? String
+            let own = (page?["text"] as? String).flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }
+            facts.pickedText = own ?? (ocr.wait(timeout: .now() + 0.3) == .success ? seen.text : nil)
+            let answer = facts
+            DispatchQueue.main.async { MainActor.assumeIsolated { done(picture.image, answer) } }
+        }
+    }
+
+    /// Clears a dragged region or dragged text so hover probing can resume cleanly.
+    func clearRegion() {
+        region = nil
+        textRun = nil
+        preset = nil
+    }
+
+    /// Clears the current hover chain and region when transitioning from commenting back into
+    /// collecting so a fast click cannot accidentally match the stale previous pick.
+    func clearHover() {
+        cancelPending()
+        probe = ElementChain()
+        chain = []
+        chainElements = []
+        chainDOM = []
+        chainPicture = []
+        chainTexts = []
+        chainParts = []
+        chainLabels = []
+        preferred = nil
+        anchor = nil
+        depth = 0
+        region = nil
+        textRun = nil
+        preset = nil
+        dragChain = nil
+    }
+
     /// What is picked now, nil before the first answer.
     var current: Pick? {
         guard let frame = selection else { return nil }
@@ -349,7 +660,7 @@ final class ScreenPicker {
     /// Whether the dragged words came from the picture.
     var dragFromPicture: Bool { textRun?.fromPicture ?? false }
 
-    private static func excerpt(_ s: String) -> String {
+    nonisolated static func excerpt(_ s: String) -> String {
         let flat = s.split(whereSeparator: \.isNewline).joined(separator: " ")
         return flat.count > 40 ? "“" + flat.prefix(39) + "…”" : "“" + flat + "”"
     }
@@ -654,8 +965,7 @@ final class ScreenPicker {
         return .window
     }
 
-    private func setChain(_ result: ElementChain) {
-        probe = result
+    private func buildChain(_ result: ElementChain) -> (frames: [CGRect], elements: [AXUIElement?], labels: [String?], dom: [DOMNode?], picture: [Bool], texts: [String?], parts: [[CGRect]?], preferred: Int?) {
         let labels = result.labels.count == result.frames.count ? result.labels : result.frames.map { _ in nil }
         var unique: [(CGRect, AXUIElement?, String?, DOMNode?, Bool, String?, [CGRect]?)] = []
         for (i, r) in result.frames.enumerated().reversed() where !unique.contains(where: { $0.0.isSame(as: r) }) {
@@ -669,16 +979,24 @@ final class ScreenPicker {
            !unique.contains(where: { $0.0.isSame(as: screen) }) {
             unique.append((screen, nil, "Screen", nil, false, nil, nil))
         }
-        chain = unique.map(\.0)
-        chainElements = unique.map(\.1)
-        chainLabels = unique.map(\.2)
-        chainDOM = unique.map(\.3)
-        chainPicture = unique.map(\.4)
-        chainTexts = unique.map(\.5)
-        chainParts = unique.map(\.6)
-        preferred = result.preferred.flatMap { p in
-            result.frames.indices.contains(p) ? chain.firstIndex(where: { $0.isSame(as: result.frames[p]) }) : nil
+        let frames = unique.map(\.0)
+        let pref = result.preferred.flatMap { p in
+            result.frames.indices.contains(p) ? frames.firstIndex(where: { $0.isSame(as: result.frames[p]) }) : nil
         }
+        return (frames, unique.map(\.1), unique.map(\.2), unique.map(\.3), unique.map(\.4), unique.map(\.5), unique.map(\.6), pref)
+    }
+
+    private func setChain(_ result: ElementChain) {
+        probe = result
+        let built = buildChain(result)
+        chain = built.frames
+        chainElements = built.elements
+        chainLabels = built.labels
+        chainDOM = built.dom
+        chainPicture = built.picture
+        chainTexts = built.texts
+        chainParts = built.parts
+        preferred = built.preferred
     }
 
     /// Picks a frame of the chain, as a scroll to it would.
@@ -687,6 +1005,9 @@ final class ScreenPicker {
         anchor = chain[i]
         depth = i
     }
+
+    /// Called after an asynchronous sibling navigation updates the chain.
+    @ObservationIgnored var onArrive: (() -> Void)?
 
     /// A navigation's answer: the new chain, anchored at its first frame. No answer means no
     /// sibling that way.
@@ -698,6 +1019,7 @@ final class ScreenPicker {
         }
         setChain(result)
         anchor(first)
+        onArrive?()
     }
 
     /// From selected text, navigation first goes to the element that holds the text, with
@@ -723,7 +1045,11 @@ final class ScreenPicker {
     }
 
     private func cropped(_ rect: CGRect) -> (CGImage, CGRect)? {
-        guard let f = frozen.max(by: { area($0.rect.intersection(rect)) < area($1.rect.intersection(rect)) }),
+        cropped(rect, in: frozen)
+    }
+
+    private func cropped(_ rect: CGRect, in shots: [FrozenScreen]) -> (CGImage, CGRect)? {
+        guard let f = shots.max(by: { area($0.rect.intersection(rect)) < area($1.rect.intersection(rect)) }),
               let image = f.image else { return nil }
         let r = rect.intersection(f.rect)
         guard !r.isNull, r.width >= 2, r.height >= 2 else { return nil }

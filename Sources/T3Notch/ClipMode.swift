@@ -180,6 +180,40 @@ final class ClipController {
         var prior: () -> RouterPrior? = { nil }
     }
 
+    /// One saved selection in select mode, for the overlay's outlines, badges and dim holes.
+    struct SelectPick: Identifiable, Equatable {
+        let id: UUID
+        var frame: CGRect
+        var textLines: [CGRect]?
+        var outlines: [CGRect]?
+        var label: String?
+        var isRegion: Bool
+    }
+
+    /// Saved snapshots for select mode, in selection order. Each carries its own chain,
+    /// hierarchy depth and captured screens.
+    private var snapshots: [ScreenPicker.PickSnapshot] = []
+    /// Which snapshot anchored `RouterSession` (`onCapture`). Additions keep this anchor so
+    /// routing does not thrash; removing it re-anchors on the earliest remaining pick.
+    private var routeAnchorID: UUID?
+    /// Whether the current mouse press in `.annotate` adds (`⌃⌥` held or collecting) or replaces.
+    private var pressAddMode = false
+    /// Where the left button went down inside `.annotate` overlays (outside the comment card).
+    private var annotatePressAt: CGPoint?
+    private var annotateBoxKeyAtPress = false
+    /// Saved text selection range while temporarily hiding the card to collect more picks.
+    private var savedCaret: NSRange?
+    /// True once the comment card has opened at least once in this session (so `LeftNote`
+    /// preserves the draft even if the user later removes all picks while collecting).
+    private var cardOpenedOnce = false
+
+    private var allCaptured: Bool { !snapshots.isEmpty && snapshots.allSatisfy(\.captured) }
+    private var activeSnapshotIndex: Int? {
+        guard !snapshots.isEmpty else { return nil }
+        if let id = state.activePickID, let i = snapshots.firstIndex(where: { $0.id == id }) { return i }
+        return snapshots.count - 1
+    }
+
     enum SelectEnd {
         var isRelease: Bool { if case .released = self { true } else { false } }
 
@@ -187,16 +221,15 @@ final class ClipController {
         case released
         /// Esc, or another app took the keyboard.
         case cancelled
-        /// ⏎ or ⌘⏎: the selection and its comment, for the chat that showed when it was
-        /// pressed (`to`, nil with none). `now`: send it to the chat at once; else add it to
-        /// the island's next message.
-        case send(Clip, comment: String, now: Bool, to: String?)
+        /// ⏎ or ⌘⏎: the selection(s) and their shared comment, for the chat that showed when
+        /// it was pressed (`to`, nil with none). `now`: send at once; else add to the island.
+        case send([Clip], comment: String, now: Bool, to: String?)
         /// The screen could not be captured (Screen Recording is off), so there is no
         /// selection to send. The comment goes to the island.
         case unsent(comment: String)
-        /// Another app took the keyboard while a comment was written: the selection and the
+        /// Another app took the keyboard while a comment was written: the selection(s) and the
         /// comment wait in the island, which stays closed.
-        case kept(Clip, comment: String)
+        case kept([Clip], comment: String)
     }
 
     private init(select: Select? = nil, onFinish: @escaping ([Clip], Int) -> Void) {
@@ -219,11 +252,14 @@ final class ClipController {
     func demoScroll(_ step: Int) { picker.step(step) }
     func demoClick() { if let h = state.highlight { add(h) } }
 
-    // Check hooks (`--select-route-tab`): the click, and what the card holds.
-    func annotateForCheck(_ rect: CGRect) { annotate(rect, region: true) }
+    // Check hooks (`--select-route-tab`, `--select-multi`): the click, and what the card holds.
+    func annotateForCheck(_ rect: CGRect) {
+        addOrTogglePick(rect, region: true, isDrag: true, keepCollecting: false)
+    }
     var stateForCheck: ClipState { state }
     var finishedForCheck: Bool { finished }
     var cardWindowForCheck: NSWindow? { keyPanel }
+    var canUnlatchOnTap: Bool { isLatched && state.phase == .hover && snapshots.isEmpty }
     /// `--select-new-chat`: a key as the card's key tap gets it (nil while the tap is off), and
     /// the ⌘N list's ranking.
     func feedKeyForCheck(_ cg: CGEvent) -> Bool? { keyTap.isRunning ? keyTap.feedForCheck(cg) : nil }
@@ -233,8 +269,12 @@ final class ClipController {
         if pressAt == nil { _ = tapped(.leftMouseDown, Self.mouseEvent(.leftMouseDown, at: start, flags: flags)) }
         _ = tapped(.leftMouseDragged, Self.mouseEvent(.leftMouseDragged, at: p, flags: flags))
     }
-    /// `--drag-switch`: modifier keys going down or up during a drag.
+    /// `--drag-switch` / `--select-multi`: modifier keys going down or up.
     func flagsForCheck(_ flags: CGEventFlags) {
+        if state.phase == .annotate {
+            handleAnnotateFlags(NSEvent.ModifierFlags(rawValue: UInt(flags.rawValue)))
+            return
+        }
         let e = CGEvent(source: nil)!
         e.type = .flagsChanged
         e.flags = flags
@@ -242,7 +282,27 @@ final class ClipController {
     }
     /// The box key in this hold (`DragSwitch.key`).
     var boxKeyForCheck: CGEventFlags { DragSwitch.key(holdKeys: SelectTrigger.keys, held: !isLatched) }
-    func mouseUpForCheck(at p: CGPoint) { _ = tapped(.leftMouseUp, Self.mouseEvent(.leftMouseUp, at: p)) }
+    var holdFlagsForCheck: CGEventFlags { CGEventFlags(rawValue: UInt64(SelectTrigger.keys.rawValue)) }
+    func mouseUpForCheck(at p: CGPoint, flags: CGEventFlags = []) {
+        _ = tapped(.leftMouseUp, Self.mouseEvent(.leftMouseUp, at: p, flags: flags))
+    }
+    func clickAnnotateForCheck(at p: CGPoint, holdKeys: Bool = false) {
+        let flags: NSEvent.ModifierFlags = holdKeys ? SelectTrigger.keys : []
+        annotatePressDown(at: p, flags: flags)
+        annotatePressUp(at: p, flags: flags)
+    }
+    func dragAnnotateForCheck(from start: CGPoint, to end: CGPoint, holdKeys: Bool = false) {
+        let flags: NSEvent.ModifierFlags = holdKeys ? SelectTrigger.keys : []
+        annotatePressDown(at: start, flags: flags)
+        annotatePressDrag(to: end, flags: flags)
+        annotatePressUp(at: end, flags: flags)
+    }
+    func removePickForCheck(id: UUID) { removePick(id: id) }
+    func startAddForCheck() { enterCollectingFromAnnotate(addOne: true) }
+    func commitForCheck(now: Bool = true) {
+        if sendWhenFrozen == nil { sendTo = select?.target() }
+        commit(now: now)
+    }
     /// Drops a drag without a pick, so the next shot starts clean.
     func cancelDragForCheck() {
         pressAt = nil
@@ -277,7 +337,10 @@ final class ClipController {
                 onHover: { [weak self] p in self?.hover(p) },
                 onAdd: { [weak self] r in self?.add(r) },
                 onRemove: { [weak self] i in self?.remove(i) },
-                onClick: { [weak self] p in self?.repick(at: p) },
+                onPressDown: { [weak self] p in self?.annotatePressDown(at: p, flags: NSEvent.modifierFlags) },
+                onPressDrag: { [weak self] p in self?.annotatePressDrag(to: p, flags: NSEvent.modifierFlags) },
+                onPressUp: { [weak self] p in self?.annotatePressUp(at: p, flags: NSEvent.modifierFlags) },
+                onRemovePick: { [weak self] id in self?.removePick(id: id) },
                 onCommentShown: { [weak self] in self?.focusComment() }))
             panel.orderFrontRegardless()
             windows.append(panel)
@@ -359,6 +422,7 @@ final class ClipController {
 
     private func keyboardStep(_ step: Int) {
         picker.move(step, onNavigate: beginNavigation)
+        if state.phase == .annotate, !state.collecting { syncActiveSnapshotFromPicker() }
     }
 
     /// Moves the highlight to the previous (−1) or next (+1) sibling of the highlighted
@@ -369,7 +433,11 @@ final class ClipController {
 
     private func hover(_ p: CGPoint, scripted: Bool = false) {
         guard scripted || !Store.demo else { return } // the demo script drives the pointer
-        guard state.phase != .annotate else { return } // the selection stays where you clicked
+        guard state.phase != .annotate || state.collecting else {
+            // While commenting, still track pointer so saved pick hover/× controls update.
+            state.pointer = p
+            return
+        }
         guard !clicking else { return } // the click's own probe must not be replaced
         state.pointer = p
         if select != nil { picker.track(p) }
@@ -381,10 +449,10 @@ final class ClipController {
         }
         picker.point(at: p, accept: { [weak self] in
             guard let self else { return false }
-            return self.lockedAt == nil && self.state.phase != .annotate
+            return self.lockedAt == nil && (self.state.phase != .annotate || self.state.collecting)
         }) { [weak self] changed in
             // Select mode: a light tap each time the pointer comes onto another element.
-            guard let self, changed, self.state.phase == .hover, self.state.drag == nil else { return }
+            guard let self, changed, self.state.phase == .hover || self.state.collecting, self.state.drag == nil else { return }
             self.state.hoverTap()
         }
     }
@@ -393,8 +461,8 @@ final class ClipController {
     /// releasing keeps clipping, so the next release without ⇧ brings them all back.
     private func add(_ rect: CGRect, keepOpen: Bool = false) {
         if select != nil {
-            // A drag after the click: a new picture, as a click there takes one.
-            if state.phase == .annotate { selectRegion(rect); refreeze() }
+            // Legacy fallback if called in select mode.
+            if state.phase == .annotate { replaceWithRegion(rect) }
             return
         }
         guard rect.width >= 4, rect.height >= 4, let clip = picker.clip(of: rect) else { return }
@@ -408,6 +476,16 @@ final class ClipController {
     /// shot) in the background; `finish` waits for it.
     private func readContext(of id: UUID, rect: CGRect) {
         let reading = picker.context(of: rect) { [weak self] ctx in
+            guard let self else { return }
+            if let i = self.state.clips.firstIndex(where: { $0.id == id }) { self.state.clips[i].context = ctx }
+            self.pendingContexts -= 1
+            if self.pendingContexts == 0, let done = self.whenContextsRead { self.whenContextsRead = nil; done() }
+        }
+        if reading { pendingContexts += 1 }
+    }
+
+    private func readContext(of id: UUID, snapshot snap: ScreenPicker.PickSnapshot) {
+        let reading = picker.context(of: snap) { [weak self] ctx in
             guard let self else { return }
             if let i = self.state.clips.firstIndex(where: { $0.id == id }) { self.state.clips[i].context = ctx }
             self.pendingContexts -= 1
@@ -446,10 +524,10 @@ final class ClipController {
         let deliver = { [self] in
             guard let select else { onFinish(state.clips, state.depth); return }
             let comment = state.comment.trimmingCharacters(in: .whitespacesAndNewlines)
-            if kept, let clip = state.clips.first {
-                select.onEnd(.kept(clip, comment: comment))
-            } else if let now = sending, let clip = state.clips.first {
-                select.onEnd(.send(clip, comment: comment, now: now, to: sendTo))
+            if kept, !state.clips.isEmpty {
+                select.onEnd(.kept(state.clips, comment: comment))
+            } else if let now = sending, !state.clips.isEmpty {
+                select.onEnd(.send(state.clips, comment: comment, now: now, to: sendTo))
             } else {
                 select.onEnd(unsent ? .unsent(comment: comment) : released ? .released : .cancelled)
             }
@@ -473,7 +551,7 @@ final class ClipController {
         guard select != nil else { return }
         if kept || sending != nil || unsent { Self.leftNote = nil; return }
         // Only a card that showed its field; a pick that never opened one leaves the note as it was.
-        guard captured, asksComment, state.phase == .annotate, !released else { return }
+        guard cardOpenedOnce, asksComment, !released else { return }
         let text = state.comment
         Self.leftNote = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             ? nil : LeftNote(text: text, selection: state.selection, at: .now)
@@ -506,7 +584,12 @@ final class ClipController {
         state.onChats = { [weak self] open in self?.setChats(open) }
         state.onChatPicked = { [weak self] i in self?.pickChat(i) }
         state.onSwap = { [weak self] in self?.swapRoute() }
+        state.onStartAdd = { [weak self] in self?.enterCollectingFromAnnotate(addOne: true) }
         state.onComment = { [weak self] text in self?.select?.noteChanged(text) }
+        picker.onArrive = { [weak self] in
+            guard let self, self.state.phase == .annotate, !self.state.collecting else { return }
+            self.syncActiveSnapshotFromPicker()
+        }
         state.enterSends = Settings.selectSends
         state.asksComment = asksComment
         state.routing = select?.routing ?? false
@@ -529,13 +612,19 @@ final class ClipController {
     }
 
     /// The hold trigger says the hold ended: ⌃⌥ went up, or another key or button went down.
-    /// Hides select mode, unless the comment field is open: that stays until ⏎ or Esc.
+    /// Hides select mode if nothing was picked; opens the comment card if picks were collected.
     func holdEnded() {
-        guard select != nil, state.phase == .hover, !finished else { return }
+        guard select != nil, !finished else { return }
         let flags = NSEvent.modifierFlags
+        if state.phase == .annotate, state.collecting, !state.addOneMode {
+            if !SelectTrigger.isHeld(flags) { finishCollecting() }
+            return
+        }
+        guard state.phase == .hover else { return }
         if SelectTrigger.isHeld(flags) {
-            // The keys are still down, so something else was pressed.
-            release()
+            // The keys are still down, so another modifier (such as ⌘ box override) or key was
+            // pressed. If picks are already collected, keep collecting until ⌃⌥ is released.
+            if snapshots.isEmpty { release() }
             return
         }
         // The keys went up. The tap gets that in order with a click made just before, so it
@@ -559,9 +648,14 @@ final class ClipController {
         release()
     }
 
-    /// Ends the hold, unless a click is under way: then the button going up opens the comment.
+    /// Ends the hold, unless a click is under way: with collected picks it opens the shared
+    /// comment card, otherwise it exits select mode.
     private func release() {
         guard !isLatched, state.phase == .hover, !finished, pressAt == nil, !clicking else { return }
+        if !snapshots.isEmpty {
+            openCard()
+            return
+        }
         released = true
         finish()
     }
@@ -586,9 +680,11 @@ final class ClipController {
             // Before the click, a key is the app's. After it, what you type is the comment: the
             // field takes the keyboard a moment later and gets these keys then.
             if state.phase == .hover {
-                // In the mode that stays, Esc leaves it. Every other key is the app's.
-                guard isLatched, event.getIntegerValueField(.keyboardEventKeycode) == Int64(kVK_Escape) else { return false }
-                unlatch()
+                // In the mode that stays, or while picks are already collected, Esc leaves it.
+                // Every other key is the app's.
+                let isEsc = event.getIntegerValueField(.keyboardEventKeycode) == Int64(kVK_Escape)
+                guard isEsc, isLatched || !snapshots.isEmpty else { return false }
+                if isLatched { unlatch() } else { finish() }
                 return true
             }
             if let e = NSEvent(cgEvent: event), Settings.showChatsKey.matches(e) {
@@ -648,15 +744,23 @@ final class ClipController {
             pressAt = nil
             let wasBox = state.dragBox
             state.dragBox = false
+            // Stay in collecting while ⌃⌥ is still held (not latched); release opens the card.
+            // Latched plain click opens the card immediately, as before.
+            let held = SelectTrigger.isHeld(event.flags)
+            let keepCollecting = asksComment && held
             if let d = state.drag {
                 let words = picker.dragsText == true && !wasBox ? picker.hasRegion ? picker.selection : nil : nil
                 picker.endDrag()
                 state.drag = nil
-                if let words { annotate(words, region: false) } else { annotate(d, region: true) }
+                if let words {
+                    addOrTogglePick(words, region: false, isDrag: true, keepCollecting: keepCollecting)
+                } else {
+                    addOrTogglePick(d, region: true, isDrag: true, keepCollecting: keepCollecting)
+                }
             } else if let h = state.highlight {
-                annotate(h, region: false)
+                addOrTogglePick(h, region: false, isDrag: false, keepCollecting: keepCollecting)
             } else {
-                // Clicked before the first probe answered: comment on what it finds.
+                // Clicked before the first probe answered: collect or comment on what it finds.
                 clicking = true
                 picker.pickNow(at: p, accept: { [weak self] in
                     guard let self, self.clicking else { return false }
@@ -665,14 +769,17 @@ final class ClipController {
                 }) { [weak self] in
                     guard let self else { return }
                     self.state.pointer = p
-                    if let h = self.state.highlight { self.annotate(h, region: false) }
                     let flags = NSEvent.modifierFlags
-                    if !SelectTrigger.isHeld(flags) { self.release() }
+                    let stillHeld = SelectTrigger.isHeld(flags)
+                    if let h = self.state.highlight {
+                        self.addOrTogglePick(h, region: false, isDrag: false, keepCollecting: self.asksComment && stillHeld)
+                    }
+                    if !stillHeld { self.release() }
                 }
                 return true
             }
-            // Nothing to comment on, and the keys went up during the click: the hold is over.
-            if !SelectTrigger.isHeld(event.flags) { release() }
+            // Nothing to comment on (or all picks toggled off), and the keys went up: end hold.
+            if !held { release() }
             return true
         case .scrollWheel:
             if let e = NSEvent(cgEvent: event) { picker.scroll(e, onNavigate: beginNavigation) }
@@ -683,19 +790,33 @@ final class ClipController {
         }
     }
 
-    /// After the click, while the card is up and nothing is sent: a scroll over the pick moves
-    /// it one level up or down, as on hover; with the select keys held (or in the mode that
-    /// stays) it does so anywhere, as before. Over the card or its chat list the scroll is
-    /// theirs. The card stays where it is (`cardAnchor`) and the note and its focus stay. A
-    /// box has no levels. Returns true when the scroll was used.
+    /// After the click, while the card is up and nothing is sent: a scroll over a saved pick
+    /// moves it one level up or down (making it active); while collecting, scroll adjusts the
+    /// live hovered candidate. With the select keys held (or latched) it scrolls anywhere.
+    /// Over the card or its chat list the scroll is theirs. The card stays put (`cardAnchor`)
+    /// and the note and its focus stay. A box has no levels. Returns true when used.
     private func scrollAfterPick(_ e: NSEvent, at p: CGPoint) -> Bool {
         guard state.phase == .annotate, !finished else { return false }
+        if state.collecting {
+            picker.scroll(e, onNavigate: beginNavigation)
+            select?.onScroll()
+            return true
+        }
         if state.cardArea?.insetBy(dx: -4, dy: -4).contains(p) == true { return false }
-        let overPick = state.selection?.insetBy(dx: -8, dy: -8).contains(p) == true
+        // Find the smallest saved pick under the pointer, if any.
+        let hitSnap = snapshots
+            .filter { $0.frame?.insetBy(dx: -8, dy: -8).contains(p) == true }
+            .min { ($0.frame?.width ?? .infinity) * ($0.frame?.height ?? .infinity) < ($1.frame?.width ?? .infinity) * ($1.frame?.height ?? .infinity) }
+        if let hitSnap, hitSnap.id != state.activePickID {
+            state.activePickID = hitSnap.id
+            picker.restore(hitSnap)
+        }
+        let overPick = hitSnap != nil || state.selection?.insetBy(dx: -8, dy: -8).contains(p) == true
         guard overPick || isLatched || SelectTrigger.isHeld(e.modifierFlags) else { return false }
         guard picker.region == nil else { return true }
         if state.cardAnchor == nil { state.cardAnchor = state.selection }
         picker.scroll(e, onNavigate: beginNavigation)
+        syncActiveSnapshotFromPicker()
         return true
     }
 
@@ -719,8 +840,8 @@ final class ClipController {
     /// A drag from `start` is at `p`: words in the start's text flow, or a box
     /// (`DragSwitch.mode`). Until the picker knows whether text is under the press, it stays
     /// as it was.
-    private func dragMoved(from start: CGPoint, to p: CGPoint, flags: CGEventFlags) {
-        let key = boxKey(flags)
+    private func dragMoved(from start: CGPoint, to p: CGPoint, flags: CGEventFlags, heldForBoxKey: Bool? = nil) {
+        let key = heldForBoxKey.map { DragSwitch.boxKey(flags, holdKeys: SelectTrigger.keys, held: $0) } ?? boxKey(flags)
         let current: DragSwitch.Mode = state.dragBox ? .box : .text
         let mode: DragSwitch.Mode
         switch picker.dragsText {
@@ -728,10 +849,11 @@ final class ClipController {
         case false: mode = .box
         case true: mode = DragSwitch.mode(current: current, start: start, pointer: p, flow: picker.dragFlow, boxKey: key)
         }
+        let boxAtPress = state.phase == .annotate ? annotateBoxKeyAtPress : boxKeyAtPress
         if mode == .box {
             // From text, the box starts outside the start word; with the box key down at the
             // press, or off text, at the press.
-            let word = boxKeyAtPress || picker.dragsText != true ? nil : picker.dragFlow?.startWord
+            let word = boxAtPress || picker.dragsText != true ? nil : picker.dragFlow?.startWord
             state.drag = DragSwitch.box(start: start, pointer: p, word: word)
         } else {
             state.drag = CGRect(x: min(start.x, p.x), y: min(start.y, p.y), width: abs(p.x - start.x), height: abs(p.y - start.y))
@@ -739,42 +861,345 @@ final class ClipController {
         if (mode == .box) != state.dragBox { state.dragBox = mode == .box }
     }
 
-    /// The click: the selection stays put and the comment field opens beside it.
-    private func annotate(_ rect: CGRect, region: Bool) {
-        guard state.phase == .hover, rect.width >= 4, rect.height >= 4 else { return }
+    /// Adds a pick to the collection, or toggles off an exact duplicate when collecting via click.
+    /// Captures each pick immediately; opens the shared comment card when `keepCollecting` is false.
+    private func addOrTogglePick(_ rect: CGRect, region: Bool, isDrag: Bool, keepCollecting: Bool) {
+        guard rect.width >= 4, rect.height >= 4, !finished else { return }
         guard Permission.screenRecording.isGranted else {
             unsent = true
             finish()
             return
         }
-        picker.cancelPending() // drops a pick that is still on its way
-        pickedAt = .now
-        state.cardAnchor = nil
-        if region { selectRegion(rect) }
-        sendTo = select?.target()
-        // No comment: the pick goes at once, as ⏎ would send it.
-        if !asksComment { sendWhenFrozen = state.enterSends }
-        withAnimation(Motion.content) { state.phase = .annotate }
-        // Frozen since the start: the picture is there already.
-        if picker.isFrozen {
-            captured = true
-            if let now = sendWhenFrozen { commit(now: now) } else { takeOver(); reportCapture() }
+        // Clicking an already-selected exact target while collecting removes that exact item
+        // (without removing a parent when clicking a smaller child inside it).
+        if !isDrag, keepCollecting || (state.phase == .annotate && state.collecting),
+           let existing = snapshots.firstIndex(where: { $0.frame?.isSame(as: rect) == true }) {
+            let removedID = snapshots[existing].id
+            snapshots.remove(at: existing)
+            if state.activePickID == removedID { state.activePickID = snapshots.last?.id }
+            syncPicks()
+            if routeAnchorID == removedID {
+                routeAnchorID = snapshots.first?.id
+                if let anchor = routeAnchorID, !byHand,
+                   let snap = snapshots.first(where: { $0.id == anchor }), snap.captured {
+                    reportCapture(for: anchor, restoreNote: true)
+                }
+            }
+            if !keepCollecting, state.phase == .annotate { finishCollecting() }
             return
         }
-        // Capture before the overlays take the pointer and the keyboard. Until then the app
-        // keeps what its hover and focus show (a tooltip, an open menu), so the picture has it.
+        guard let snap = picker.snapshot(region: region ? rect : nil) else { return }
+        let id = snap.id
+        snapshots.append(snap)
+        state.activePickID = id
+        syncPicks()
+        if region {
+            picker.probeWindow(for: rect, accept: { [weak self] in self?.finished == false }) { [weak self] result in
+                guard let self, let i = self.snapshots.firstIndex(where: { $0.id == id }) else { return }
+                self.picker.applyChain(result, to: &self.snapshots[i])
+                if self.state.phase == .annotate, !self.state.collecting, self.state.activePickID == id {
+                    self.picker.restore(self.snapshots[i])
+                }
+            }
+        }
+        let isAnchor = routeAnchorID == nil
+        if isAnchor {
+            pickedAt = .now
+            routeAnchorID = id
+        }
+        captureSnapshot(id: id, around: rect, reportForRouting: isAnchor)
+        // Ask for comment is off: act immediately on the first pick, as before.
+        if !asksComment {
+            picker.cancelPending()
+            restoreActiveSnapshot()
+            sendTo = select?.target()
+            sendWhenFrozen = state.enterSends
+            withAnimation(Motion.content) { state.phase = .annotate; state.collecting = false }
+            if allCaptured { commit(now: state.enterSends) }
+            return
+        }
+        if keepCollecting {
+            picker.clearRegion()
+            picker.resetLevel()
+        } else if state.phase == .hover {
+            openCard()
+        } else if state.phase == .annotate {
+            finishCollecting()
+        }
+    }
+
+    /// Captures the screens for one snapshot (`id`). Runs in the background so capture work
+    /// overlaps with the user releasing `⌃⌥` or picking the next item.
+    private func captureSnapshot(id: UUID, around rect: CGRect, reportForRouting: Bool, restoreNote: Bool = false) {
+        if picker.isFrozen {
+            if let i = snapshots.firstIndex(where: { $0.id == id }) { snapshots[i].captured = true }
+            captured = allCaptured
+            if reportForRouting { reportCapture(for: id, restoreNote: restoreNote) }
+            if let now = sendWhenFrozen, allCaptured { commit(now: now) }
+            return
+        }
+        captured = false
         Task { [weak self, picker] in
-            await picker.capture(around: rect, newWindows: true)
+            let shot = await picker.captureForPick(around: rect)
             guard let self, !self.finished else { return }
-            self.captured = true
-            if let now = self.sendWhenFrozen { self.commit(now: now) } else { self.takeOver(); self.reportCapture() }
+            if let i = self.snapshots.firstIndex(where: { $0.id == id }) {
+                self.snapshots[i].frozen = shot.frozen
+                self.snapshots[i].frozenWindows = shot.windows
+                self.snapshots[i].captured = true
+            }
+            self.captured = self.allCaptured
+            if reportForRouting && self.routeAnchorID == id {
+                self.reportCapture(for: id, restoreNote: restoreNote)
+            }
+            if let now = self.sendWhenFrozen, self.allCaptured {
+                self.commit(now: now)
+            } else if self.state.phase == .annotate, !self.state.collecting, self.tap != nil, self.allCaptured {
+                self.takeOver()
+            }
+        }
+    }
+
+    /// Opens the shared comment card beside the latest pick and hands over keyboard focus.
+    private func openCard() {
+        guard state.phase == .hover, !finished, !snapshots.isEmpty else { return }
+        picker.cancelPending()
+        restoreActiveSnapshot()
+        state.cardAnchor = activeSnapshotIndex.flatMap { snapshots[$0].frame }
+        sendTo = select?.target()
+        cardOpenedOnce = true
+        withAnimation(Motion.content) {
+            state.phase = .annotate
+            state.collecting = false
+            state.addOneMode = false
+        }
+        if allCaptured || picker.isFrozen {
+            captured = allCaptured
+            takeOver()
+            return
         }
         // A slow capture must not keep the comment field waiting.
         Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(400))
-            guard let self, self.asksComment else { return }
+            guard let self, self.asksComment, self.state.phase == .annotate, !self.state.collecting else { return }
             self.takeOver()
         }
+    }
+
+    /// Temporarily hides the card to collect more selections while preserving note, caret and
+    /// destination. Triggered by holding `⌃⌥` again in `.annotate`, or clicking `+` in the card.
+    private func enterCollectingFromAnnotate(addOne: Bool) {
+        guard state.phase == .annotate, !finished, !state.collecting, sendWhenFrozen == nil else { return }
+        if let editor = keyPanel?.firstResponder as? NSTextView { savedCaret = editor.selectedRange }
+        syncActiveSnapshotFromPicker()
+        state.chatsOpen = false
+        picker.clearHover()
+        withAnimation(Motion.hold) {
+            state.collecting = true
+            state.addOneMode = addOne
+        }
+        hover(ScreenSpace.mouse())
+    }
+
+    /// Returns from collecting in `.annotate` back to the shared comment card, or exits if all
+    /// selections were removed (preserving any draft via `LeftNote`).
+    private func finishCollecting() {
+        guard state.phase == .annotate, state.collecting, !finished, annotatePressAt == nil, !clicking else { return }
+        if snapshots.isEmpty {
+            finish()
+            return
+        }
+        picker.cancelPending()
+        restoreActiveSnapshot()
+        // Reposition once after collecting more items if the active pick changed or the old
+        // anchor was removed.
+        if let activeFrame = activeSnapshotIndex.flatMap({ snapshots[$0].frame }) {
+            state.cardAnchor = activeFrame
+        }
+        withAnimation(Motion.content) {
+            state.collecting = false
+            state.addOneMode = false
+        }
+        focusComment()
+    }
+
+    /// Handles modifier changes while `.annotate` is active: holding `⌃⌥` resumes collecting
+    /// immediately (no 150 ms delay); releasing `⌃⌥` returns to the card once any drag ends.
+    private func handleAnnotateFlags(_ flags: NSEvent.ModifierFlags) {
+        guard state.phase == .annotate, !finished else { return }
+        let cgFlags = CGEventFlags(rawValue: UInt64(flags.rawValue))
+        if let start = annotatePressAt, state.drag != nil, let p = state.pointer {
+            dragMoved(from: start, to: p, flags: cgFlags, heldForBoxKey: pressAddMode && !state.addOneMode)
+        }
+        let mods = flags.intersection(SelectTrigger.candidates)
+        if !state.collecting {
+            if mods == SelectTrigger.keys, !state.chatsOpen, sendWhenFrozen == nil {
+                enterCollectingFromAnnotate(addOne: false)
+            }
+        } else if !state.addOneMode, !SelectTrigger.isHeld(flags) {
+            finishCollecting()
+        }
+    }
+
+    /// Mouse press outside the comment card while in `.annotate`. Decides add vs replace at
+    /// mouse-down so releasing `⌃⌥` mid-drag never erases earlier selections.
+    private func annotatePressDown(at p: CGPoint, flags: NSEvent.ModifierFlags) {
+        guard state.phase == .annotate, !finished, sendWhenFrozen == nil else { return }
+        annotatePressAt = p
+        pressAddMode = state.collecting || SelectTrigger.isHeld(flags)
+        let cgFlags = CGEventFlags(rawValue: UInt64(flags.rawValue))
+        annotateBoxKeyAtPress = DragSwitch.boxKey(cgFlags, holdKeys: SelectTrigger.keys, held: pressAddMode && !state.addOneMode)
+        state.dragBox = annotateBoxKeyAtPress
+        state.pointer = p
+    }
+
+    /// Mouse drag outside the comment card while in `.annotate`: reuses `DragSwitch` so both
+    /// replace-drags and add-drags support text selection and box drags consistently.
+    private func annotatePressDrag(to p: CGPoint, flags: NSEvent.ModifierFlags) {
+        guard state.phase == .annotate, !finished, let start = annotatePressAt else { return }
+        state.pointer = p
+        let cgFlags = CGEventFlags(rawValue: UInt64(flags.rawValue))
+        if state.drag != nil || hypot(p.x - start.x, p.y - start.y) >= DragSwitch.clickSlop {
+            picker.drag(from: start, to: p)
+            dragMoved(from: start, to: p, flags: cgFlags, heldForBoxKey: pressAddMode && !state.addOneMode)
+        }
+    }
+
+    /// Mouse release outside the comment card while in `.annotate`: adds if `pressAddMode`,
+    /// otherwise replaces the entire selection while preserving the note.
+    private func annotatePressUp(at p: CGPoint, flags: NSEvent.ModifierFlags) {
+        guard state.phase == .annotate, !finished, annotatePressAt != nil else { return }
+        annotatePressAt = nil
+        let adding = pressAddMode
+        let wasBox = state.dragBox
+        state.dragBox = false
+        let heldNow = SelectTrigger.isHeld(flags)
+        if let d = state.drag {
+            let words = picker.dragsText == true && !wasBox ? (picker.hasRegion ? picker.selection : nil) : nil
+            picker.endDrag()
+            state.drag = nil
+            if adding {
+                let keep = !state.addOneMode && heldNow
+                if let words {
+                    addOrTogglePick(words, region: false, isDrag: true, keepCollecting: keep)
+                } else {
+                    addOrTogglePick(d, region: true, isDrag: true, keepCollecting: keep)
+                }
+                if !keep, state.collecting { finishCollecting() }
+            } else if let words {
+                replaceWithCurrentSelection(words, region: false)
+            } else {
+                replaceWithRegion(d)
+            }
+            return
+        }
+        // Plain click vs add-click.
+        if adding {
+            let keep = !state.addOneMode && heldNow
+            if state.collecting, let h = state.highlight, h.insetBy(dx: -4, dy: -4).contains(p) {
+                addOrTogglePick(h, region: false, isDrag: false, keepCollecting: keep)
+                if !keep, state.collecting { finishCollecting() }
+            } else {
+                clicking = true
+                picker.pickNow(at: p, accept: { [weak self] in
+                    guard let self, self.clicking else { return false }
+                    self.clicking = false
+                    return !self.finished && self.state.phase == .annotate
+                }) { [weak self] in
+                    guard let self else { return }
+                    self.state.pointer = p
+                    let stillHeld = SelectTrigger.isHeld(NSEvent.modifierFlags)
+                    let keepNow = !self.state.addOneMode && stillHeld
+                    if let h = self.state.highlight {
+                        self.addOrTogglePick(h, region: false, isDrag: false, keepCollecting: keepNow)
+                    }
+                    if !keepNow, self.state.collecting { self.finishCollecting() }
+                }
+            }
+        } else {
+            repick(at: p)
+        }
+    }
+
+    /// Removes one saved selection by id (clicking its `×` in `.annotate`). Keeping the card
+    /// stationary; removing the last returns to picking with the draft preserved.
+    private func removePick(id: UUID) {
+        guard state.phase == .annotate, !finished, sendWhenFrozen == nil,
+              let i = snapshots.firstIndex(where: { $0.id == id }) else { return }
+        snapshots.remove(at: i)
+        if snapshots.isEmpty {
+            routeAnchorID = nil
+            state.activePickID = nil
+            syncPicks()
+            enterCollectingFromAnnotate(addOne: true)
+            return
+        }
+        if state.activePickID == id {
+            state.activePickID = snapshots.last?.id
+            restoreActiveSnapshot()
+        }
+        syncPicks()
+        if routeAnchorID == id, let nextAnchor = snapshots.first {
+            routeAnchorID = nextAnchor.id
+            if !byHand, nextAnchor.captured {
+                reportCapture(for: nextAnchor.id, restoreNote: true)
+            }
+        }
+    }
+
+    /// Synchronizes `state.picks` from `snapshots`.
+    private func syncPicks() {
+        let built: [SelectPick] = snapshots.compactMap { s in
+            guard let frame = s.frame else { return nil }
+            return SelectPick(id: s.id, frame: frame, textLines: s.textLines, outlines: s.outlines, label: s.label, isRegion: s.isRegion)
+        }
+        withAnimation(Motion.snappy) { state.picks = built }
+    }
+
+    /// Restores the active snapshot into `picker` so single-pick views, scroll and `⌃J/K/H/L`
+    /// operate directly on it.
+    private func restoreActiveSnapshot() {
+        guard let i = activeSnapshotIndex else { return }
+        state.activePickID = snapshots[i].id
+        picker.restore(snapshots[i])
+    }
+
+    /// Writes `picker`'s updated chain/level back into the active snapshot and refreshes `state.picks`.
+    private func syncActiveSnapshotFromPicker() {
+        guard let i = activeSnapshotIndex else { return }
+        picker.sync(&snapshots[i])
+        syncPicks()
+    }
+
+    /// Replaces the entire selection with the current picker selection (e.g. text drag in `.annotate`).
+    private func replaceWithCurrentSelection(_ rect: CGRect, region: Bool) {
+        guard rect.width >= 4, rect.height >= 4, let snap = picker.snapshot(region: region ? rect : nil) else { return }
+        pickedAt = .now
+        state.cardAnchor = snap.frame
+        snapshots = [snap]
+        state.activePickID = snap.id
+        routeAnchorID = snap.id
+        syncPicks()
+        captureSnapshot(id: snap.id, around: rect, reportForRouting: true, restoreNote: true)
+    }
+
+    /// Replaces the entire selection with a dragged box in `.annotate`.
+    private func replaceWithRegion(_ rect: CGRect) {
+        guard rect.width >= 4, rect.height >= 4 else { return }
+        pickedAt = .now
+        selectRegion(rect)
+        guard let snap = picker.snapshot(region: rect) else { return }
+        let id = snap.id
+        state.cardAnchor = rect
+        snapshots = [snap]
+        state.activePickID = id
+        routeAnchorID = id
+        syncPicks()
+        picker.probeWindow(for: rect, accept: { [weak self] in self?.finished == false }) { [weak self] result in
+            guard let self, let i = self.snapshots.firstIndex(where: { $0.id == id }) else { return }
+            self.picker.applyChain(result, to: &self.snapshots[i])
+            if self.state.activePickID == id { self.picker.restore(self.snapshots[i]) }
+        }
+        captureSnapshot(id: id, around: rect, reportForRouting: true, restoreNote: true)
     }
 
     /// The overlays take the pointer and the keyboard for the comment field. T3 Notch does not
@@ -795,7 +1220,19 @@ final class ClipController {
             guard let self else { return e }
             return MainActor.assumeIsolated { self.key(e) } ? nil : e
         } as Any)
-        // A scroll over the pick still changes its level, as before the click (`scrollAfterPick`).
+        // Holding ⌃⌥ again while commenting immediately resumes collecting (no 150 ms delay).
+        monitors.append(NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { [weak self] e in
+            MainActor.assumeIsolated { self?.handleAnnotateFlags(e.modifierFlags) }
+            return e
+        } as Any)
+        // Mouse moves on any screen update live hover while collecting, and saved-pick × hover.
+        monitors.append(NSEvent.addLocalMonitorForEvents(matching: .mouseMoved) { [weak self] e in
+            MainActor.assumeIsolated {
+                if self?.state.drag == nil { self?.hover(ScreenSpace.mouse()) }
+            }
+            return e
+        } as Any)
+        // A scroll over a saved pick changes its level; while collecting it scrolls the live hover.
         monitors.append(NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] e in
             let used = MainActor.assumeIsolated { self?.scrollAfterPick(e, at: ScreenSpace.mouse()) ?? false }
             return used ? nil : e
@@ -813,7 +1250,7 @@ final class ClipController {
             }
         }
         keyTap.onShortcut = { [weak self] e, name in
-            guard let self, Self.isNewChatKey(e) else { return false }
+            guard let self, !self.state.collecting, Self.isNewChatKey(e) else { return false }
             KeyLog.note(name, "select card (key tap): " + self.showProjects())
             return true
         }
@@ -855,41 +1292,66 @@ final class ClipController {
             + (fromList ? ", from the chat list" : "")
     }
 
-    /// Going to another app is not a wish to delete what you wrote: the selection and its
+    /// Going to another app is not a wish to delete what you wrote: the selection(s) and their
     /// comment go to the island and wait there.
     private func interrupted() {
-        if captured, !finished, !state.comment.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-           let rect = state.selection, let clip = picker.clip(of: rect) {
-            state.clips = [clip]
-            readContext(of: clip.id, rect: rect)
-            kept = true
+        if !finished, !state.comment.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            if !state.collecting { syncActiveSnapshotFromPicker() }
+            let built: [(Clip, ScreenPicker.PickSnapshot)] = snapshots.compactMap { snap in
+                guard snap.captured, let clip = picker.clip(of: snap) else { return nil }
+                return (clip, snap)
+            }
+            if !built.isEmpty {
+                state.clips = built.map(\.0)
+                for (clip, snap) in built { readContext(of: clip.id, snapshot: snap) }
+                kept = true
+            }
         }
         finish()
     }
 
     /// Gives the keyboard to the comment field, on the screen that shows it now.
     private func focusComment() {
-        guard state.phase == .annotate, !finished, tap == nil, let screen = state.cardScreen,
+        guard state.phase == .annotate, !state.collecting, !finished, tap == nil, let screen = state.cardScreen,
               let i = state.screens.firstIndex(of: screen), windows.indices.contains(i) else { return }
         let host = windows[i]
         if !host.isKeyWindow { host.makeKey() }
         keyPanel = host
+        let restoreCaret = savedCaret
+        savedCaret = nil
         // SwiftUI's FocusState is unreliable in a non-activating panel, so focus the field
         // through AppKit once SwiftUI has mounted it.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self, weak host] in
-            guard let self, !self.finished, let host, host.isKeyWindow,
+            guard let self, !self.finished, !self.state.collecting, let host, host.isKeyWindow,
                   (host.firstResponder as? NSTextView)?.isEditable != true,
                   let field = host.contentView?.firstEditableText, host.makeFirstResponder(field),
                   let editor = host.firstResponder as? NSTextView else { return }
-            // A text field selects its text when it takes focus: put the cursor at the end.
-            editor.selectedRange = NSRange(location: editor.string.utf16.count, length: 0)
+            let len = editor.string.utf16.count
+            if let r = restoreCaret {
+                let loc = min(r.location, len)
+                editor.selectedRange = NSRange(location: loc, length: min(r.length, len - loc))
+            } else {
+                // A text field selects its text when it takes focus: put the cursor at the end.
+                editor.selectedRange = NSRange(location: len, length: 0)
+            }
         }
     }
 
-    /// Keys while the comment field is open. Returns true when the key was used; the others
-    /// type into the field.
+    /// Keys while the comment field is open (or while temporarily collecting more picks).
+    /// Returns true when the key was used; the others type into the field.
     private func commentKey(_ e: NSEvent) -> Bool {
         guard state.phase == .annotate, !finished else { return false }
+        if state.collecting {
+            if Int(e.keyCode) == kVK_Escape {
+                if state.addOneMode && !snapshots.isEmpty {
+                    finishCollecting()
+                } else {
+                    finish()
+                }
+                return true
+            }
+            return true
+        }
         let editor = keyPanel?.firstResponder as? NSTextView
         // An input method is composing: ⏎ and Esc are its keys.
         if editor?.hasMarkedText() == true { return false }
@@ -1041,41 +1503,33 @@ final class ClipController {
         }
     }
 
-    /// A click outside the comment field moves the selection to what is under the pointer.
-    /// The comment stays.
+    /// A plain click outside the comment field replaces the entire selection with what is under
+    /// the pointer. The comment stays.
     private func repick(at p: CGPoint) {
         guard state.phase == .annotate, !finished else { return }
         pickedAt = .now
         state.cardAnchor = nil // the card moves with a new pick
         picker.repick(at: p, accept: { [weak self] in self?.finished == false }) { [weak self] in
-            guard let self else { return }
+            guard let self, let snap = self.picker.snapshot() else { return }
             self.state.pointer = p
-            self.refreeze()
+            self.snapshots = [snap]
+            self.state.activePickID = snap.id
+            self.routeAnchorID = snap.id
+            self.state.cardAnchor = snap.frame
+            self.syncPicks()
+            self.captureSnapshot(id: snap.id, around: snap.frame ?? .zero, reportForRouting: true, restoreNote: true)
         }
     }
 
-    /// The screen may have changed since the first click: the picture of a new pick is taken
-    /// now, so it shows what you picked. The overlays are not in it.
-    private func refreeze() {
-        // Frozen since the start: picks are cut from that picture.
-        if picker.isFrozen { return }
-        captured = false
-        Task { [weak self, picker, rect = state.selection] in
-            await picker.capture(around: rect, newWindows: false)
-            guard let self, !self.finished else { return }
-            self.captured = true
-            if let now = self.sendWhenFrozen { self.commit(now: now) } else { self.reportCapture() }
-        }
-    }
-
-    /// Hands the new picture to `Select.onCapture`, with what is quickly known of where it is.
-    /// The page's address is read off the main thread: the app may not answer. `quick` hands it
-    /// over at once, without the address, for a pick that goes on right away.
-    private func reportCapture(quick: Bool = false) {
+    /// Hands the anchor pick's picture to `Select.onCapture`, with what is quickly known of where
+    /// it is. `quick` hands it over at once, without the address, for a pick that goes on right away.
+    private func reportCapture(for id: UUID? = nil, quick: Bool = false, restoreNote: Bool = false) {
         guard select != nil, !finished else { return }
+        let snap = (id ?? routeAnchorID).flatMap { targetID in snapshots.first { $0.id == targetID } } ?? snapshots.first
+        guard let snap else { return }
         // For routing's log: how long the picture took to be ready after the click.
         let picked = pickedAt
-        picker.facts(quick: quick) { [weak self] image, facts in
+        picker.facts(of: snap, quick: quick) { [weak self] image, facts in
             guard let self, !self.finished else { return }
             if let picked {
                 let ms = { (d: Duration) in Int((d.seconds * 1000).rounded()) }
@@ -1088,6 +1542,9 @@ final class ClipController {
             self.selectionImage = image
             self.select?.onCapture(image, facts.app, facts.window, facts.host, facts.path, facts.element, facts.pickedBy,
                                    facts.devContext, facts.sourceFile, facts.pickedText)
+            if restoreNote, !self.state.comment.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                self.select?.noteChanged(self.state.comment)
+            }
         }
     }
 
@@ -1097,23 +1554,29 @@ final class ClipController {
         picker.select(region: rect, accept: { [weak self] in self?.finished == false })
     }
 
-    /// ⏎ or ⌘⏎: crops the selection out of the frozen screen and ends. `now` sends it to the
-    /// chat at once; else it goes to the island. `finish` waits for what the agent should know
-    /// about it.
+    /// ⏎ or ⌘⏎: crops all selected picks out of their captured screens and ends. `now` sends
+    /// them to the chat at once; else they go to the island. `finish` waits for what the agent
+    /// should know about each pick.
     private func commit(now: Bool) {
-        guard state.phase == .annotate, !finished, let rect = state.selection else { return }
-        guard captured else {
+        guard state.phase == .annotate, !finished, !snapshots.isEmpty else { return }
+        if !state.collecting { syncActiveSnapshotFromPicker() }
+        guard allCaptured else {
             sendWhenFrozen = now
             return
         }
-        if let clip = picker.clip(of: rect) {
-            state.clips = [clip]
-            readContext(of: clip.id, rect: rect)
+        let built: [(Clip, ScreenPicker.PickSnapshot)] = snapshots.compactMap { snap in
+            guard let clip = picker.clip(of: snap) else { return nil }
+            return (clip, snap)
+        }
+        if !built.isEmpty {
+            state.clips = built.map(\.0)
+            for (clip, snap) in built { readContext(of: clip.id, snapshot: snap) }
             sending = now
             // With no comment field, the click is the pick: routing gets the picture now, so its
             // verdict can come before the landing.
-            if !asksComment { reportCapture(quick: true) }
-            select?.onPick(clip.thumbnail, rect, state.comment.trimmingCharacters(in: .whitespacesAndNewlines), now)
+            if !asksComment { reportCapture(for: built[0].1.id, quick: true) }
+            select?.onPick(built[0].0.thumbnail, built[0].1.frame ?? .zero,
+                           state.comment.trimmingCharacters(in: .whitespacesAndNewlines), now)
         } else {
             Permission.screenCaptureFailed()
             unsent = true
@@ -1151,6 +1614,21 @@ final class ClipState {
     var phase = Phase.clip
     /// Select mode stays on with the keys up: it looks as clip mode does, so the mode shows.
     var latched = false
+    /// Saved selections in select mode, in selection order.
+    var picks: [ClipController.SelectPick] = []
+    /// The active saved selection (latest added, or the one scrolled in `.annotate`).
+    var activePickID: UUID?
+    /// True while temporarily hiding the comment card to collect more selections (`⌃⌥` held
+    /// again, or `+` clicked).
+    var collecting = false
+    /// True when collecting was started from the card's `+` button (hands-free add-one).
+    var addOneMode = false
+    /// True whenever live hover / collecting is active.
+    var isCollecting: Bool { phase == .hover || collecting }
+    /// The active saved pick, if any.
+    var activePick: ClipController.SelectPick? {
+        activePickID.flatMap { id in picks.first { $0.id == id } } ?? picks.last
+    }
     /// Select mode froze the screens as it started: they show frozen while you pick.
     var freeze: Bool { screenPicker.isFrozen }
     /// ⏎ in the comment field sends the pick now; ⌘⏎ adds it. False: the other way round.
@@ -1204,6 +1682,7 @@ final class ClipState {
     @ObservationIgnored var chatsAbove = false
     @ObservationIgnored var onChats: ((Bool) -> Void)?
     @ObservationIgnored var onChatPicked: ((Int) -> Void)?
+    @ObservationIgnored var onStartAdd: (() -> Void)?
     /// A navigation key moved the highlight: it wins over a saved clip under the pointer.
     var navigating = false
     @ObservationIgnored private let haptics = ClipHaptics()
@@ -1259,7 +1738,17 @@ final class ClipState {
 
     /// Select mode: what the comment is about. A drag in progress is not it yet, so the
     /// comment field stays where it is until the drag ends.
-    var selection: CGRect? { screenPicker.selection }
+    var selection: CGRect? {
+        if phase == .annotate && !collecting { return activePick?.frame ?? screenPicker.selection }
+        return screenPicker.selection
+    }
+
+    /// While collecting, the saved pick whose frame matches the live hover target exactly
+    /// (clicking removes that exact pick).
+    var exactHoveredPickID: UUID? {
+        guard phase != .clip, isCollecting, drag == nil, let h = highlight else { return nil }
+        return picks.first { $0.frame.isSame(as: h) }?.id
+    }
 
     /// The pick the card was placed beside, once a scroll changed the pick's level after the
     /// click: the card stays there, so the note does not move away while you type.
@@ -1346,13 +1835,18 @@ private struct ClipOverlayView: View {
     let onHover: (CGPoint) -> Void
     let onAdd: (CGRect) -> Void
     let onRemove: (Int) -> Void
-    /// Select mode: a click outside the comment field.
-    let onClick: (CGPoint) -> Void
+    /// Select mode (`.annotate`): pointer press, drag and release outside the comment card.
+    let onPressDown: (CGPoint) -> Void
+    let onPressDrag: (CGPoint) -> Void
+    let onPressUp: (CGPoint) -> Void
+    /// Select mode: removes one saved pick by id.
+    let onRemovePick: (UUID) -> Void
     /// Select mode: the comment field is on this screen now.
     let onCommentShown: () -> Void
     @State private var cardSize = CGSize(width: CommentCard.width, height: 64)
-    /// A press that started on the comment card is not a pick.
+    /// A press that started on the comment card or a pick's remove badge is not a pick.
     @State private var pressOnCard: Bool?
+    @State private var pressSent = false
 
     var body: some View {
         let highlight = state.highlight.map(local)
@@ -1360,6 +1854,9 @@ private struct ClipOverlayView: View {
         let textLines = globalLines?.map(local)
         let outlines = state.outlines?.map(local)
         let selecting = state.phase != .clip
+        let showLiveHighlight = !selecting || state.isCollecting || state.drag != nil || state.picks.count <= 1
+        let exactRemoveID = state.exactHoveredPickID
+        let hoveredAnnotateID = hoveredPickInAnnotate
         ZStack(alignment: .topLeading) {
             // Select mode stays on the live screen: the frozen picture has no island in it, so
             // showing it made an open island vanish for a moment.
@@ -1368,28 +1865,35 @@ private struct ClipOverlayView: View {
                     .resizable()
                     .frame(width: screenRect.width, height: screenRect.height)
             }
-            // Dim with a hole where the highlight is. Not while ⌃⌥ is only held: the screen
-            // is live then, and nothing but the highlight shows. The mode that stays on dims
-            // as clip mode does, so you see that it is on.
-            let quiet = state.phase == .hover && !state.latched
+            // Dim with holes where the selection(s) are. Not while ⌃⌥ is held on a live screen:
+            // nothing but the outlines shows then. Latched hover, add-one and commenting dim.
+            let quiet = (state.phase == .hover && !state.latched)
+                || (state.phase == .annotate && state.collecting && !state.addOneMode)
             Rectangle().fill(.black.opacity(state.active && !quiet ? 0.38 : 0))
                 .overlay(alignment: .topLeading) {
-                    if let lines = textLines {
-                        TextFragmentsShape(rects: lines)
-                            .blendMode(.destinationOut)
-                            .transaction { $0.animation = nil }
-                    } else if let lines = outlines {
-                        ForEach(Array(lines.enumerated()), id: \.offset) { _, l in
-                            RoundedRectangle(cornerRadius: 3, style: .continuous)
-                                .frame(width: l.width, height: l.height)
-                                .offset(x: l.minX, y: l.minY)
+                    if selecting, !state.picks.isEmpty {
+                        ForEach(state.picks) { pick in
+                            pickHole(pick)
+                        }
+                    }
+                    if showLiveHighlight {
+                        if let lines = textLines {
+                            TextFragmentsShape(rects: lines)
+                                .blendMode(.destinationOut)
+                                .transaction { $0.animation = nil }
+                        } else if let lines = outlines {
+                            ForEach(Array(lines.enumerated()), id: \.offset) { _, l in
+                                RoundedRectangle(cornerRadius: 3, style: .continuous)
+                                    .frame(width: l.width, height: l.height)
+                                    .offset(x: l.minX, y: l.minY)
+                                    .blendMode(.destinationOut)
+                            }
+                        } else if let h = highlight {
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .frame(width: h.width, height: h.height)
+                                .offset(x: h.minX, y: h.minY)
                                 .blendMode(.destinationOut)
                         }
-                    } else if let h = highlight {
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .frame(width: h.width, height: h.height)
-                            .offset(x: h.minX, y: h.minY)
-                            .blendMode(.destinationOut)
                     }
                 }
                 .compositingGroup()
@@ -1401,49 +1905,61 @@ private struct ClipOverlayView: View {
                     .offset(x: l.minX, y: l.minY)
                     .transition(.opacity.combined(with: .scale(1.04)))
             }
-            // Clip mode's pointer: a small white dot that morphs into the selection outline
-            // when an element is under it or a drag starts, and back to a dot when nothing is.
-            // Select mode keeps the real pointer and outlines in the accent colour, with a
-            // tint while the screen is live, so the outline shows on any background.
-            // Words dragged over: drawn as a text selection, one fragment per line
-            // (`TextSelection`), not as a box. Hover and a click outline the unit: a unit that
-            // wraps (a link) line by line, anything else as one box.
-            if state.active, let lines = textLines, let global = globalLines {
-                TextSelectionView(fragments: lines, image: state.screenPicker.picture(for: screenRect), screenSize: screenRect.size,
-                                  selected: state.textSelected, dark: state.textOnDark(global, screen: screenRect))
-                    .transition(.identity)
-            } else if state.active, let lines = outlines {
-                ForEach(Array(lines.enumerated()), id: \.offset) { _, l in
-                    RoundedRectangle(cornerRadius: 3, style: .continuous)
-                        .fill(Color.accentColor.opacity(0.28))
-                        .overlay(RoundedRectangle(cornerRadius: 3, style: .continuous)
-                            .strokeBorder(Color.accentColor, lineWidth: 1.5))
-                        .frame(width: l.width, height: l.height)
-                        .offset(x: l.minX, y: l.minY)
-                        .allowsHitTesting(false)
+            // Saved selections in select mode: drawn during collecting (1+) and multi-item
+            // commenting (2+). Single-item commenting uses the standard single-selection view
+            // below so its look is unchanged.
+            if state.active, selecting, !state.picks.isEmpty,
+               (state.isCollecting || state.picks.count >= 2 || state.drag != nil) {
+                ForEach(Array(state.picks.enumerated()), id: \.element.id) { index, pick in
+                    let isActive = pick.id == state.activePick?.id
+                    let isExactRemove = pick.id == exactRemoveID
+                    savedPickOutline(pick, isActive: isActive, removing: isExactRemove, quiet: quiet)
+                    if state.picks.count >= 2 || isExactRemove {
+                        pickBadge(index: index, pick: pick, isActive: isActive,
+                                  removing: isExactRemove,
+                                  showClose: state.phase == .annotate && !state.collecting && state.picks.count >= 2 && hoveredAnnotateID == pick.id)
+                    }
                 }
-            } else if state.active, let shape = highlight ?? (selecting ? nil : state.pointer.map({ p in
-                let l = local(CGRect(origin: p, size: .zero))
-                return CGRect(x: l.minX - 6, y: l.minY - 6, width: 12, height: 12)
-            })) {
-                let isDot = highlight == nil
-                // The mode that stays on outlines in white, as clip mode does.
-                let accent = selecting && !(state.latched && state.phase == .hover)
-                let fill = selecting ? Color.accentColor.opacity(quiet ? 0.08 : 0) : .white.opacity(isDot ? 0.95 : 0)
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(fill)
-                    .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .strokeBorder(accent ? Color.accentColor : .white.opacity(0.9), lineWidth: accent ? 2 : 1.5))
-                    .shadow(color: .black.opacity(isDot || accent ? 0.35 : 0), radius: 2)
-                    .frame(width: shape.width, height: shape.height)
-                    .offset(x: shape.minX, y: shape.minY)
-                    .allowsHitTesting(false)
-                    // A drag that leaves the text becomes a box in one fast step (`DragSwitch`);
-                    // hover keeps the outline's own animation.
-                    .transition(state.drag != nil ? .opacity.animation(.easeOut(duration: DragSwitch.boxFade)) : .opacity)
+            }
+            // Clip mode's pointer, live hover / drag highlight, or single-item select outline.
+            if state.active, showLiveHighlight, exactRemoveID == nil {
+                if let lines = textLines, let global = globalLines {
+                    TextSelectionView(fragments: lines, image: state.screenPicker.picture(for: screenRect), screenSize: screenRect.size,
+                                      selected: state.textSelected, dark: state.textOnDark(global, screen: screenRect))
+                        .transition(.identity)
+                } else if let lines = outlines {
+                    ForEach(Array(lines.enumerated()), id: \.offset) { _, l in
+                        RoundedRectangle(cornerRadius: 3, style: .continuous)
+                            .fill(Color.accentColor.opacity(0.28))
+                            .overlay(RoundedRectangle(cornerRadius: 3, style: .continuous)
+                                .strokeBorder(Color.accentColor, lineWidth: 1.5))
+                            .frame(width: l.width, height: l.height)
+                            .offset(x: l.minX, y: l.minY)
+                            .allowsHitTesting(false)
+                    }
+                } else if let shape = highlight ?? (selecting ? nil : state.pointer.map({ p in
+                    let l = local(CGRect(origin: p, size: .zero))
+                    return CGRect(x: l.minX - 6, y: l.minY - 6, width: 12, height: 12)
+                })) {
+                    let isDot = highlight == nil
+                    // The mode that stays on outlines in white, as clip mode does.
+                    let accent = selecting && !(state.latched && state.phase == .hover)
+                    let fill = selecting ? Color.accentColor.opacity(quiet ? 0.08 : 0) : .white.opacity(isDot ? 0.95 : 0)
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(fill)
+                        .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .strokeBorder(accent ? Color.accentColor : .white.opacity(0.9), lineWidth: accent ? 2 : 1.5))
+                        .shadow(color: .black.opacity(isDot || accent ? 0.35 : 0), radius: 2)
+                        .frame(width: shape.width, height: shape.height)
+                        .offset(x: shape.minX, y: shape.minY)
+                        .allowsHitTesting(false)
+                        // A drag that leaves the text becomes a box in one fast step (`DragSwitch`);
+                        // hover keeps the outline's own animation.
+                        .transition(state.drag != nil ? .opacity.animation(.easeOut(duration: DragSwitch.boxFade)) : .opacity)
+                }
             }
             // What the highlight is, just above it (or inside, at the top of the screen).
-            if state.active, let h = highlight, let label = state.highlightLabel {
+            if state.active, showLiveHighlight, exactRemoveID == nil, let h = highlight, let label = state.highlightLabel {
                 Text(label)
                     .font(.system(size: 11, weight: .medium)).lineLimit(1)
                     .padding(.horizontal, 7).padding(.vertical, 3)
@@ -1464,7 +1980,8 @@ private struct ClipOverlayView: View {
                     .transition(.blurReplace.combined(with: .scale(0.6)))
             }
             // Select mode's comment field, beside the selection, on the screen it is mostly on.
-            if state.active, state.asksComment, state.phase == .annotate, state.cardScreen == screenRect, let card = cardFrame {
+            if state.active, state.asksComment, state.phase == .annotate, !state.collecting,
+               state.cardScreen == screenRect, let card = cardFrame {
                 CommentCard(state: state)
                     .onGeometryChange(for: CGSize.self, of: { $0.size }) { cardSize = $0 }
                     .offset(x: card.minX, y: card.minY)
@@ -1485,11 +2002,13 @@ private struct ClipOverlayView: View {
         .animation(Motion.select, value: state.selection) // the comment field moves with it
         .animation(Motion.content, value: state.chatsOpen)
         .animation(Motion.snappy, value: state.hoveredSaved)
+        .animation(Motion.snappy, value: state.picks)
+        .animation(Motion.hold, value: state.collecting)
         .animation(selecting ? Motion.hold : Motion.content, value: state.active)
         .animation(Motion.hold, value: state.latched)
         .onChange(of: cardArea, initial: true) { _, area in
             // The screen that shows the card says where it is; the others say nothing.
-            if let area { state.cardArea = area } else if state.cardScreen == screenRect || state.phase != .annotate { state.cardArea = nil }
+            if let area { state.cardArea = area } else if state.cardScreen == screenRect || state.phase != .annotate || state.collecting { state.cardArea = nil }
         }
         .contentShape(Rectangle())
         .onContinuousHover(coordinateSpace: .local) { phase in
@@ -1500,10 +2019,20 @@ private struct ClipOverlayView: View {
                 .onChanged { v in
                     if pressOnCard == nil {
                         let list = state.chatsOpen ? cardFrame.flatMap(chatsFrame) : nil
-                        pressOnCard = [cardFrame, list].contains { $0?.insetBy(dx: -4, dy: -4).contains(v.startLocation) == true }
+                        let onCard = !state.collecting && [cardFrame, list].contains { $0?.insetBy(dx: -4, dy: -4).contains(v.startLocation) == true }
+                        let onBadge = !state.collecting && state.picks.count >= 2 && badgeHitPick(at: v.startLocation) != nil
+                        pressOnCard = onCard || onBadge
                     }
                     guard pressOnCard == false else { return }
                     let start = global(v.startLocation), now = global(v.location)
+                    if state.phase == .annotate {
+                        if !pressSent {
+                            pressSent = true
+                            onPressDown(start)
+                        }
+                        onPressDrag(now)
+                        return
+                    }
                     state.pointer = now
                     if hypot(now.x - start.x, now.y - start.y) > 4 {
                         state.drag = CGRect(x: min(start.x, now.x), y: min(start.y, now.y),
@@ -1511,13 +2040,19 @@ private struct ClipOverlayView: View {
                     }
                 }
                 .onEnded { v in
-                    defer { pressOnCard = nil }
-                    guard pressOnCard == false else { return }
+                    let wasOnCard = pressOnCard
+                    let hadSent = pressSent
+                    pressOnCard = nil
+                    pressSent = false
+                    guard wasOnCard == false else { return }
+                    if state.phase == .annotate {
+                        if !hadSent { onPressDown(global(v.startLocation)) }
+                        onPressUp(global(v.location))
+                        return
+                    }
                     if let d = state.drag {
                         state.drag = nil
                         onAdd(d)
-                    } else if state.phase == .annotate {
-                        onClick(global(v.location)) // a click moves the selection
                     } else if let i = state.hoveredSaved {
                         onRemove(i) // a click on a saved clip removes it
                     } else if let h = state.highlight {
@@ -1529,21 +2064,145 @@ private struct ClipOverlayView: View {
         .ignoresSafeArea()
     }
 
+    @ViewBuilder
+    private func pickHole(_ pick: ClipController.SelectPick) -> some View {
+        if let lines = pick.textLines?.map(local) {
+            TextFragmentsShape(rects: lines)
+                .blendMode(.destinationOut)
+                .transaction { $0.animation = nil }
+        } else if let lines = pick.outlines?.map(local) {
+            ForEach(Array(lines.enumerated()), id: \.offset) { _, l in
+                RoundedRectangle(cornerRadius: 3, style: .continuous)
+                    .frame(width: l.width, height: l.height)
+                    .offset(x: l.minX, y: l.minY)
+                    .blendMode(.destinationOut)
+            }
+        } else {
+            let l = local(pick.frame)
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .frame(width: l.width, height: l.height)
+                .offset(x: l.minX, y: l.minY)
+                .blendMode(.destinationOut)
+        }
+    }
+
+    @ViewBuilder
+    private func savedPickOutline(_ pick: ClipController.SelectPick, isActive: Bool, removing: Bool, quiet: Bool) -> some View {
+        let strokeColor: Color = removing ? .red : (isActive ? Color.accentColor : Color.accentColor.opacity(0.75))
+        let lineWidth: CGFloat = removing ? 2 : (isActive ? 2.5 : 1.5)
+        if let raw = pick.textLines, !raw.isEmpty {
+            TextSelectionView(fragments: raw.map(local), image: state.screenPicker.picture(for: screenRect),
+                              screenSize: screenRect.size, selected: true, dark: state.textOnDark(raw, screen: screenRect))
+                .allowsHitTesting(false)
+        } else if let raw = pick.outlines, !raw.isEmpty {
+            ForEach(Array(raw.map(local).enumerated()), id: \.offset) { _, l in
+                RoundedRectangle(cornerRadius: 3, style: .continuous)
+                    .fill(strokeColor.opacity(removing ? 0.22 : 0.2))
+                    .overlay(RoundedRectangle(cornerRadius: 3, style: .continuous)
+                        .strokeBorder(strokeColor, lineWidth: lineWidth))
+                    .frame(width: l.width, height: l.height)
+                    .offset(x: l.minX, y: l.minY)
+                    .allowsHitTesting(false)
+            }
+        } else {
+            let l = local(pick.frame)
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(removing ? Color.red.opacity(0.12) : (quiet ? Color.accentColor.opacity(0.08) : .clear))
+                .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .strokeBorder(strokeColor, lineWidth: lineWidth))
+                .shadow(color: .black.opacity(0.3), radius: 2)
+                .frame(width: l.width, height: l.height)
+                .offset(x: l.minX, y: l.minY)
+                .allowsHitTesting(false)
+        }
+    }
+
+    @ViewBuilder
+    private func pickBadge(index: Int, pick: ClipController.SelectPick, isActive: Bool, removing: Bool, showClose: Bool) -> some View {
+        let origin = badgeOrigin(for: pick)
+        HStack(spacing: 4) {
+            if removing {
+                Image(systemName: "minus")
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundStyle(.white)
+                    .frame(width: 18, height: 18)
+            } else {
+                Text("\(index + 1)")
+                    .font(.system(size: 10, weight: .semibold, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundStyle(.white)
+                    .frame(minWidth: 18, minHeight: 18)
+            }
+            if showClose {
+                Button { onRemovePick(pick.id) } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundStyle(.white.opacity(0.85))
+                        .frame(width: 16, height: 16)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, showClose ? 4 : 0)
+        .background(removing ? Color.red.opacity(0.9) : Color.black.opacity(0.82), in: .capsule)
+        .overlay(Capsule().strokeBorder(removing ? Color.white.opacity(0.35) : (isActive ? Color.accentColor : Color.white.opacity(0.25)), lineWidth: isActive ? 1.5 : 1))
+        .shadow(color: .black.opacity(0.35), radius: 3, y: 1)
+        .offset(x: origin.x, y: origin.y)
+        .allowsHitTesting(showClose)
+        .transition(.opacity.combined(with: .scale(0.85)))
+    }
+
+    private func badgeOrigin(for pick: ClipController.SelectPick) -> CGPoint {
+        let l = local(pick.frame)
+        let x = min(max(l.minX, 4), max(4, screenRect.width - 48))
+        let y = l.minY >= 24 ? l.minY - 22 : l.minY + 4
+        return CGPoint(x: x, y: y)
+    }
+
+    private func badgeRect(for pick: ClipController.SelectPick) -> CGRect {
+        let o = badgeOrigin(for: pick)
+        return CGRect(x: o.x - 4, y: o.y - 4, width: 52, height: 26)
+    }
+
+    private func badgeHitPick(at localPoint: CGPoint) -> UUID? {
+        for pick in state.picks.reversed() {
+            if badgeRect(for: pick).contains(localPoint) { return pick.id }
+        }
+        return nil
+    }
+
+    private var hoveredPickInAnnotate: UUID? {
+        guard state.phase == .annotate, !state.collecting, state.drag == nil,
+              state.picks.count >= 2, let p = state.pointer else { return nil }
+        if state.cardArea?.insetBy(dx: -4, dy: -4).contains(p) == true { return nil }
+        let lp = CGPoint(x: p.x - screenRect.minX, y: p.y - screenRect.minY)
+        if let badge = badgeHitPick(at: lp) { return badge }
+        return state.picks
+            .filter { $0.frame.insetBy(dx: -4, dy: -4).contains(p) }
+            .min { ($0.frame.width * $0.frame.height) < ($1.frame.width * $1.frame.height) }?.id
+    }
+
     /// The label sits above the highlight when there is room, else inside its top edge.
     private static func labelIsAbove(_ highlight: CGRect) -> Bool { highlight.minY >= 24 }
 
     /// Where the comment card is on this screen, while it shows here.
     private var cardFrame: CGRect? {
-        guard state.phase == .annotate, state.cardScreen == screenRect, let h = state.cardSubject.map(local) else { return nil }
+        guard state.phase == .annotate, !state.collecting, state.cardScreen == screenRect, let h = state.cardSubject.map(local) else { return nil }
         // Room for the label above an element, whether or not it shows during a drag.
         let clear: CGFloat = state.region == nil && Self.labelIsAbove(h) ? 24 : 0
-        return CGRect(origin: CommentPlacement.origin(card: cardSize, beside: h, in: screenRect.size, clearAbove: clear),
+        let others = state.picks.compactMap { pick -> CGRect? in
+            let l = local(pick.frame)
+            guard !l.isSame(as: h), l.intersects(CGRect(origin: .zero, size: screenRect.size)) else { return nil }
+            return l
+        }
+        return CGRect(origin: CommentPlacement.origin(card: cardSize, beside: h, in: screenRect.size, clearAbove: clear, avoiding: others),
                       size: cardSize)
     }
 
     /// The card and its chat list, global, while the card shows on this screen.
     private var cardArea: CGRect? {
-        guard state.asksComment, let card = cardFrame else { return nil }
+        guard state.asksComment, !state.collecting, let card = cardFrame else { return nil }
         let list = state.chatsOpen ? chatsFrame(card: card) : nil
         return (list.map { card.union($0) } ?? card).offsetBy(dx: screenRect.minX, dy: screenRect.minY)
     }

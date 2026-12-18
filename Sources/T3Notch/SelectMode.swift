@@ -125,6 +125,7 @@ struct CommentCard: View {
     @Bindable var state: ClipState
     @State private var overChat = false
     @State private var overChip = false
+    @State private var overAdd = false
 
     static let width: CGFloat = 320
     static var shape: RoundedRectangle { RoundedRectangle(cornerRadius: 16, style: .continuous) }
@@ -139,16 +140,32 @@ struct CommentCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
-            if Self.rendering {
-                // `--render-card`: an AppKit field does not draw offscreen.
-                Text(state.comment.isEmpty ? "Add a comment" : state.comment).font(.system(size: 14))
-                    .foregroundStyle(state.comment.isEmpty ? .tertiary : .primary)
-            } else {
-                TextField("Add a comment", text: $state.comment, axis: .vertical)
-                    .textFieldStyle(.plain)
-                    .font(.system(size: 14))
-                    .lineLimit(1...6)
-                    .measuredForCheck("field", state)
+            if state.picks.count >= 2 {
+                HStack(spacing: 6) {
+                    Text("\(state.picks.count) items")
+                        .font(.system(size: 11, weight: .medium))
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                    Spacer(minLength: 0)
+                    addButton
+                }
+            }
+            HStack(alignment: .top, spacing: 6) {
+                if Self.rendering {
+                    // `--render-card`: an AppKit field does not draw offscreen.
+                    Text(state.comment.isEmpty ? "Add a comment" : state.comment).font(.system(size: 14))
+                        .foregroundStyle(state.comment.isEmpty ? .tertiary : .primary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                } else {
+                    TextField("Add a comment", text: $state.comment, axis: .vertical)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 14))
+                        .lineLimit(1...6)
+                        .measuredForCheck("field", state)
+                }
+                if state.latched, state.picks.count == 1 {
+                    addButton
+                }
             }
             chatRow
         }
@@ -156,6 +173,20 @@ struct CommentCard: View {
         .frame(width: Self.width, alignment: .leading)
         .measuredForCheck("card", state)
         .modifier(CardSurface())
+    }
+
+    private var addButton: some View {
+        Button { state.onStartAdd?() } label: {
+            Image(systemName: "plus")
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(overAdd ? .primary : .secondary)
+                .frame(width: 18, height: 18)
+                .background(.white.opacity(overAdd ? 0.14 : 0.08), in: .circle)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .onHover { overAdd = $0 }
+        .help("Add another selection (or hold \(SelectTrigger.label(SelectTrigger.keys)))")
     }
 
     private var chatRow: some View {
@@ -328,22 +359,35 @@ enum CommentPlacement {
     ///
     /// Below and beside, the card's top edge stays put and it grows downward as you type.
     /// Above and inside, its bottom edge stays put, so it never grows onto the selection.
-    static func origin(card: CGSize, beside s: CGRect, in screen: CGSize, clearAbove: CGFloat) -> CGPoint {
+    static func origin(card: CGSize, beside s: CGRect, in screen: CGSize, clearAbove: CGFloat, avoiding others: [CGRect] = []) -> CGPoint {
         let tall = max(card.height, tallest)
         let x = min(max(s.minX, margin), screen.width - card.width - margin)
+        let y = min(max(s.minY, top), screen.height - tall - margin)
+        var candidates: [CGPoint] = []
         if s.maxY + gap + tall <= screen.height - margin {
-            return CGPoint(x: x, y: s.maxY + gap)
+            candidates.append(CGPoint(x: x, y: s.maxY + gap))
         }
         let bottom = s.minY - clearAbove - gap
         if bottom - tall >= top {
-            return CGPoint(x: x, y: bottom - card.height)
+            candidates.append(CGPoint(x: x, y: bottom - card.height))
         }
-        let y = min(max(s.minY, top), screen.height - tall - margin)
         if s.maxX + gap + card.width <= screen.width - margin {
-            return CGPoint(x: s.maxX + gap, y: y)
+            candidates.append(CGPoint(x: s.maxX + gap, y: y))
         }
         if s.minX - gap - card.width >= margin {
-            return CGPoint(x: s.minX - gap - card.width, y: y)
+            candidates.append(CGPoint(x: s.minX - gap - card.width, y: y))
+        }
+        if let first = candidates.first {
+            guard !others.isEmpty else { return first }
+            func overlap(_ pt: CGPoint) -> CGFloat {
+                let r = CGRect(origin: pt, size: card)
+                return others.reduce(0) { sum, o in
+                    let i = r.intersection(o)
+                    return sum + (i.isNull ? 0 : i.width * i.height)
+                }
+            }
+            if let clear = candidates.first(where: { overlap($0) == 0 }) { return clear }
+            return candidates.min(by: { overlap($0) < overlap($1) }) ?? first
         }
         return CGPoint(x: min(max(s.midX - card.width / 2, margin), screen.width - card.width - margin),
                        y: min(s.maxY, screen.height) - margin - 2 - card.height)

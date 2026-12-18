@@ -1938,10 +1938,14 @@ final class PanelController {
     }
 
     /// A short tap of ⌃⌥: select mode stays on with your hands free, until Esc, a sent
-    /// comment or a second tap.
+    /// comment or a second tap. Ignored while annotating or collecting picks so a quick
+    /// modifier-assisted click cannot accidentally toggle latch.
     func selectTap() {
-        if let clipper, clipper.isLatched { clipper.unlatch(); return }
-        if clipper == nil { selectHold(true) }
+        if let clipper {
+            if clipper.canUnlatchOnTap { clipper.unlatch() }
+            return
+        }
+        selectHold(true)
         clipper?.latch()
     }
 
@@ -2136,28 +2140,26 @@ final class PanelController {
             return // the hold trigger knows: it reported the end, or gets the same key event
         case .cancelled:
             ui.landing = false
-        case let .send(clip, comment, now, to):
-            let size = clip.thumbnail.size
+        case let .send(clips, comment, now, to):
+            guard let first = clips.first else { onSelectEnded?(); return }
+            let size = first.thumbnail.size
             selectLog.notice("""
-                send \(Int(size.width), privacy: .public)x\(Int(size.height), privacy: .public) \
-                app=\(clip.context?.appName ?? "none", privacy: .public) \
-                element=\(clip.context?.element?.role ?? "none", privacy: .public) \
-                page=\(clip.context?.page != nil, privacy: .public) comment=\(comment.count, privacy: .public)
+                send count=\(clips.count, privacy: .public) \(Int(size.width), privacy: .public)x\(Int(size.height), privacy: .public) \
+                app=\(first.context?.appName ?? "none", privacy: .public) \
+                element=\(first.context?.element?.role ?? "none", privacy: .public) \
+                page=\(first.context?.page != nil, privacy: .public) comment=\(comment.count, privacy: .public)
                 """)
-            // `--select-dry` keeps the picture, so a check can look at what was captured.
+            // `--select-dry` keeps the picture(s), so a check can look at what was captured.
             if selectSendsNothing {
                 let dir = FileManager.default.temporaryDirectory.appendingPathComponent("t3notch-select-check")
                 try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-                try? clip.png.write(to: dir.appendingPathComponent("last.png"))
+                for (i, clip) in clips.enumerated() {
+                    let name = i == 0 ? "last.png" : "last-\(i + 1).png"
+                    try? clip.png.write(to: dir.appendingPathComponent(name))
+                }
             }
-            // Sent now: the selection and its comment go to the chat as one message, the way
-            // the island sends (steered or queued by its ⏎ setting). With no chat, in the
-            // welcome tour or with `--select-dry`, it goes to the island instead: a first try
-            // must not start an agent. Not sent: it comes back to the island with the reason.
-            // Routing may name another chat: the message waits for the verdict and goes there.
-            // With the island closed it stays closed: the notch shows where it went, after the
-            // send succeeded. A failed send opens the island with the error and the selection.
-            if now, !selectSendsNothing, ui.onboarding != .select, let to, Store.clipPlan([clip]) != nil {
+            // Sent now: all selections and their shared comment go to the chat as one message.
+            if now, !selectSendsNothing, ui.onboarding != .select, let to, Store.clipPlan(clips) != nil {
                 let waiting = landingRoute
                 Task { [weak self] in
                     await waiting?.value
@@ -2170,33 +2172,32 @@ final class PanelController {
                     self.ui.landing = false
                     // The model chose the chat: the agent there learns how to report a wrong route.
                     self.store.agentNote = ["model", "local"].contains(self.sendTrace?.how) ? RouteLearning.agentNote : nil
-                    let sent = await self.store.send(comment, steer: Settings.enterSteers, clips: [clip], to: dest)
+                    let sent = await self.store.send(comment, steer: Settings.enterSteers, clips: clips, to: dest)
                     self.store.agentNote = nil
                     if !sent {
-                        self.keep(clip, comment)
+                        self.keep(clips, comment)
                     } else {
-                        self.noteSend(ChatDraft(text: comment, clips: [clip]), to: dest)
-                        if quiet { self.showSent(clip.thumbnail, to: dest, routed: self.ui.routedTo == dest) }
+                        self.noteSend(ChatDraft(text: comment, clips: clips), to: dest)
+                        if quiet { self.showSent(first.thumbnail, to: dest, routed: self.ui.routedTo == dest) }
                     }
                 }
                 onSelectEnded?()
                 return
             }
-            // Added: the selection is context for the chat's next message. It sits in the
-            // island as a chip, and the island's input has the keyboard. `land` opened the
-            // island when the click came.
-            // The comment stays with its selection: a click on the chip shows and edits it.
+            // Added: the selection(s) are context for the chat's next message. Put the shared
+            // comment on the last clip only so outgoing text serializes it once after the group.
             sendsQuietly = false
-            var clip = clip
-            clip.comment = comment.trimmingCharacters(in: .whitespacesAndNewlines)
+            var queued = clips
+            let trimmed = comment.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty, !queued.isEmpty { queued[queued.count - 1].comment = trimmed }
             let arrive = { [weak self] in
                 guard let self else { return }
                 self.landingRoute = nil
                 let before = self.liveDraft
-                withAnimation(Motion.snappy) { self.ui.landing = false; self.ui.clips.append(clip) }
+                withAnimation(Motion.snappy) { self.ui.landing = false; self.ui.clips.append(contentsOf: queued) }
                 // Routing sent it away from the last opened chat: one click or ⌘Z sends it back.
                 if let from = self.routedFrom, let dest = self.draftOwner, dest != from {
-                    self.noteMove(origin: from, dest: dest, moved: ChatDraft(clips: [clip]), destBefore: before)
+                    self.noteMove(origin: from, dest: dest, moved: ChatDraft(clips: queued), destBefore: before)
                 }
                 self.routedFrom = nil
                 if self.ui.mode != .expanded { self.expand() } else { self.panel.makeKey(); self.focusTextField() }
@@ -2216,16 +2217,17 @@ final class PanelController {
             }
             onSelectEnded?()
             return
-        case let .kept(clip, comment):
-            var clip = clip
-            clip.comment = comment
+        case let .kept(clips, comment):
+            var queued = clips
+            let trimmed = comment.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty, !queued.isEmpty { queued[queued.count - 1].comment = trimmed }
             ui.landing = false
-            ui.clips.append(clip) // the mark beside the notch shows that it waits
+            ui.clips.append(contentsOf: queued) // the mark beside the notch shows that they wait
             onSelectEnded?()
             return
         case let .unsent(comment):
             ui.landing = false
-            keep(nil, comment)
+            keep([], comment)
             showMissingPermissions()
             return
         }
@@ -2312,9 +2314,9 @@ final class PanelController {
         }
     }
 
-    /// Puts a selection and its comment in the island and opens it, so nothing is lost.
-    private func keep(_ clip: Clip?, _ comment: String) {
-        if let clip { ui.clips.append(clip) }
+    /// Puts selection(s) and their comment in the island and opens it, so nothing is lost.
+    private func keep(_ clips: [Clip], _ comment: String) {
+        if !clips.isEmpty { ui.clips.append(contentsOf: clips) }
         if !comment.isEmpty { ui.draft = ui.draft.isEmpty ? comment : ui.draft + "\n" + comment }
         expand()
     }
