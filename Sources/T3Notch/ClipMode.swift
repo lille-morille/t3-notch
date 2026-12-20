@@ -804,9 +804,16 @@ final class ClipController {
         }
         if state.cardArea?.insetBy(dx: -4, dy: -4).contains(p) == true { return false }
         // Find the smallest saved pick under the pointer, if any.
-        let hitSnap = snapshots
-            .filter { $0.frame?.insetBy(dx: -8, dy: -8).contains(p) == true }
-            .min { ($0.frame?.width ?? .infinity) * ($0.frame?.height ?? .infinity) < ($1.frame?.width ?? .infinity) * ($1.frame?.height ?? .infinity) }
+        var hitSnap: ScreenPicker.PickSnapshot?
+        var smallestArea = CGFloat.infinity
+        for snapshot in snapshots {
+            guard let frame = snapshot.frame, frame.insetBy(dx: -8, dy: -8).contains(p) else { continue }
+            let area = frame.width * frame.height
+            if area < smallestArea {
+                smallestArea = area
+                hitSnap = snapshot
+            }
+        }
         if let hitSnap, hitSnap.id != state.activePickID {
             state.activePickID = hitSnap.id
             picker.restore(hitSnap)

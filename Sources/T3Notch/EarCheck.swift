@@ -282,8 +282,11 @@ let strip = !filming ? nil : motion.name == "notice on" ? "strip-notice-appears.
         r.last = steps.last ?? 0
         // Two frames' mean, set against the time they took: the probe and the views tick on
         // different clocks, so one sample can hold a little of the next frame.
-        let pairs: [CGFloat] = steps.count < 2 ? steps : (1..<steps.count).map { i in
-            (steps[i - 1] * CGFloat(times[i - 1]) + steps[i] * CGFloat(times[i])) / CGFloat(times[i - 1] + times[i])
+        let pairs: [CGFloat] = steps.count < 2 ? steps : steps.indices.dropFirst().map { i -> CGFloat in
+            let previous = steps[i - 1] * CGFloat(times[i - 1])
+            let current = steps[i] * CGFloat(times[i])
+            let duration = CGFloat(times[i - 1] + times[i])
+            return (previous + current) / duration
         }
         let lateAt = times.map { $0 > frame * 1.5 }
         // A frame that comes late, and the one after it, catch up with the spring: the Mac was
