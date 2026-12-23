@@ -520,21 +520,21 @@ public final class RouterSession {
         pending = nil
         // Deleted: a cue goes at once. Else the cue runs after `cuePause` and the model after `pause`.
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { readCue(text); return }
-        let version = noteVersion, clock = self.clock
+        let version = noteVersion, pick = generation, clock = self.clock
         let cuePause = min(tuning.cuePause, tuning.pause)
         let extraPause = tuning.pause - cuePause
         pending = Task { [weak self] in
             do { try await clock.sleep(for: cuePause) } catch { return }
-            guard let self, self.applyCueIfCurrent(text, version: version) else { return }
+            guard let self, self.applyCueIfCurrent(text, version: version, pick: pick) else { return }
             if extraPause > .zero {
                 do { try await clock.sleep(for: extraPause) } catch { return }
             }
-            await self.paused(text, version: version)
+            await self.paused(text, version: version, pick: pick)
         }
     }
 
-    private func applyCueIfCurrent(_ text: String, version: Int) -> Bool {
-        guard version == noteVersion, !manual, !sent else { return false }
+    private func applyCueIfCurrent(_ text: String, version: Int, pick: Int) -> Bool {
+        guard pick == generation, version == noteVersion, !manual, !sent else { return false }
         readCue(text)
         return true
     }
@@ -548,9 +548,10 @@ public final class RouterSession {
     }
 
     /// The note rested: the model reads it when its answer may still change the route and enough
-    /// new words arrived since the last read.
-    private func paused(_ text: String, version: Int) async {
-        guard version == noteVersion, !manual, !sent else { return }
+    /// new words arrived since the last read. `pick` is the capture the note was typed for: after
+    /// a new one, this read says nothing, and the new anchor has the same note read again.
+    private func paused(_ text: String, version: Int, pick: Int) async {
+        guard pick == generation, version == noteVersion, !manual, !sent else { return }
         // The note is weighed against the anchor: before it is back, only a cue counts. It is
         // read again when the anchor comes.
         guard intent == nil, earlyOutcome != nil, mayChange, !modelBlocked,
@@ -568,7 +569,7 @@ public final class RouterSession {
             if elapsed < interval {
                 let wait = interval - max(elapsed, 0)
                 do { try await clock.sleep(for: .milliseconds(Int((wait * 1000).rounded()))) } catch { return }
-                guard version == noteVersion, !manual, !sent, intent == nil, mayChange, !modelBlocked,
+                guard pick == generation, version == noteVersion, !manual, !sent, intent == nil, mayChange, !modelBlocked,
                       noteCalls < tuning.maxNoteCalls else { return }
             }
         }
@@ -581,6 +582,8 @@ public final class RouterSession {
         let outcome = await Task.detached(priority: .userInitiated) {
             await model.outcome(with, chats: chats, lastOpened: last, now: now)
         }.value
+        // The answer was about a pick that is gone, and so are its counts.
+        guard pick == generation else { return }
         stages.append(("note", outcome))
         note(outcome, stage: "note")
         // An answer for an older note, or after ⏎, is dropped: a newer one replaces it.
