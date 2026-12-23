@@ -254,7 +254,8 @@ enum SelectLookCheck {
     /// child-inside-parent non-removal, release-to-comment, re-hold to add more, `+` add-one,
     /// `×` remove, plain-click replace, mid-drag modifier release, and committing multiple clips
     /// with one non-duplicated shared comment. Uses scripted chains so it runs reliably even with
-    /// macOS banners or modal prompts on screen.
+    /// macOS banners or modal prompts on screen. Then it makes real picks on the test window (their
+    /// pictures go to `<dir>/pick-<n>.png`), and a selection with one failed capture.
     private static func runMulti(_ panel: PanelController, _ window: LookWindow, _ dir: URL) async {
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         try? await Task.sleep(for: .milliseconds(500))
@@ -382,7 +383,93 @@ enum SelectLookCheck {
               addedClips.count == 2 && comments[0].isEmpty && comments[1] == note,
               "added=\(addedClips.count) comments=\(comments)")
 
-        try? await Task.sleep(for: .milliseconds(200))
+        // 10. Real picks on the test window: an element, dragged words, a box and the button, with
+        // one removed. Each picture is saved, and must have its own pick's size.
+        guard let light = window.page("light"), let dark = window.page("dark"), let button = window.buttonFrame else { say("no page"); exit(1) }
+        func newRun() async -> ClipController? {
+            panel.selectHold(false)
+            try? await Task.sleep(for: .milliseconds(800))
+            panel.hide() // the open island covers the page
+            try? await Task.sleep(for: .milliseconds(800))
+            panel.selectHold(true)
+            try? await Task.sleep(for: .milliseconds(1500))
+            guard let clip = panel.clipperForCheck else { return nil }
+            // The first run of a new build can wait 20 s for its first text: macOS compiles
+            // Vision's model for it.
+            clip.hoverForCheck(light.point(in: "words"))
+            for _ in 0..<300 where clip.stateForCheck.highlight == nil { try? await Task.sleep(for: .milliseconds(100)) }
+            say("the first hover answered: \(clip.stateForCheck.highlight.map(box) ?? "no answer in 30 s")")
+            return clip
+        }
+        /// Presses at `a` and goes up at `b` with the select keys held, as the event tap gets it.
+        func press(_ clip: ClipController, _ a: CGPoint, _ b: CGPoint, extra: CGEventFlags = []) async {
+            clip.hoverForCheck(a)
+            try? await Task.sleep(for: .milliseconds(500))
+            for i in 1...10 {
+                let t = a == b ? 0 : CGFloat(i) / 10
+                clip.dragForCheck(from: a, to: CGPoint(x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t), flags: holdFlags.union(extra))
+                try? await Task.sleep(for: .milliseconds(30))
+            }
+            try? await Task.sleep(for: .milliseconds(200))
+            clip.mouseUpForCheck(at: b, flags: holdFlags)
+            try? await Task.sleep(for: .milliseconds(300))
+        }
+        func ended(_ clip: ClipController) async {
+            for _ in 0..<50 where !clip.finishedForCheck || panel.clipperForCheck != nil { try? await Task.sleep(for: .milliseconds(100)) }
+        }
+        guard let real = await newRun() else { say("select mode did not start again"); exit(1) }
+        let realState = real.stateForCheck
+        let code = dark.point(in: "selectLook.enabled", at: 0), boxFrom = CGPoint(x: code.x - 6, y: code.y - 12)
+        await press(real, light.linkPoint(part: 1), light.linkPoint(part: 1))
+        await press(real, light.point(in: "words", at: 0.1), light.point(in: "mean", at: 0.9))
+        await press(real, boxFrom, CGPoint(x: boxFrom.x + 130, y: boxFrom.y + 44), extra: real.boxKeyForCheck)
+        await press(real, CGPoint(x: button.midX, y: button.midY), CGPoint(x: button.midX, y: button.midY))
+        check("a link, words, a box and the button are four picks", realState.picks.count == 4,
+              realState.picks.map { "\($0.label ?? "box") \(box($0.frame))" }.joined(separator: " | "))
+        real.flagsForCheck([])
+        for _ in 0..<40 where !real.commentFocusedForCheck { try? await Task.sleep(for: .milliseconds(100)) }
+        if realState.picks.count == 4 { real.removePickForCheck(id: realState.picks[0].id) }
+        realState.comment = note
+        let sizes = realState.picks.map(\.frame.size), beforeReal = panel.ui.clips.count
+        real.commitForCheck(now: true)
+        await ended(real)
+        let realClips = Array(panel.ui.clips.dropFirst(beforeReal))
+        for (i, c) in realClips.enumerated() { try? c.png.write(to: dir.appendingPathComponent("pick-\(i + 1).png")) }
+        check("each pick left goes with its own picture and the shared note",
+              realClips.count == 3 && zip(realClips, sizes).allSatisfy { abs($0.thumbnail.size.width - $1.width) < 2 && abs($0.thumbnail.size.height - $1.height) < 2 }
+                && realClips.map(\.comment) == ["", "", note],
+              realClips.map { "\($0.context?.pickedBy ?? "no context") \(Int($0.thumbnail.size.width))x\(Int($0.thumbnail.size.height)) “\($0.context?.pickedText ?? "")”" }
+                .joined(separator: " | "))
+
+        // 11. The second of three captures fails: nothing is sent, and the note and the others stay.
+        guard let broken = await newRun() else { say("select mode did not start again"); exit(1) }
+        broken.stateForCheck.screenPicker.capturesForCheck = { rect in
+            if rect?.isSame(as: r2) == true { return [] }
+            return await ScreenCapture.screens(nil, island: false)
+        }
+        for r in [r1, r2, r3] {
+            broken.demoHover(pointer: center(r), chain: [r, screen])
+            broken.dragForCheck(from: center(r), to: center(r), flags: holdFlags)
+            broken.mouseUpForCheck(at: center(r), flags: holdFlags)
+            try? await Task.sleep(for: .milliseconds(200))
+        }
+        broken.flagsForCheck([])
+        try? await Task.sleep(for: .milliseconds(700))
+        broken.stateForCheck.comment = "A note that must stay"
+        let beforeBroken = panel.ui.clips.count
+        broken.commitForCheck(now: true)
+        await ended(broken)
+        let kept = Array(panel.ui.clips.dropFirst(beforeBroken))
+        check("a failed capture stops the send and keeps the rest",
+              kept.count == 2 && panel.ui.draft == "A note that must stay" && panel.store.lastSendError?.hasPrefix("1 of 3 selections") == true,
+              "kept=\(kept.count) draft=\(panel.ui.draft) error=\(panel.store.lastSendError ?? "none")")
+        try? await Task.sleep(for: .milliseconds(700))
+        let shot = Process()
+        shot.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+        shot.arguments = ["-x", "-R", "\(Int(screen.midX - 380)),0,760,720", dir.appendingPathComponent("failed-capture-island.png").path]
+        try? shot.run()
+        shot.waitUntilExit()
+
         say(failed == 0 ? "all passed" : "\(failed) failed")
         exit(failed == 0 ? 0 : 1)
     }

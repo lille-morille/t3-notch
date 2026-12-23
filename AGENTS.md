@@ -9,6 +9,11 @@ replaces only the dev copy.
 `make app` signs the dev copy with an Apple Development certificate, else with "T3 Notch Dev Signing"
 (self-signed, made once by `scripts/make-dev-signing-cert.sh`), so its permissions last across builds.
 
+`swift test` runs the unit tests: no screen, no T3 and no permissions, in a few seconds after the build.
+`scripts/release.sh` runs them before it builds. `Tests/T3NotchTests` holds the app's: `ConnectionTests`
+runs `Store` against a small T3 server in the same process (`FakeT3`), and `SelectPicksTests` drives a
+real `ClipController` with captures the test gives it (`ScreenPicker.capturesForCheck`).
+
 When the work is pushed and done, ask the user whether to go back to the release. On a yes, quit the
 dev copy (`pkill -f "/T3 Notch Dev.app/Contents/MacOS/"`) and start the release
 (`open "/Applications/T3 Notch.app"`).
@@ -497,6 +502,14 @@ click moves the pick, so the note and its focus stay. The crop and the context c
 is sent. `T3Notch --select-scroll <dir>` checks it on the `--select-look` window and saves the card before
 and after one scroll.
 
+One selection can hold several picks, with one shared note. Each pick is cut from its own capture and never
+from another pick's. When a capture gives no picture, ⏎ sends nothing: the note and the other pictures go to
+the island's draft, and its error line says how many are missing (`SelectEnd.missingText`), so ⏎ there sends
+the rest. Routing reads the earliest pick (`routeAnchorID`), once, when its capture has ended; when that pick
+is removed, the next one takes its place. The send waits for the picks' context for a second each, three at
+most (`contextWait`). `T3Notch --select-multi <dir>` checks all this on the `--select-look` window, saves the
+picture of each pick to `<dir>/pick-<n>.png`, and makes one capture fail.
+
 Hover and a click outline what they pick, text too: one box with radius 6, and a unit that wraps
 over lines (a link, a mention) one outline per line (`ScreenPicker.lines`, the wrapped parts). Only
 words dragged over look like a macOS text selection (`TextSelection.swift`, `ClipState.textLines`):
@@ -511,7 +524,7 @@ on it, saves a shot of each step, prints the look of each (text selection, outli
 outline box) and quits.
 To test it, run `T3Notch --select --select-dry`. `--select` shows select mode 1.5 s after launch, as if the keys
 were held. `--select-dry` makes ⏎ put the selection and the comment in the island and send nothing, and saves the
-picture to `$TMPDIR/t3notch-select-check/last.png`, so a check can look at it. The island is in the picture
+picture to `$TMPDIR/t3notch-select-check/last.png` (`last-2.png` and on for more picks), so a check can look at it. The island is in the picture
 when the selection touches the island's frame (a click in it or a drag over it), and left out otherwise;
 the select overlays and the comment card never are. A test copy
 started with `open` has its own permissions; one started from a shell uses the shell's.
@@ -532,11 +545,17 @@ started with `open` has its own permissions; one started from a shell uses the s
   The words are the pick (`source` `text`), and the record carries their text (`PickContext.pickedText`,
   `text` in the record, as for an `ocr` pick). A drag that starts elsewhere stays a rectangle.
 - `scroll(_:)`, `move(_:)`, `sibling(_:)` and `step(_:)` grow, shrink and step to a sibling.
-- `capture(around:newWindows:)`, `clip(of:)`, `context(of:)` and `facts(quick:)` give the picture, the
-  `Clip` and the element record for the send.
+- `snapshot()` saves the pick (`PickSnapshot`) and `restore(_:)` makes it the live one again.
+  `captureForPick(around:)` gives its screens; `clip(of:)`, `context(of:)` and `facts(of:quick:)` give its
+  `Clip`, its element record for the send and what routing may know of it.
+
+What is picked is one value, `PickSelection` (`Picking/PickSelection.swift`): the levels, the one shown, and
+the dragged words, box or selected text in their place. The live picker holds one (`picked`) and each saved
+pick has its own copy. Put a rule about what is picked there, not in the picker or in clip mode.
 
 The sources are private. Each one is a `ChainSource`: it takes the chain the sources before it found and
-returns a better one. Their order, timeouts, the tree switches and the merge live in the module.
+returns a better one. Their order, timeouts, the tree switches and the merge live in the module. They run one
+probe at a time (`ProbeQueue`): only a hover replaces a waiting hover, and every other probe gets its answer.
 
 - Any window can be picked: other apps', the menu bar, menu bar items, the Dock and T3 Notch's own windows
   (the status dot, the settings window). Only the overlays are never picked and never in a picture

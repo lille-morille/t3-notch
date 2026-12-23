@@ -5,7 +5,7 @@ import ApplicationServices
 // Nothing outside `Picking/` uses these types; callers read `Pick` from `ScreenPicker`.
 
 /// What is under a point: the window and the element chain, smallest first.
-struct ElementChain: @unchecked Sendable {
+struct ElementChain: Equatable, @unchecked Sendable {
     var pid: pid_t = 0
     var windowID: CGWindowID?
     var window: CGRect = .null

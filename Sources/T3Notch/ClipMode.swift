@@ -83,8 +83,6 @@ final class ClipController {
     private let freeze = Settings.selectFreeze
     /// A pick opens the comment field; else it acts at once (`Settings.selectComment`).
     private let asksComment = Settings.selectComment
-    /// The screens are captured (or could not be), after the click.
-    private var captured = false
     /// When the click (or the end of the drag) made the selection, for routing's log.
     private var pickedAt: ContinuousClock.Instant?
     /// Typed between the click and the comment field's focus.
@@ -480,25 +478,15 @@ final class ClipController {
         }
         guard rect.width >= 4, rect.height >= 4, let clip = picker.clip(of: rect) else { return }
         state.clips.append(clip)
-        readContext(of: clip.id, rect: rect)
+        readContext(of: clip.id) { picker.context(of: rect, $0) }
         withAnimation(Motion.snappy) { state.added.append(rect) }
         if !keepOpen, !NSEvent.modifierFlags.contains(.shift) { finish() }
     }
 
     /// Reads what the agent should know about a clip (app, window, element, marked window
     /// shot) in the background; `finish` waits for it.
-    private func readContext(of id: UUID, rect: CGRect) {
-        let reading = picker.context(of: rect) { [weak self] ctx in
-            guard let self else { return }
-            if let i = self.state.clips.firstIndex(where: { $0.id == id }) { self.state.clips[i].context = ctx }
-            self.pendingContexts -= 1
-            if self.pendingContexts == 0, let done = self.whenContextsRead { self.whenContextsRead = nil; done() }
-        }
-        if reading { pendingContexts += 1 }
-    }
-
-    private func readContext(of id: UUID, snapshot snap: ScreenPicker.PickSnapshot) {
-        let reading = picker.context(of: snap) { [weak self] ctx in
+    private func readContext(of id: UUID, _ read: (@escaping @MainActor (PickContext) -> Void) -> Bool) {
+        let reading = read { [weak self] ctx in
             guard let self else { return }
             if let i = self.state.clips.firstIndex(where: { $0.id == id }) { self.state.clips[i].context = ctx }
             self.pendingContexts -= 1
@@ -915,7 +903,7 @@ final class ClipController {
         if region {
             picker.probeWindow(for: rect, accept: { [weak self] in self?.finished == false }) { [weak self] result in
                 guard let self, let i = self.snapshots.firstIndex(where: { $0.id == id }) else { return }
-                self.picker.applyChain(result, to: &self.snapshots[i])
+                self.snapshots[i].selection.take(result, screens: self.picker.screens)
                 if self.state.phase == .annotate, !self.state.collecting, self.state.activePickID == id {
                     self.picker.restore(self.snapshots[i])
                 }
@@ -951,12 +939,10 @@ final class ClipController {
     private func captureSnapshot(id: UUID, around rect: CGRect) {
         if picker.isFrozen {
             if let i = snapshots.firstIndex(where: { $0.id == id }) { snapshots[i].captured = true }
-            captured = allCaptured
             reportAnchor()
             if let now = sendWhenFrozen, allCaptured { commit(now: now) }
             return
         }
-        captured = false
         Task { [weak self, picker] in
             let shot = await picker.captureForPick(around: rect)
             guard let self, !self.finished else { return }
@@ -965,7 +951,6 @@ final class ClipController {
                 self.snapshots[i].frozenWindows = shot.windows
                 self.snapshots[i].captured = true
             }
-            self.captured = self.allCaptured
             self.reportAnchor()
             if let now = self.sendWhenFrozen, self.allCaptured {
                 self.commit(now: now)
@@ -989,7 +974,6 @@ final class ClipController {
             state.addOneMode = false
         }
         if allCaptured || picker.isFrozen {
-            captured = allCaptured
             takeOver()
             return
         }
@@ -1167,9 +1151,11 @@ final class ClipController {
 
     /// Synchronizes `state.picks` from `snapshots`.
     private func syncPicks() {
-        let built: [SelectPick] = snapshots.compactMap { s in
+        let built: [SelectPick] = snapshots.compactMap { snap in
+            let s = snap.selection
             guard let frame = s.frame else { return nil }
-            return SelectPick(id: s.id, frame: frame, textLines: s.textLines, outlines: s.outlines, label: s.label, isRegion: s.isRegion)
+            let words = s.textRun.map { TextSelection.fragments($0.lines) }
+            return SelectPick(id: snap.id, frame: frame, textLines: words, outlines: s.outlines, label: s.label, isRegion: s.region != nil)
         }
         withAnimation(Motion.snappy) { state.picks = built }
     }
@@ -1185,7 +1171,7 @@ final class ClipController {
     /// Writes `picker`'s updated chain/level back into the active snapshot and refreshes `state.picks`.
     private func syncActiveSnapshotFromPicker() {
         guard let i = activeSnapshotIndex else { return }
-        picker.sync(&snapshots[i])
+        snapshots[i].selection = picker.picked
         syncPicks()
     }
 
@@ -1215,7 +1201,7 @@ final class ClipController {
         syncPicks()
         picker.probeWindow(for: rect, accept: { [weak self] in self?.finished == false }) { [weak self] result in
             guard let self, let i = self.snapshots.firstIndex(where: { $0.id == id }) else { return }
-            self.picker.applyChain(result, to: &self.snapshots[i])
+            self.snapshots[i].selection.take(result, screens: self.picker.screens)
             if self.state.activePickID == id { self.picker.restore(self.snapshots[i]) }
         }
         captureSnapshot(id: id, around: rect)
@@ -1608,7 +1594,7 @@ final class ClipController {
         }
         missing = snapshots.count - built.count
         state.clips = built.map(\.clip)
-        for (clip, snap) in built { readContext(of: clip.id, snapshot: snap) }
+        for (clip, snap) in built { readContext(of: clip.id) { picker.context(of: snap, $0) } }
     }
 
     /// Select mode ends: the app gets its scroll, its clicks and its keyboard back.

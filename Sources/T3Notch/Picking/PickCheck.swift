@@ -89,19 +89,19 @@ enum PickCheck {
             print("drag \(Int(a.x)),\(Int(a.y)) → \(Int(b.x)),\(Int(b.y))  \(ms) ms (with 0.5 s of steps)")
             if words, let pick = picker.current {
                 print("  pick: \(line(pick))")
-                print("  text (\(picker.dragFromPicture ? "picture" : "Accessibility")): \(picker.dragText ?? "")")
-                for l in picker.dragLines { print("  line: \(Int(l.minX)),\(Int(l.minY)) \(Int(l.width))x\(Int(l.height))") }
+                print("  text (\(picker.textRun?.fromPicture == true ? "picture" : "Accessibility")): \(picker.textRun?.text ?? "")")
+                for l in picker.textRun?.lines ?? [] { print("  line: \(Int(l.minX)),\(Int(l.minY)) \(Int(l.width))x\(Int(l.height))") }
             } else {
                 print("  no text under the start: a rectangle")
             }
         }
         if args.contains("--pick-context"), let pick = picker.current {
             // What a comment on the last pick would send about it (the window image left out).
-            var captured = false
-            Task { await picker.capture(around: pick.frame, newWindows: true); captured = true }
-            while !captured { spin(0.01) }
+            var snap = picker.snapshot()!
+            Task { (snap.frozen, snap.frozenWindows) = await picker.captureForPick(around: pick.frame); snap.captured = true }
+            while !snap.captured { spin(0.01) }
             var entry: JSON?
-            if picker.context(of: pick.frame, { ctx in entry = ctx.promptEntry(index: 1, windowImage: nil, detailImage: nil) }) {
+            if picker.context(of: snap, { ctx in entry = ctx.promptEntry(index: 1, windowImage: nil, detailImage: nil) }) {
                 let start = ContinuousClock.now
                 while entry == nil, ContinuousClock.now - start < .seconds(3) { spin(0.01) }
             }
@@ -109,7 +109,7 @@ enum PickCheck {
             print("context: \(text ?? "none")")
             // What routing gets and keeps as an eval case, by the path select mode uses.
             var facts: PickFacts?
-            picker.facts(quick: false) { _, f in facts = f }
+            picker.facts(of: snap, quick: false) { _, f in facts = f }
             let start = ContinuousClock.now
             while facts == nil, ContinuousClock.now - start < .seconds(3) { spin(0.01) }
             if let f = facts {
