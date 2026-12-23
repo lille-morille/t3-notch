@@ -1076,37 +1076,44 @@ final class ScreenPicker {
 // MARK: - The queue
 
 /// Runs the sources off the main thread, one request at a time, so a source never races
-/// another request to the same app. Pointer requests coalesce: while one runs, only the
-/// newest point is kept.
-private final class ProbeQueue: @unchecked Sendable {
+/// another request to the same app. Hovers coalesce: while one runs, only the newest is kept.
+/// Every other probe (a click, a dragged box) is answered, in order.
+final class ProbeQueue: @unchecked Sendable {
     private let queue = DispatchQueue(label: "t3notch.element-probe", qos: .userInteractive)
     private let lock = NSLock()
     private var running = false
-    private var next: (CGPoint, @MainActor (ElementChain) -> Void)?
+    private typealias Request = (point: CGPoint, done: @MainActor (ElementChain) -> Void)
+    private var asked: [Request] = []
+    /// The newest hover, which came after all of `asked`.
+    private var hover: Request?
     // The sources, in order. Only touched on `queue`.
     let ax = AXSource()
     let page = PageSource()
     let image = ImageSource()
-    private lazy var sources: [ChainSource] = [WindowSource(), ax, page, image]
+    private let sources: [ChainSource]
     /// The newest point and its answer's callback, to ask again when the screen's text is read.
-    private var last: (CGPoint, @MainActor (ElementChain) -> Void)?
+    private var last: Request?
 
-    init() {
+    /// `sources` replaces the real ones in a test.
+    init(sources: [ChainSource]? = nil) {
+        self.sources = sources ?? [WindowSource(), ax, page, image]
         image.onText = { [weak self] in
             guard let self else { return }
             self.lock.lock()
             let again = self.last
             self.lock.unlock()
-            if let (p, done) = again { self.probe(at: p, hover: true, done) }
+            if let again { self.probe(at: again.point, hover: true, again.done) }
         }
     }
 
     /// Probes `point`. With `hover`, it probes the newest such point again when the screen's
     /// text is read.
-    func probe(at point: CGPoint, hover: Bool = false, _ done: @escaping @MainActor (ElementChain) -> Void) {
+    func probe(at point: CGPoint, hover isHover: Bool = false, _ done: @escaping @MainActor (ElementChain) -> Void) {
         lock.lock()
-        next = (point, done) // replaces any point not yet probed
-        last = hover ? (point, done) : nil
+        // Either way a hover that still waits is out of date.
+        hover = isHover ? (point, done) : nil
+        last = hover
+        if !isHover { asked.append((point, done)) }
         let start = !running
         running = true
         lock.unlock()
@@ -1114,11 +1121,13 @@ private final class ProbeQueue: @unchecked Sendable {
         queue.async { [self] in
             while true {
                 lock.lock()
-                guard let (p, callback) = next else { running = false; lock.unlock(); return }
-                next = nil
+                let request: Request
+                if !asked.isEmpty { request = asked.removeFirst() }
+                else if let newest = hover { request = newest; hover = nil }
+                else { running = false; lock.unlock(); return }
                 lock.unlock()
-                let chain = sources.reduce(ElementChain()) { $1.refine($0, at: p) }
-                DispatchQueue.main.async { MainActor.assumeIsolated { callback(chain) } }
+                let chain = sources.reduce(ElementChain()) { $1.refine($0, at: request.point) }
+                DispatchQueue.main.async { MainActor.assumeIsolated { request.done(chain) } }
             }
         }
     }

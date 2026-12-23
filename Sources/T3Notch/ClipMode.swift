@@ -451,7 +451,7 @@ final class ClipController {
             state.pointer = p
             return
         }
-        guard !clicking else { return } // the click's own probe must not be replaced
+        guard !clicking else { return } // the click's own answer comes first
         state.pointer = p
         if select != nil { picker.track(p) }
         if let locked = lockedAt {
@@ -548,15 +548,20 @@ final class ClipController {
         if pendingContexts == 0 { deliver() } else {
             whenContextsRead = deliver
             // An app that stops answering must not hold the clips back: send them without
-            // the context still missing after a second.
+            // the context still missing by then.
+            let wait = Self.contextWait(for: pendingContexts)
             Task { [weak self] in
-                try? await Task.sleep(for: .seconds(1))
+                try? await Task.sleep(for: wait)
                 guard let self, let done = self.whenContextsRead else { return }
                 self.whenContextsRead = nil
                 done()
             }
         }
     }
+
+    /// How long the end waits for the context of `count` picks, which are read one after the
+    /// other: a second each, and never more than three.
+    static func contextWait(for count: Int) -> Duration { .seconds(min(max(count, 1), 3)) }
 
     /// Esc closed the card: its note waits for the next card (`LeftNote`). A note that goes
     /// out with this end is never brought back.
