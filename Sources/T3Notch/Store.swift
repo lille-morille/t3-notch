@@ -900,8 +900,12 @@ if doneElsewhere.count >= 2 { return DotCause(words: "\(doneElsewhere.count) cha
     let rpc = RPCClient()
     private var presenceTimer: Timer?
     private var reconnectTask: Task<Void, Never>?
+    /// Counts connection attempts and their ends: a step of an older attempt changes nothing.
+    @ObservationIgnored private var attempt = 0
 
-    init() {
+    /// `runtime` is for tests; the app finds it in `checkPresence`.
+    init(runtime: T3Runtime? = nil) {
+        self.runtime = runtime
         rpc.onClose = { [weak self] reason in self?.socketClosed(reason) }
         rpc.onProtocolError = { [weak self] reason, raw in self?.reportProtocolBreak(reason, raw: raw) }
         trackIndicator()
@@ -945,43 +949,55 @@ if doneElsewhere.count >= 2 { return DotCause(words: "\(doneElsewhere.count) cha
     }
 
     func reconnectNow() {
-        reconnectTask?.cancel(); reconnectTask = nil
         disconnect()
         connect()
     }
 
+    /// The token for the local socket; `true` when T3 rejected the saved one. A test gives its own.
+    @ObservationIgnored var localToken: (_ rejected: Bool) async throws -> String = { rejected in
+        if rejected { Auth.clear(); return try await Auth.issueToken() }
+        if let token = Auth.storedToken() { return token }
+        do { return try await Auth.issueToken() } catch {
+            // No CLI to mint a token with a new scope (T3's desktop app is gone, as on a server
+            // running `t3 serve`): keep the old token, without it.
+            guard let old = Auth.savedToken() else { throw error }
+            return old
+        }
+    }
+
     private func connect() {
         guard let runtime else { return }
+        // This is the reconnect: a waiting one would close the socket this one opens.
+        reconnectTask?.cancel(); reconnectTask = nil
         disconnect()
+        let mine = attempt
         connection = .connecting
+        // After each wait: a later attempt, a disconnect or a lost socket ended this one.
         Task {
             do {
-                var token = Auth.storedToken()
-                if token == nil {
-                    do { token = try await Auth.issueToken() } catch {
-                        // No CLI to mint a token with a new scope (T3's desktop app is gone,
-                        // as on a server running `t3 serve`): keep the old token, without it.
-                        guard let old = Auth.savedToken() else { throw error }
-                        token = old
-                    }
-                }
-                var used = token!
+                var used = try await localToken(false)
+                guard mine == attempt else { return }
                 do {
                     try await rpc.connect(httpBase: runtime.httpBase, token: used)
-                } catch AppError.auth {
+                } catch AppError.auth where mine == attempt {
                     // Expired or revoked: mint a fresh token once.
-                    Auth.clear()
-                    used = try await Auth.issueToken()
+                    used = try await localToken(true)
+                    guard mine == attempt else { return }
                     try await rpc.connect(httpBase: runtime.httpBase, token: used)
                 }
+                guard mine == attempt else { return }
                 connection = .connected
                 Self.logScopes("this Mac", base: runtime.httpBase, token: used)
                 await loadEnvironmentId(runtime)
+                guard mine == attempt else { return }
                 // The models a new chat can get from the routing rules, before the first selection.
                 if let env = environmentId { loadRouteModels(env) }
                 subscribeShell()
                 await refreshLinkedEnvironments()
+                guard mine == attempt else { return }
                 watchLinks()
+            } catch where mine != attempt {
+                return
             } catch let error as AppError {
                 if case .protocolMismatch(let s) = error { reportProtocolBreak(s, raw: s) }
                 fail(error.description)
@@ -1007,6 +1023,7 @@ if doneElsewhere.count >= 2 { return DotCause(words: "\(doneElsewhere.count) cha
     }
 
     private func disconnect() {
+        attempt += 1
         linkWatchTask?.cancel(); linkWatchTask = nil
         rpc.close()
         shellStreamId = nil
@@ -1034,12 +1051,16 @@ if doneElsewhere.count >= 2 { return DotCause(words: "\(doneElsewhere.count) cha
         shellStreamId = nil
         if threadStreamRpc === rpc { threadStreamId = nil; threadStreamRpc = nil; subscribedThreadId = nil }
         guard runtime != nil, reason != "closed" else { return }
+        attempt += 1
         fail(reason)
     }
 
     private func loadEnvironmentId(_ runtime: T3Runtime) async {
         let url = runtime.httpBase.appendingPathComponent(".well-known/t3/environment")
-        if let (data, _) = try? await URLSession.shared.data(from: url), let json = try? JSON.parse(data) {
+        let mine = attempt
+        let answer = try? await URLSession.shared.data(from: url)
+        guard mine == attempt else { return }
+        if let (data, _) = answer, let json = try? JSON.parse(data) {
             environmentId = json["environmentId"].string ?? json["id"].string ?? json["environment"]["id"].string
             environmentLabel = json["label"].string.flatMap { $0.isEmpty ? nil : $0 }
         }
@@ -1072,7 +1093,8 @@ if doneElsewhere.count >= 2 { return DotCause(words: "\(doneElsewhere.count) cha
     /// new one; closes those no longer linked. Older servers lack the method: then none.
     func refreshLinkedEnvironments() async {
         guard rpc.isOpen, !Store.demo else { return }
-        guard let result = try? await rpc.call("peerLinks.names", [:]), let links = result["links"].array else { return }
+        let mine = attempt
+        guard let result = try? await rpc.call("peerLinks.names", [:]), mine == attempt, let links = result["links"].array else { return }
         var seen = Set<String>()
         for link in links {
             guard let id = link["environmentId"].string, id != environmentId else { continue }

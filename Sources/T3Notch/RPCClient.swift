@@ -10,12 +10,17 @@ final class RPCClient {
     typealias StreamHandler = (JSON) -> Void
     typealias EndHandler = (Result<JSON, AppError>) -> Void
 
+    /// The socket in use. Only its own events may end the connection: a replaced socket still
+    /// reports its end later.
     private var task: URLSessionWebSocketTask?
+    /// Counts `connect` and `close`: an attempt that waits for its ticket stops when either
+    /// was called after it.
+    private var attempt = 0
     private var nextId = 1
     private var streams: [String: (value: StreamHandler, end: EndHandler)] = [:]
     private var calls: [String: CheckedContinuation<JSON, Error>] = [:]
     private var pingTask: Task<Void, Never>?
-    private(set) var isOpen = false
+    var isOpen: Bool { task != nil }
     private var lastReceivedAt = Date()
 
     /// Called once when the socket closes or fails, with a reason.
@@ -28,13 +33,17 @@ final class RPCClient {
     /// Exchanges the bearer token for a one-time ticket, then opens the socket. `httpBase` is the
     /// local server (`http://127.0.0.1:<port>`) or a linked environment's address, which can be
     /// https (a T3 relay) and so takes `wss`.
-    /// Throws `AppError.auth` on 401/403 so the caller can reissue the token.
+    /// Closes the socket it replaces. Throws `AppError.auth` on 401/403 so the caller can reissue
+    /// the token, and `CancellationError` when a later `connect` or `close` replaced this one.
     func connect(httpBase: URL, token: String) async throws {
+        close()
+        let mine = attempt
         var req = URLRequest(url: httpBase.appendingPathComponent("api/auth/websocket-ticket/rpc"))
         req.timeoutInterval = 15
         req.httpMethod = "POST"
         req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         let (data, resp) = try await URLSession.shared.data(for: req)
+        guard mine == attempt else { throw CancellationError() }
         let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
         if status == 401 || status == 403 { throw AppError.auth("token rejected (\(status))") }
         // Timeouts, rate limits and server errors happen (e.g. right after the Mac wakes); they
@@ -55,18 +64,17 @@ final class RPCClient {
         task.maximumMessageSize = 128 * 1024 * 1024 // shell snapshots are often > 1 MB
         self.task = task
         task.resume()
-        isOpen = true
-        receiveLoop(task)
         lastReceivedAt = Date()
+        receiveLoop(task)
         // Ping every 15s; the server answers each with Pong. Silence for 40s means a dead
         // socket that never reported closing, so drop it and let the store reconnect.
         pingTask = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(15))
-                guard let self else { return }
+                guard let self, self.task === task else { return }
                 if Date().timeIntervalSince(self.lastReceivedAt) > 40 {
-                    self.task?.cancel(with: .goingAway, reason: nil)
-                    self.finish(reason: "no response from T3 for 40s")
+                    task.cancel(with: .goingAway, reason: nil)
+                    self.finish(task, reason: "no response from T3 for 40s")
                     return
                 }
                 self.sendFrame(["_tag": "Ping"])
@@ -75,10 +83,10 @@ final class RPCClient {
     }
 
     func close() {
+        attempt += 1
         guard let task else { return }
-        self.task = nil
         task.cancel(with: .normalClosure, reason: nil)
-        finish(reason: "closed")
+        finish(task, reason: "closed")
     }
 
     /// Opens a stream request. Returns its id for `interrupt`.
@@ -116,7 +124,7 @@ final class RPCClient {
         log.record(direction: "->", Data(text.utf8))
         task.send(.string(text)) { [weak self] error in
             guard let error else { return }
-            Task { @MainActor in self?.finish(reason: "send failed: \(error.localizedDescription)") }
+            Task { @MainActor in self?.finish(task, reason: "send failed: \(error.localizedDescription)") }
         }
     }
 
@@ -125,7 +133,7 @@ final class RPCClient {
             while true {
                 let message: URLSessionWebSocketTask.Message
                 do { message = try await task.receive() } catch {
-                    self?.finish(reason: "socket closed: \(error.localizedDescription)")
+                    self?.finish(task, reason: "socket closed: \(error.localizedDescription)")
                     return
                 }
                 guard let self, self.task === task else { return }
@@ -138,6 +146,7 @@ final class RPCClient {
                 // Parse off the main thread (thread snapshots run to megabytes); frames are
                 // still handled one at a time, in order.
                 let parsed = await Task.detached(priority: .userInitiated) { try? JSON.parse(data) }.value
+                guard self.task === task else { return }
                 self.handle(data: data, json: parsed)
             }
         }
@@ -186,9 +195,8 @@ final class RPCClient {
         return String(text.prefix(800))
     }
 
-    private func finish(reason: String) {
-        guard isOpen else { return }
-        isOpen = false
+    private func finish(_ socket: URLSessionWebSocketTask, reason: String) {
+        guard task === socket else { return }
         pingTask?.cancel()
         pingTask = nil
         task = nil

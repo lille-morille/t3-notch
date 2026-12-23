@@ -18,6 +18,9 @@ ZIP="$DIST/T3-Notch-$VERSION.zip"
 SIGN_ID="${SIGN_ID:-$(security find-identity -v -p codesigning | grep "Developer ID Application" | head -1 | awk '{print $2}')}"
 [ -n "$SIGN_ID" ] || { echo "No Developer ID Application certificate in the keychain." >&2; exit 1; }
 
+echo "Testing"
+swift test
+
 echo "Building $VERSION (arm64)"
 swift build -c release --arch arm64
 BIN="$(swift build -c release --arch arm64 --show-bin-path)/T3Notch"

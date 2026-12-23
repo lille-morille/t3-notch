@@ -191,6 +191,7 @@ final class LinkedEnvironment {
                 if failuresAtSavedAddress < 3 { fail("\(error.localizedDescription)"); return }
             }
         }
+        guard !stopped else { return }
         failuresAtSavedAddress = 0
         do {
             let pairing = try await requestPairing(id)
