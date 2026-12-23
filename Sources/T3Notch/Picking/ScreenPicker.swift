@@ -93,6 +93,7 @@ final class ScreenPicker {
         var dragChain: ElementChain?
         var frozen: [FrozenScreen]
         var frozenWindows: [CGWindowID: CGRect]
+        /// Its capture ended. `frozen` holds what came, which can be no picture.
         var captured: Bool
 
         var level: Int {
@@ -239,14 +240,19 @@ final class ScreenPicker {
     func captureForPick(around rect: CGRect?) async -> (frozen: [FrozenScreen], windows: [CGWindowID: CGRect]) {
         if isFrozen { return (frozen, frozenWindows) }
         let windows = ScreenSpace.windowFrames()
-        let island = Self.islandInPicture(rect)
-        let shots = await ScreenCapture.screens(await shareable?.value, island: island)
+        let shots: [FrozenScreen]
+        if let capturesForCheck { shots = await capturesForCheck(rect) } else {
+            shots = await ScreenCapture.screens(await shareable?.value, island: Self.islandInPicture(rect))
+        }
         if !shots.isEmpty {
             frozen = shots
             frozenWindows = windows
         }
         return (shots, windows)
     }
+
+    /// A check's screens in place of a real capture: slow, or with no picture.
+    @ObservationIgnored var capturesForCheck: ((CGRect?) async -> [FrozenScreen])?
 
     /// Applies an `ElementChain` result onto a snapshot (used after `probeWindow` for a dragged box).
     func applyChain(_ result: ElementChain, to snap: inout PickSnapshot) {
@@ -262,11 +268,11 @@ final class ScreenPicker {
         snap.preferred = built.preferred
     }
 
-    /// Crops `snap` out of its captured screens (or the picker's frozen screens), as a clip.
+    /// Crops `snap` out of its own captured screens, as a clip. Nil when its capture gave no
+    /// picture: the picker's screens can be another pick's.
     func clip(of snap: PickSnapshot) -> Clip? {
         guard let rect = snap.frame else { return nil }
-        let shots = snap.frozen.isEmpty ? frozen : snap.frozen
-        guard let (cropped, r) = cropped(rect, in: shots),
+        guard let (cropped, r) = cropped(rect, in: snap.frozen),
               let png = NSBitmapImageRep(cgImage: cropped).representation(using: .png, properties: [:]),
               png.count <= 10 * 1024 * 1024 else { return nil }
         let thumb = NSImage(cgImage: cropped, size: NSSize(width: r.width, height: r.height))
@@ -281,16 +287,14 @@ final class ScreenPicker {
             ?? snap.preset.flatMap { $0.frames.first?.isSame(as: rect) == true ? $0 : nil } ?? snap.probe
         let inWindow = !p.window.isNull && p.window.contains(CGPoint(x: rect.midX, y: rect.midY))
         guard inWindow, p.pid != 0 else { return false }
-        let shots = snap.frozen.isEmpty ? frozen : snap.frozen
-        let windows = snap.frozenWindows.isEmpty ? frozenWindows : snap.frozenWindows
         if let id = p.windowID {
-            guard let then = windows[id], then.isSame(as: p.window) else { return false }
+            guard let then = snap.frozenWindows[id], then.isSame(as: p.window) else { return false }
         }
         let node = p.frames.first?.isSame(as: rect) == true ? p.dom(at: 0) : snap.dom(for: rect)
         let element = words.map { $0.fromPicture ? nil : p.elements.first ?? nil }?.map(AXRef.init)
             ?? (node != nil ? p.webAreaElement.map(AXRef.init)
             : (p.frames.first?.isSame(as: rect) == true ? p.elements.first ?? nil : snap.element(for: rect)).map(AXRef.init))
-        let shot = shots.max(by: { area($0.rect.intersection(rect)) < area($1.rect.intersection(rect)) })
+        let shot = snap.frozen.max(by: { area($0.rect.intersection(rect)) < area($1.rect.intersection(rect)) })
         let shotImage = shot.flatMap { $0.image.map(SendableImage.init) }, shotRect = shot?.rect ?? .null
         let pickedBy = snap.pickedBy(rect)
         let text = words?.text ?? snap.index(of: rect).flatMap { snap.chainTexts.indices.contains($0) ? snap.chainTexts[$0] : nil }
@@ -310,8 +314,7 @@ final class ScreenPicker {
 
     /// The snapshot's picture and what routing may know of it.
     func facts(of snap: PickSnapshot, quick: Bool, _ done: @escaping @MainActor (CGImage, PickFacts) -> Void) {
-        let shots = snap.frozen.isEmpty ? frozen : snap.frozen
-        guard let rect = snap.frame, let image = cropped(rect, in: shots)?.0 else { return }
+        guard let rect = snap.frame, let image = cropped(rect, in: snap.frozen)?.0 else { return }
         let p = snap.probe
         let inWindow = p.pid != 0 && !p.window.isNull && p.window.contains(CGPoint(x: rect.midX, y: rect.midY))
         let base = PickFacts(app: inWindow ? NSRunningApplication(processIdentifier: p.pid)?.localizedName : nil,

@@ -100,6 +100,8 @@ final class ClipController {
     private var sendTo: String?
     /// The comment did not go out with a selection; it goes to the island.
     private var unsent = false
+    /// The selections with no picture, at the end.
+    private var missing = 0
     /// Select mode ended because the hold ended, not by Esc.
     private var released = false
     /// The button went up before the first probe answered: the comment opens when it does.
@@ -196,6 +198,8 @@ final class ClipController {
     /// Which snapshot anchored `RouterSession` (`onCapture`). Additions keep this anchor so
     /// routing does not thrash; removing it re-anchors on the earliest remaining pick.
     private var routeAnchorID: UUID?
+    /// The anchor whose picture went to routing. An anchor goes once, when it is captured.
+    private(set) var reportedAnchorID: UUID?
     /// Whether the current mouse press in `.annotate` adds (`⌃⌥` held or collecting) or replaces.
     private var pressAddMode = false
     /// Where the left button went down inside `.annotate` overlays (outside the comment card).
@@ -224,15 +228,22 @@ final class ClipController {
         /// ⏎ or ⌘⏎: the selection(s) and their shared comment, for the chat that showed when
         /// it was pressed (`to`, nil with none). `now`: send at once; else add to the island.
         case send([Clip], comment: String, now: Bool, to: String?)
-        /// The screen could not be captured (Screen Recording is off), so there is no
-        /// selection to send. The comment goes to the island.
-        case unsent(comment: String)
+        /// A selection has no picture (`missing` of them; Screen Recording may be off), so
+        /// nothing goes out. The other selections and the comment go to the island.
+        case unsent([Clip], comment: String, missing: Int)
         /// Another app took the keyboard while a comment was written: the selection(s) and the
-        /// comment wait in the island, which stays closed.
-        case kept([Clip], comment: String)
+        /// comment wait in the island, which stays closed. `missing` had no picture.
+        case kept([Clip], comment: String, missing: Int)
+
+        /// What the island says about selections that have no picture. Nil with none.
+        static func missingText(_ missing: Int, of count: Int) -> String? {
+            guard missing > 0 else { return nil }
+            if missing == count { return "The screen could not be captured, so nothing was sent. Select again." }
+            return "\(missing) of \(count) selections could not be captured, so nothing was sent. Select \(missing == 1 ? "it" : "them") again, or send the rest."
+        }
     }
 
-    private init(select: Select? = nil, onFinish: @escaping ([Clip], Int) -> Void) {
+    init(select: Select? = nil, onFinish: @escaping ([Clip], Int) -> Void) {
         self.select = select
         self.onFinish = onFinish
     }
@@ -299,6 +310,8 @@ final class ClipController {
     }
     func removePickForCheck(id: UUID) { removePick(id: id) }
     func startAddForCheck() { enterCollectingFromAnnotate(addOne: true) }
+    /// Another app takes the keyboard.
+    func interruptForCheck() { interrupted() }
     func commitForCheck(now: Bool = true) {
         if sendWhenFrozen == nil { sendTo = select?.target() }
         commit(now: now)
@@ -525,11 +538,11 @@ final class ClipController {
             guard let select else { onFinish(state.clips, state.depth); return }
             let comment = state.comment.trimmingCharacters(in: .whitespacesAndNewlines)
             if kept, !state.clips.isEmpty {
-                select.onEnd(.kept(state.clips, comment: comment))
+                select.onEnd(.kept(state.clips, comment: comment, missing: missing))
             } else if let now = sending, !state.clips.isEmpty {
                 select.onEnd(.send(state.clips, comment: comment, now: now, to: sendTo))
             } else {
-                select.onEnd(unsent ? .unsent(comment: comment) : released ? .released : .cancelled)
+                select.onEnd(unsent ? .unsent(state.clips, comment: comment, missing: missing) : released ? .released : .cancelled)
             }
         }
         if pendingContexts == 0 { deliver() } else {
@@ -872,7 +885,7 @@ final class ClipController {
     /// Captures each pick immediately; opens the shared comment card when `keepCollecting` is false.
     private func addOrTogglePick(_ rect: CGRect, region: Bool, isDrag: Bool, keepCollecting: Bool) {
         guard rect.width >= 4, rect.height >= 4, !finished else { return }
-        guard Permission.screenRecording.isGranted else {
+        guard Permission.screenRecording.isGranted || picker.capturesForCheck != nil else {
             unsent = true
             finish()
             return
@@ -885,13 +898,7 @@ final class ClipController {
             snapshots.remove(at: existing)
             if state.activePickID == removedID { state.activePickID = snapshots.last?.id }
             syncPicks()
-            if routeAnchorID == removedID {
-                routeAnchorID = snapshots.first?.id
-                if let anchor = routeAnchorID, !byHand,
-                   let snap = snapshots.first(where: { $0.id == anchor }), snap.captured {
-                    reportCapture(for: anchor, restoreNote: true)
-                }
-            }
+            if routeAnchorID == removedID { moveAnchor() }
             if !keepCollecting, state.phase == .annotate { finishCollecting() }
             return
         }
@@ -909,12 +916,11 @@ final class ClipController {
                 }
             }
         }
-        let isAnchor = routeAnchorID == nil
-        if isAnchor {
+        if routeAnchorID == nil {
             pickedAt = .now
             routeAnchorID = id
         }
-        captureSnapshot(id: id, around: rect, reportForRouting: isAnchor)
+        captureSnapshot(id: id, around: rect)
         // Ask for comment is off: act immediately on the first pick, as before.
         if !asksComment {
             picker.cancelPending()
@@ -937,11 +943,11 @@ final class ClipController {
 
     /// Captures the screens for one snapshot (`id`). Runs in the background so capture work
     /// overlaps with the user releasing `⌃⌥` or picking the next item.
-    private func captureSnapshot(id: UUID, around rect: CGRect, reportForRouting: Bool, restoreNote: Bool = false) {
+    private func captureSnapshot(id: UUID, around rect: CGRect) {
         if picker.isFrozen {
             if let i = snapshots.firstIndex(where: { $0.id == id }) { snapshots[i].captured = true }
             captured = allCaptured
-            if reportForRouting { reportCapture(for: id, restoreNote: restoreNote) }
+            reportAnchor()
             if let now = sendWhenFrozen, allCaptured { commit(now: now) }
             return
         }
@@ -955,9 +961,7 @@ final class ClipController {
                 self.snapshots[i].captured = true
             }
             self.captured = self.allCaptured
-            if reportForRouting && self.routeAnchorID == id {
-                self.reportCapture(for: id, restoreNote: restoreNote)
-            }
+            self.reportAnchor()
             if let now = self.sendWhenFrozen, self.allCaptured {
                 self.commit(now: now)
             } else if self.state.phase == .annotate, !self.state.collecting, self.tap != nil, self.allCaptured {
@@ -1145,12 +1149,15 @@ final class ClipController {
             restoreActiveSnapshot()
         }
         syncPicks()
-        if routeAnchorID == id, let nextAnchor = snapshots.first {
-            routeAnchorID = nextAnchor.id
-            if !byHand, nextAnchor.captured {
-                reportCapture(for: nextAnchor.id, restoreNote: true)
-            }
-        }
+        if routeAnchorID == id { moveAnchor() }
+    }
+
+    /// The anchor was removed: the earliest pick left takes its place. Routing gets it now, or
+    /// when its capture ends. With a chat chosen by hand there is nothing left to route.
+    private func moveAnchor() {
+        routeAnchorID = snapshots.first?.id
+        if byHand { reportedAnchorID = routeAnchorID }
+        reportAnchor()
     }
 
     /// Synchronizes `state.picks` from `snapshots`.
@@ -1186,7 +1193,7 @@ final class ClipController {
         state.activePickID = snap.id
         routeAnchorID = snap.id
         syncPicks()
-        captureSnapshot(id: snap.id, around: rect, reportForRouting: true, restoreNote: true)
+        captureSnapshot(id: snap.id, around: rect)
     }
 
     /// Replaces the entire selection with a dragged box in `.annotate`.
@@ -1206,7 +1213,7 @@ final class ClipController {
             self.picker.applyChain(result, to: &self.snapshots[i])
             if self.state.activePickID == id { self.picker.restore(self.snapshots[i]) }
         }
-        captureSnapshot(id: id, around: rect, reportForRouting: true, restoreNote: true)
+        captureSnapshot(id: id, around: rect)
     }
 
     /// The overlays take the pointer and the keyboard for the comment field. T3 Notch does not
@@ -1304,15 +1311,8 @@ final class ClipController {
     private func interrupted() {
         if !finished, !state.comment.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             if !state.collecting { syncActiveSnapshotFromPicker() }
-            let built: [(Clip, ScreenPicker.PickSnapshot)] = snapshots.compactMap { snap in
-                guard snap.captured, let clip = picker.clip(of: snap) else { return nil }
-                return (clip, snap)
-            }
-            if !built.isEmpty {
-                state.clips = built.map(\.0)
-                for (clip, snap) in built { readContext(of: clip.id, snapshot: snap) }
-                kept = true
-            }
+            takeClips()
+            kept = !state.clips.isEmpty
         }
         finish()
     }
@@ -1524,20 +1524,27 @@ final class ClipController {
             self.routeAnchorID = snap.id
             self.state.cardAnchor = snap.frame
             self.syncPicks()
-            self.captureSnapshot(id: snap.id, around: snap.frame ?? .zero, reportForRouting: true, restoreNote: true)
+            self.captureSnapshot(id: snap.id, around: snap.frame ?? .zero)
         }
     }
 
-    /// Hands the anchor pick's picture to `Select.onCapture`, with what is quickly known of where
-    /// it is. `quick` hands it over at once, without the address, for a pick that goes on right away.
-    private func reportCapture(for id: UUID? = nil, quick: Bool = false, restoreNote: Bool = false) {
+    /// Hands the anchor to routing, once, when its capture has ended.
+    private func reportAnchor() {
+        guard let id = routeAnchorID, id != reportedAnchorID,
+              let snap = snapshots.first(where: { $0.id == id }), snap.captured else { return }
+        reportedAnchorID = id
+        report(snap)
+    }
+
+    /// Hands a pick's picture to `Select.onCapture`, with what is quickly known of where it is.
+    /// `quick` hands it over at once, without the address, for a pick that goes on right away.
+    private func report(_ snap: ScreenPicker.PickSnapshot, quick: Bool = false) {
         guard select != nil, !finished else { return }
-        let snap = (id ?? routeAnchorID).flatMap { targetID in snapshots.first { $0.id == targetID } } ?? snapshots.first
-        guard let snap else { return }
         // For routing's log: how long the picture took to be ready after the click.
         let picked = pickedAt
         picker.facts(of: snap, quick: quick) { [weak self] image, facts in
-            guard let self, !self.finished else { return }
+            // The pick was removed or replaced while its address and text were read.
+            guard let self, !self.finished, self.routeAnchorID == snap.id else { return }
             if let picked {
                 let ms = { (d: Duration) in Int((d.seconds * 1000).rounded()) }
                 let read = facts.read.map { ", page host \(ms($0)) ms" } ?? ""
@@ -1549,7 +1556,7 @@ final class ClipController {
             self.selectionImage = image
             self.select?.onCapture(image, facts.app, facts.window, facts.host, facts.path, facts.element, facts.pickedBy,
                                    facts.devContext, facts.sourceFile, facts.pickedText)
-            if restoreNote, !self.state.comment.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            if !self.state.comment.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 self.select?.noteChanged(self.state.comment)
             }
         }
@@ -1571,24 +1578,32 @@ final class ClipController {
             sendWhenFrozen = now
             return
         }
-        let built: [(Clip, ScreenPicker.PickSnapshot)] = snapshots.compactMap { snap in
-            guard let clip = picker.clip(of: snap) else { return nil }
-            return (clip, snap)
-        }
-        if !built.isEmpty {
-            state.clips = built.map(\.0)
-            for (clip, snap) in built { readContext(of: clip.id, snapshot: snap) }
+        takeClips()
+        if missing == 0 {
             sending = now
             // With no comment field, the click is the pick: routing gets the picture now, so its
             // verdict can come before the landing.
-            if !asksComment { reportCapture(for: built[0].1.id, quick: true) }
-            select?.onPick(built[0].0.thumbnail, built[0].1.frame ?? .zero,
+            if !asksComment { report(snapshots[0], quick: true) }
+            select?.onPick(state.clips[0].thumbnail, snapshots[0].frame ?? .zero,
                            state.comment.trimmingCharacters(in: .whitespacesAndNewlines), now)
         } else {
+            // Never a message with fewer selections than the card showed: the rest and the
+            // note go to the island, which says what is missing.
             Permission.screenCaptureFailed()
             unsent = true
         }
         finish()
+    }
+
+    /// Cuts each pick out of its own picture and starts reading its context. Counts the picks
+    /// that have none.
+    private func takeClips() {
+        let built = snapshots.compactMap { snap in
+            snap.captured ? picker.clip(of: snap).map { (clip: $0, snap: snap) } : nil
+        }
+        missing = snapshots.count - built.count
+        state.clips = built.map(\.clip)
+        for (clip, snap) in built { readContext(of: clip.id, snapshot: snap) }
     }
 
     /// Select mode ends: the app gets its scroll, its clicks and its keyboard back.

@@ -2217,17 +2217,19 @@ final class PanelController {
             }
             onSelectEnded?()
             return
-        case let .kept(clips, comment):
+        case let .kept(clips, comment, missing):
             var queued = clips
             let trimmed = comment.trimmingCharacters(in: .whitespacesAndNewlines)
             if !trimmed.isEmpty, !queued.isEmpty { queued[queued.count - 1].comment = trimmed }
             ui.landing = false
             ui.clips.append(contentsOf: queued) // the mark beside the notch shows that they wait
+            if let text = ClipController.SelectEnd.missingText(missing, of: missing + clips.count) { store.lastSendError = text }
             onSelectEnded?()
             return
-        case let .unsent(comment):
+        case let .unsent(clips, comment, missing):
             ui.landing = false
-            keep([], comment)
+            keep(clips, comment)
+            if let text = ClipController.SelectEnd.missingText(missing, of: missing + clips.count) { store.lastSendError = text }
             showMissingPermissions()
             return
         }
